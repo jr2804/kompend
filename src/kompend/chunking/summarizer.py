@@ -46,6 +46,7 @@ from kompend.core.config._configs import BudgetConfig
 from kompend.core.models import ChunkNode, ChunkStrategy, ChunkTree
 from kompend.core.models.structured import structured_to_text
 from kompend.core.reporting.ledger import stage_ledger
+from kompend.core.reporting.progress import ProgressLog
 from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
 from kompend.core.types import ReasonCode, StageOutcome
@@ -358,6 +359,7 @@ class NodeSummarizer:
         self._planner = planner
         self._ledger_db_path = ledger_db_path
         self._loader = get_template_loader()
+        self._progress_log = ProgressLog("summary")
         self.on_progress: Callable[[int, int, str], None] | None = None
 
     def progress_units(self, tree: ChunkTree) -> int:
@@ -385,6 +387,7 @@ class NodeSummarizer:
 
     def _report_progress(self, current: int, total: int, label: str, *, started: float, sessions: int) -> None:
         """Publish node progress plus measured session throughput."""
+        self._progress_log.report(current, total)
         if self.on_progress is None:
             return
         elapsed_minutes = (monotonic() - started) / 60

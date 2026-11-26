@@ -14,6 +14,7 @@ from kompend.core.models import ChunkTree, CompiledWiki, MetadataField, Resolved
 from kompend.core.models.enums import NodeType
 from kompend.core.models.metadata import meta_str_list
 from kompend.core.paths import safe_stem
+from kompend.core.reporting.progress import ProgressLog
 from kompend.core.text.matching import cosine as cosine_similarity
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
 from kompend.rag.embedding_pydantic import make_provider
@@ -34,6 +35,10 @@ class BaseCompiler(ABC):
     # progress (e.g. per-source extraction counts) to a determinate CLI bar.
     # ``None`` = no display attached (tests, library use).
     on_progress: Callable[[int, int, str], None] | None = None
+
+    #: Rate-limited run-log line, created on the first report so the phase
+    #: announces itself even when no display is attached.
+    _progress_log: ProgressLog | None = None
 
     @abstractmethod
     def compile(
@@ -450,6 +455,13 @@ class BaseCompiler(ABC):
         *current*/*total* let the bar fill determinately; *description*
         updates the status line. Compilers MUST call this so the bar
         counts real work units rather than faking activity.
+
+        The same call feeds the phase's rate-limited log line: a bar that
+        redraws only when a slow model finishes a unit looks frozen, and a
+        run whose log is silent for an hour reads as a hang.
         """
+        if self._progress_log is None:
+            self._progress_log = ProgressLog("compile")
+        self._progress_log.report(current, total)
         if self.on_progress is not None:
             self.on_progress(current, total, description)

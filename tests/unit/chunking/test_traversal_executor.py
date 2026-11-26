@@ -282,7 +282,7 @@ class TestPlannedMetrics:
         with caplog.at_level(logging.INFO, logger="kompend.chunking.summarizer"):
             _summarizer(agent, _StubPlanner(plans)).summarize(tree)
 
-        infos = [record for record in caplog.records if record.levelno == logging.INFO]
+        infos = [record for record in caplog.records if record.levelno == logging.INFO and record.name == "kompend.chunking.summarizer"]
         assert infos, "the planned path must emit exactly one metrics line"
         message = infos[0].getMessage()
         # planned=3 counts eligible work nodes (root + s0 + s1); expanded=2
@@ -298,7 +298,7 @@ class TestPlannedMetrics:
         with caplog.at_level(logging.INFO, logger="kompend.chunking.summarizer"):
             _summarizer(_StubAgent(), planner=None, auto=False).summarize(tree)
 
-        assert not [record for record in caplog.records if record.levelno == logging.INFO]
+        assert not [record for record in caplog.records if record.levelno == logging.INFO and record.name == "kompend.chunking.summarizer"]
 
 
 class TestPlannedOversizeSplit:

@@ -95,8 +95,12 @@ def make_progress_callback(tracker: PipelineProgress) -> Callable[[str, int, int
                 else:
                     tracker.message("Compile complete")
             elif detail == ProgressDetail.STARTING:
-                tracker.reset_for_phase(None, "Compiling wiki…")
-                state["total"] = None
+                # A STARTING event can already carry the real unit count (the
+                # compiler knows its batches before the first one lands).
+                # Take it: the phase must be determinate from its first
+                # second, not from its first completed unit.
+                state["total"] = total if total > 1 else None
+                tracker.reset_for_phase(state["total"], "Compiling wiki…")
             elif total and total != state["total"]:
                 state["total"] = total
                 tracker.reset_for_phase(total, "Compiling wiki…")

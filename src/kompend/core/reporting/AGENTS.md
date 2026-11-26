@@ -10,18 +10,22 @@ stores into human-readable markdown — no LLM calls.
 
 ## Modules
 
-| Module | Contents |
-|--------|----------|
-| `log.py` | `build_log_report` - the engine behind `kompend log` |
-| `handle.py` | `RunHandle` - the run identity the CLI holds between start and end; the `_CURRENT_RUN_ID` ContextVar + `set_current_run_id`/`current_run_id` |
-| `runlog.py` | `log_run_start`, `log_run_end` - append-only audit trail in the `runs` table; attaches/detaches the flight recorder (see Rules) |
-| `ledger.py` | `StageLedger`, `stage_ledger` - per-item stage ledger in the `stages` table; documented queries (`slowest_items`, `failure_histogram`, `cache_hit_rate`, `matching_sources`, `source_runs`, `source_attempts`); traversal rows via `record_traversal_plan` + `format_traversal_detail` |
-| `parse_quality.py` | `ParseQuality`, `measure_parse_quality`, `read_parse_quality` - per-document parse verdict (replacement ratio, empty blocks, coverage, chars per page) persisted one row per source; `read_parse_quality` is read-only and returns `[]` for a missing store or table |
-| `explain.py` | `build_explain_report`, `render_explain`, `resolve_source` - the engine behind `kompend explain` (one file's ledger rows, stage totals, degradations); raises `AmbiguousSourceError` on fragment collisions |
-| `last_run.py` | `build_last_run_report`, `render_last_run` - the doctor's last-run section: degradation counts against their calls, slowest items overall and per stage, failure histogram, and the run-log path; read-only and empty-safe |
+| Module             | Contents                                                                                                                                                                                                                                                                               |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `log.py`           | `build_log_report` - the engine behind `kompend log`                                                                                                                                                                                                                                   |
+| `handle.py`        | `RunHandle` - the run identity the CLI holds between start and end; the `_CURRENT_RUN_ID` ContextVar + `set_current_run_id`/`current_run_id`                                                                                                                                           |
+| `runlog.py`        | `log_run_start`, `log_run_end` - append-only audit trail in the `runs` table; attaches/detaches the flight recorder (see Rules)                                                                                                                                                        |
+| `ledger.py`        | `StageLedger`, `stage_ledger` - per-item stage ledger in the `stages` table; documented queries (`slowest_items`, `failure_histogram`, `cache_hit_rate`, `matching_sources`, `source_runs`, `source_attempts`); traversal rows via `record_traversal_plan` + `format_traversal_detail` |
+| `parse_quality.py` | `ParseQuality`, `measure_parse_quality`, `read_parse_quality` - per-document parse verdict (replacement ratio, empty blocks, coverage, chars per page) persisted one row per source; `read_parse_quality` is read-only and returns `[]` for a missing store or table                   |
+| `explain.py`       | `build_explain_report`, `render_explain`, `resolve_source` - the engine behind `kompend explain` (one file's ledger rows, stage totals, degradations); raises `AmbiguousSourceError` on fragment collisions                                                                            |
+| `last_run.py`      | `build_last_run_report`, `render_last_run` - the doctor's last-run section: degradation counts against their calls, slowest items overall and per stage, failure histogram, and the run-log path; read-only and empty-safe                                                             |
+| `progress.py`      | `ProgressLog`, `format_duration`, `DEFAULT_PROGRESS_LOG_INTERVAL_S` — at most one INFO line per interval (percentage, units, rate, ETA) for a phase that runs for hours                                                                                                                |
 
 ## Rules
 
+- Progress reaches the log, not only the bar: `BaseCompiler._report` owns the
+  `compile` limiter, `NodeSummarizer` owns `summary`; a new long phase calls
+  `ProgressLog.report(done, total)` instead of inventing its own cadence.
 - Import: `from kompend.core.reporting.log import build_log_report`,
   `from kompend.core.reporting.runlog import log_run_start`.
 - These are CLI-facing presentation modules, not pipeline core logic.

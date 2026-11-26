@@ -158,6 +158,36 @@ class TestMakeProgressCallbackSummary:
         ]
 
 
+class TestMakeProgressCallbackCompile:
+    """The compile phase: determinate as soon as a total is known.
+
+    The compiler announces its unit count before the first unit lands, so a
+    STARTING event that carries one must switch the bar right away — a phase
+    that stays indeterminate for an hour is the failure this guards.
+    """
+
+    def test_starting_with_a_total_resets_determinate(self) -> None:
+        tracker = _RecordingTracker()
+        cb = make_progress_callback(tracker)
+        cb("compile", 0, 5, "starting")
+        assert tracker.calls == [("reset", 5, "Compiling wiki…")]
+
+    def test_starting_without_a_total_stays_indeterminate(self) -> None:
+        tracker = _RecordingTracker()
+        cb = make_progress_callback(tracker)
+        cb("compile", 0, 0, "starting")
+        assert tracker.calls == [("reset", None, "Compiling wiki…")]
+
+    def test_a_new_total_resets_the_bar(self) -> None:
+        tracker = _RecordingTracker()
+        cb = make_progress_callback(tracker)
+        cb("compile", 0, 5, "starting")
+        cb("compile", 3, 5, "extract")
+        tracker.calls.clear()
+        cb("compile", 1, 120, "generate")
+        assert tracker.calls == [("reset", 120, "Compiling wiki…"), ("update", 1, "generate")]
+
+
 @pytest.fixture
 def _fresh_err_console_cache() -> Iterator[None]:
     """Clear the cached err console around tests that build consoles.
