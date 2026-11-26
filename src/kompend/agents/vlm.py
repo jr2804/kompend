@@ -11,6 +11,7 @@ root cause of VLM timeouts and reasoning-polluted captions.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Final
@@ -19,6 +20,7 @@ from pydantic_ai.messages import BinaryContent
 
 from kompend.agents.base import AgentSpec, KompendAgentBase
 from kompend.core.config import ReasoningEffort
+from kompend.core.templates.loader import get_template_loader
 from kompend.core.utils.exceptions import LLMOutputError
 from kompend.llm.debug import save_debug_prompt
 from kompend.llm.format import strip_reasoning
@@ -55,6 +57,9 @@ SPEC: Final[AgentSpec] = AgentSpec(
     system_template_name="",
     template_prefix="vlm/",
 )
+
+_CAPTION_PROMPT_TEMPLATES: Final[tuple[str, ...]] = ("vlm/caption.md.j2", "vlm/context.md.j2")
+"""Templates whose text decides what the caption instruction says."""
 
 
 class VlmAgent(KompendAgentBase[str, VlmDeps]):
@@ -132,3 +137,22 @@ class VlmAgent(KompendAgentBase[str, VlmDeps]):
             "stop",
         )
         return caption
+
+
+def caption_prompt_identity() -> str:
+    """A stable hash of the caption templates, for the caption cache key.
+
+    Prompt text is part of what a caption *is*: editing the instruction must
+    not replay captions written under the old one. The hash covers the raw
+    template text (frontmatter included), so both the wording and the declared
+    variables participate. A missing template degrades to its name, which is
+    the same trade the resolve cache makes (``_vlm_prompt_identity``).
+    """
+    loader = get_template_loader()
+    digest = hashlib.sha256()
+    for template in _CAPTION_PROMPT_TEMPLATES:
+        try:
+            digest.update(loader.get_text(template).encode("utf-8"))
+        except FileNotFoundError:
+            digest.update(template.encode("utf-8"))
+    return digest.hexdigest()[:16]

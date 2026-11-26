@@ -2,20 +2,204 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from kompend.agents.vlm import caption_prompt_identity
+from kompend.core.cache.store import CacheStore
 from kompend.core.config import AttachmentMode
 from kompend.core.models import CompiledWiki, DocumentElement, ElementType, MetadataField, NodeType, ParsedDocument, WikiNode
-from kompend.core.models.attachments import Attachment, AttachmentManifest
+from kompend.core.models.attachments import Attachment, AttachmentManifest, AttachmentStatus
 from kompend.core.paths import CACHE_DIR, VaultPaths
 from kompend.core.pipeline.attachments import ingest_attachment, iter_ingestible_attachments, stamp_attachment_mentions
-from kompend.core.pipeline.stages.parse import _attachment_stub_nodes, _process_attachments
+from kompend.core.pipeline.stages.parse import _attachment_stub_nodes, _process_attachments, _report_attachment_outcomes
 from kompend.core.reporting.ledger import StageLedger
 from kompend.core.store import vault_db_path
+from kompend.llm.decision import FigureRelevanceVerdict
+from kompend.resolution.image_heuristics import HeuristicConfig, HeuristicVerdict, ImageRelevance
+
+
+class TestAttachmentCascade:
+    """Heuristics -> VLM -> gate, with every outcome cached and counted.
+
+    The cascade exists because a 386-image vault spent 386 caption calls and
+    then printed 218 identical warnings. Each step must be skippable, the
+    result must survive a rerun, and the run must report one line.
+    """
+
+    def test_a_confident_heuristic_drop_never_reaches_the_vlm(self, vault: VaultPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A blank or line-like image costs no model call."""
+        monkeypatch.setattr(
+            "kompend.core.pipeline.attachments.assess_image",
+            lambda *args, **kwargs: HeuristicVerdict(ImageRelevance.DROP, "uniform fill", 0.99, "pixels"),
+        )
+        att, captioner = self._image(vault)
+        outcomes: dict[str, int] = {}
+
+        result = ingest_attachment(
+            vault,
+            att,
+            MagicMock(),
+            vlm_captioner=captioner,
+            heuristics=self._heuristics(enabled=True),
+            outcomes=outcomes,
+        )
+
+        assert result is None
+        captioner.run.assert_not_called()
+        assert outcomes == {"ignored_heuristics": 1}
+
+    def test_an_unsure_heuristic_still_reaches_the_vlm(self, vault: VaultPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Only a DROP at or above the confidence bar short-circuits the cascade."""
+        monkeypatch.setattr(
+            "kompend.core.pipeline.attachments.assess_image",
+            lambda *args, **kwargs: HeuristicVerdict(ImageRelevance.UNSURE, "ambiguous", 0.4, "structure"),
+        )
+        att, captioner = self._image(vault)
+        captioner.run.return_value = "a chart of exports by year"
+
+        result = ingest_attachment(
+            vault,
+            att,
+            MagicMock(),
+            vlm_captioner=captioner,
+            heuristics=self._heuristics(enabled=True),
+        )
+
+        assert result is not None
+        captioner.run.assert_called_once()
+
+    def test_a_cached_caption_is_replayed_without_the_vlm(self, vault: VaultPaths) -> None:
+        """The second run reads the caption instead of paying for it again."""
+        cache = CacheStore(vault.base_dir / CACHE_DIR, vault.base_dir)
+        att, captioner = self._image(vault)
+        captioner.run.return_value = "a chart of exports by year"
+
+        first = ingest_attachment(vault, att, MagicMock(), vlm_captioner=captioner, cache=cache, heuristics=self._heuristics())
+        assert first is not None
+        assert captioner.run.call_count == 1
+        assert first.metadata[MetadataField.ATTACHMENT_STATUS] == AttachmentStatus.OK.value
+
+        replaying = MagicMock()
+        replaying.run.side_effect = AssertionError("a cached caption must not reach the VLM")
+        outcomes: dict[str, int] = {}
+        second = ingest_attachment(
+            vault,
+            att,
+            MagicMock(),
+            vlm_captioner=replaying,
+            cache=cache,
+            heuristics=self._heuristics(),
+            outcomes=outcomes,
+        )
+
+        assert second is not None
+        assert second.elements[0].content == "a chart of exports by year"
+        assert second.metadata[MetadataField.ATTACHMENT_STATUS] == AttachmentStatus.OK.value
+        replaying.run.assert_not_called()
+        assert outcomes == {"ok": 1}
+
+    def test_an_empty_caption_is_cached_as_ignored_vlm(self, vault: VaultPaths) -> None:
+        """A blank image is not re-captioned on every run."""
+        cache = CacheStore(vault.base_dir / CACHE_DIR, vault.base_dir)
+        att, captioner = self._image(vault)
+        captioner.run.return_value = "SKIP"
+        outcomes: dict[str, int] = {}
+
+        assert (
+            ingest_attachment(
+                vault,
+                att,
+                MagicMock(),
+                vlm_captioner=captioner,
+                cache=cache,
+                heuristics=self._heuristics(),
+                outcomes=outcomes,
+            )
+            is None
+        )
+        assert outcomes == {"ignored_vlm": 1}
+
+        replaying = MagicMock()
+        replaying.run.side_effect = AssertionError("a cached skip must not reach the VLM")
+        assert (
+            ingest_attachment(
+                vault,
+                att,
+                MagicMock(),
+                vlm_captioner=replaying,
+                cache=cache,
+                heuristics=self._heuristics(),
+            )
+            is None
+        )
+        replaying.run.assert_not_called()
+
+    def test_a_decorative_verdict_marks_the_attachment_ignored(self, vault: VaultPaths) -> None:
+        """A captioned but worthless figure keeps its caption, not its page."""
+        att, captioner = self._image(vault)
+        captioner.run.return_value = "a company logo"
+        gate = MagicMock()
+        gate.run.return_value = SimpleNamespace(verdict=FigureRelevanceVerdict.DECORATIVE)
+        outcomes: dict[str, int] = {}
+
+        result = ingest_attachment(
+            vault,
+            att,
+            MagicMock(),
+            vlm_captioner=captioner,
+            figure_gate=gate,
+            heuristics=self._heuristics(),
+            outcomes=outcomes,
+        )
+
+        assert result is not None
+        assert result.metadata[MetadataField.FIGURE_VERDICT] == FigureRelevanceVerdict.DECORATIVE.value
+        assert result.metadata[MetadataField.ATTACHMENT_STATUS] == AttachmentStatus.IGNORED_DECISION_MODEL.value
+        assert outcomes == {"ignored_decision_model": 1}
+
+    def test_the_run_reports_one_line_for_hundreds_of_images(self, vault: VaultPaths, caplog: pytest.LogCaptureFixture) -> None:
+        """386 images, one line: the per-image warnings were unreadable."""
+        with caplog.at_level(logging.INFO, logger="kompend.core.pipeline.stages.parse"):
+            _report_attachment_outcomes(173, {"ok": 166, "ignored_vlm": 218, "ignored_heuristics": 2})
+
+        assert "Attachments: 173 kept, 220 ignored (2 heuristics, 218 vlm)" in caplog.text
+
+    def test_caption_prompt_identity_is_stable(self) -> None:
+        """The caption key must move when the prompt moves, and only then."""
+        identity = caption_prompt_identity()
+
+        assert identity == caption_prompt_identity()
+        assert len(identity) == 16
+        assert all(character in "0123456789abcdef" for character in identity)
+
+    @staticmethod
+    def _image(vault: VaultPaths, *, digest: str = "digest-1") -> tuple[Attachment, MagicMock]:
+        (vault.attachments_dir / "r").mkdir(parents=True, exist_ok=True)
+        (vault.attachments_dir / "r" / "fig.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        att = Attachment(path="r/fig.png", source="r", ingestible=True)
+        att.content_digest = digest
+        return att, MagicMock()
+
+    @staticmethod
+    def _heuristics(*, enabled: bool = False) -> HeuristicConfig:
+        return HeuristicConfig(
+            enabled=enabled,
+            min_aspect_ratio=20.0,
+            max_thin_edge=96,
+            max_analysis_edge=320,
+            max_analysis_pixels=2_000_000,
+            uniform_stddev=1.0,
+            near_blank_stddev=4.0,
+            near_blank_edge_density=0.001,
+            transparency_ratio=0.995,
+            min_confidence=0.9,
+        )
 
 
 def test_iter_ingestible_attachments_empty_manifest(vault: VaultPaths) -> None:

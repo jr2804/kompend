@@ -168,10 +168,13 @@ class CompileConfig(_KompendBaseModel):
     vlm_min_image_bytes: int = 2048
     vlm_min_image_dimension: int = 64
     vlm_context_chars: int = 1200
-    # Model-free pre-filter ahead of the caption call. Off by default: the
-    # byte/dimension floors above remain the only always-on filter, so the
-    # rollout is opt-in and gate-off is byte-for-byte the old behaviour.
-    vlm_heuristic_filter_enabled: bool = Field(default=False, validation_alias=EnvVar.VLM_HEURISTIC_FILTER_ENABLED)
+    # Model-free pre-filter ahead of the caption call: a blank, uniform or
+    # degenerate image is dropped without spending a VLM request. On by
+    # default — a confident DROP is cheap and reversible (the file stays on
+    # disk, the status says why), while captioning a blank image costs a model
+    # call and a wasted page. Only a verdict at or above
+    # ``vlm_heuristic_min_confidence`` drops; everything else reaches the VLM.
+    vlm_heuristic_filter_enabled: bool = Field(default=True, validation_alias=EnvVar.VLM_HEURISTIC_FILTER_ENABLED)
     # A canvas this elongated, with a short edge this thin, is a line/border.
     vlm_heuristic_min_aspect_ratio: float = Field(default=20.0, validation_alias=EnvVar.VLM_HEURISTIC_MIN_ASPECT_RATIO)
     vlm_heuristic_max_thin_edge: int = Field(default=96, validation_alias=EnvVar.VLM_HEURISTIC_MAX_THIN_EDGE)

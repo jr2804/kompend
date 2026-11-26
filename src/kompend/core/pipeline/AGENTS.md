@@ -121,6 +121,15 @@ persistence, and standalone ingestion.
   entries with reason `"budget"` (SUMMARIZE-first, trailing-first). The
   `summarizer_plan` cache key includes the level depth — levels of one
   tree must never share an entry (knox-s2l1).
+- **An attachment's outcome is a status, and its caption is cached**
+  (`attachments.py`): heuristics first (a verdict at or above
+  `vlm_heuristic_min_confidence` drops without a model call), then the caption
+  model, then the relevance gate. Each stop records an `AttachmentStatus`
+  (`ok`, `ignored_heuristics`, `ignored_vlm`, `ignored_decision_model`) on the
+  stub node, and the caption + verdict are cached under `caption` (image
+  digest + `caption_prompt_identity()` + model), so a re-run never re-captions
+  an unchanged image and the pass reports one `Attachments: N kept, M ignored`
+  line.
 - **A figure the relevance gate could not judge is counted, not warned per
   figure** (`attachments.py`): the gate fails open — the figure is kept and
   reads as informative downstream — but each unjudged figure records one

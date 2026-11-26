@@ -19,10 +19,11 @@ from pathlib import Path
 from binaryornot.check import is_binary
 
 from kompend.agents.decision import FigureRelevanceAgent, FigureRelevanceDeps
-from kompend.agents.vlm import VlmAgent, VlmDeps
+from kompend.agents.vlm import VlmAgent, VlmDeps, caption_prompt_identity
+from kompend.core.cache.store import CacheStore
 from kompend.core.config.rumdl import resolve_rumdl_config
 from kompend.core.models import CompiledWiki, DocumentElement, ElementType, ParsedDocument
-from kompend.core.models.attachments import IMAGE_EXTENSIONS, Attachment, AttachmentManifest
+from kompend.core.models.attachments import IMAGE_EXTENSIONS, Attachment, AttachmentManifest, AttachmentStatus
 from kompend.core.models.elements import element_text
 from kompend.core.models.enums import MetadataField
 from kompend.core.models.metadata import meta_str_list
@@ -34,8 +35,16 @@ from kompend.core.text.encoding import normalize_to_utf8_path
 from kompend.core.text.rumdl import normalize_element_markdown
 from kompend.core.types import ReasonCode, StageOutcome
 from kompend.core.verbosity import is_verbose
+from kompend.llm.decision import FigureRelevanceVerdict
 from kompend.logging import get_logger
 from kompend.preprocessing.parsers.base import DocumentParser
+from kompend.resolution.image_heuristics import HeuristicConfig, ImageRelevance, assess_image
+from kompend.types import JSONDict
+
+#: Cache layer for caption + verdict outcomes. Keyed by the image digest, the
+#: caption prompt and (unless ``compile.cache_ignore_model``) the VLM model —
+#: the three inputs that decide what the caption and the verdict say.
+_CAPTION_LAYER = "caption"
 
 logger = get_logger(__name__)
 
@@ -107,6 +116,10 @@ def ingest_attachment(
     vlm_model: str | None = None,
     figure_gate: FigureRelevanceAgent | None = None,
     ledger: StageLedger | None = None,
+    cache: CacheStore | None = None,
+    ignore_model: bool = False,
+    heuristics: HeuristicConfig | None = None,
+    outcomes: dict[str, int] | None = None,
 ) -> ParsedDocument | None:
     """Ingest a single attachment through the parser pipeline.
 
@@ -125,11 +138,22 @@ def ingest_attachment(
             ledger rows for image captions.
         figure_gate: Optional relevance gate for image attachments. An
             attachment has no surrounding prose, so the verdict is taken on
-            the caption alone — the one piece of text evidence a standalone
+            the caption alone - the one piece of text evidence a standalone
             figure has. The verdict is stamped on the document
             (``MetadataField.FIGURE_VERDICT``) for the stub builder.
         ledger: Optional per-item ledger; the attempt's outcome is recorded
             as stage ``attachment`` (recording never raises).
+        cache: Optional cache store. When given, an image's caption and
+            verdict are keyed by the image digest, the caption prompt and
+            (unless ``ignore_model``) the model, so a re-run replays them
+            instead of paying the VLM again.
+        ignore_model: Drop the model from the caption cache key
+            (``compile.cache_ignore_model``).
+        heuristics: Optional model-free pre-filter. A confident ``DROP``
+            skips the VLM entirely; everything else reaches it.
+        outcomes: Optional counter, incremented per terminal
+            :class:`AttachmentStatus` value so the caller can report one
+            run-level line instead of one log line per image.
 
     Returns:
         A parsed document, or ``None`` on failure/skip.
@@ -167,10 +191,18 @@ def ingest_attachment(
                     size_bytes=_size_of(att_file),
                 )
             return None
-        doc = _caption_image(att_file, att, vlm_captioner, vlm_model=vlm_model, ledger=ledger, size_bytes=_size_of(att_file))
-        if doc is not None and figure_gate is not None:
-            _stamp_figure_verdict(doc, figure_gate, ledger=ledger, source=att.path, size_bytes=_size_of(att_file))
-        return doc
+        return _ingest_image(
+            att_file,
+            att,
+            vlm_captioner=vlm_captioner,
+            vlm_model=vlm_model,
+            figure_gate=figure_gate,
+            ledger=ledger,
+            cache=cache,
+            ignore_model=ignore_model,
+            heuristics=heuristics,
+            outcomes=outcomes,
+        )
 
     # Non-image attachments: any non-binary file is text. The configured backend
     # is what decides which text extensions it claims — parsecraft's native-text
@@ -192,6 +224,184 @@ def ingest_attachment(
     return _parse_text(att_file, att, parser, vp.cache_dir, ledger=ledger, size_bytes=_size_of(att_file))
 
 
+def _ingest_image(
+    att_file: Path,
+    att: Attachment,
+    *,
+    vlm_captioner: VlmAgent,
+    vlm_model: str | None,
+    figure_gate: FigureRelevanceAgent | None,
+    ledger: StageLedger | None,
+    cache: CacheStore | None,
+    ignore_model: bool,
+    heuristics: HeuristicConfig | None,
+    outcomes: dict[str, int] | None,
+) -> ParsedDocument | None:
+    """Caption one image through the cascade: heuristics -> VLM -> gate -> cache.
+
+    The order is what makes a run affordable: a confident heuristic ``DROP``
+    costs no model call, a caption is reused on the next run instead of
+    recomputed, and the relevance gate only ever sees a caption that exists.
+    Every terminal outcome is counted into ``outcomes`` so the caller can
+    report one line for hundreds of images.
+    """
+    size_bytes = _size_of(att_file)
+
+    if heuristics is not None and heuristics.enabled:
+        heuristic = assess_image(str(att_file), heuristics)
+        if heuristic.decision is ImageRelevance.DROP and heuristic.confidence >= heuristics.min_confidence:
+            logger.debug(
+                "Dropped image attachment '%s' before the VLM: %s (confidence %.2f)",
+                att.filename,
+                heuristic.reason,
+                heuristic.confidence,
+            )
+            if ledger is not None:
+                ledger.record(
+                    att.path,
+                    "attachment",
+                    outcome=StageOutcome.SKIPPED,
+                    reason_code=ReasonCode.VLM_FILTERED,
+                    detail=f"heuristic drop: {heuristic.reason}",
+                    size_bytes=size_bytes,
+                )
+            _count_outcome(outcomes, AttachmentStatus.IGNORED_HEURISTICS)
+            return None
+
+    deps = None if cache is None else _caption_deps(att, vlm_model, ignore_model=ignore_model)
+    if cache is not None and deps is not None:
+        cached = cache.get_dict(_CAPTION_LAYER, deps)
+        if cached is not None:
+            return _replay_caption(
+                cached,
+                att,
+                att_file,
+                figure_gate=figure_gate,
+                ledger=ledger,
+                size_bytes=size_bytes,
+                vlm_model=vlm_model,
+                outcomes=outcomes,
+            )
+
+    doc = _caption_image(att_file, att, vlm_captioner, vlm_model=vlm_model, ledger=ledger, size_bytes=size_bytes)
+    if doc is None:
+        # A model-side skip is an outcome, not a failure: cache it so the next
+        # run does not pay for the same blank image again.
+        if cache is not None and deps is not None:
+            cache.set(_CAPTION_LAYER, deps, {"caption": "", "status": AttachmentStatus.IGNORED_VLM.value})
+        _count_outcome(outcomes, AttachmentStatus.IGNORED_VLM)
+        return None
+
+    verdict: str | None = None
+    if figure_gate is not None:
+        verdict = _stamp_figure_verdict(doc, figure_gate, ledger=ledger, source=att.path, size_bytes=size_bytes)
+    status = AttachmentStatus.OK if verdict in (None, FigureRelevanceVerdict.INFORMATIVE.value) else AttachmentStatus.IGNORED_DECISION_MODEL
+    doc.metadata[MetadataField.ATTACHMENT_STATUS] = status.value
+    _count_outcome(outcomes, status)
+    if cache is not None and deps is not None:
+        cache.set(
+            _CAPTION_LAYER,
+            deps,
+            {"caption": _caption_of(doc), MetadataField.FIGURE_VERDICT: verdict or "", "status": status.value},
+        )
+    return doc
+
+
+def _caption_deps(att: Attachment, vlm_model: str | None, *, ignore_model: bool) -> dict[str, str]:
+    """Cache identity for one caption: the image bytes, the prompt, the model.
+
+    ``content_digest`` is the manifest's digest of the file bytes, so a
+    replaced image misses even when its path is unchanged. ``ignore_model``
+    (``compile.cache_ignore_model``) keeps a model switch from invalidating
+    every caption - the same trade the summarizer cache offers.
+    """
+    deps = {"image": att.content_digest or att.path, "prompt": caption_prompt_identity()}
+    if not ignore_model:
+        deps["vlm_model"] = vlm_model or ""
+    return deps
+
+
+def _caption_of(doc: ParsedDocument) -> str:
+    """The caption text a synthetic caption document carries."""
+    return next((element_text(el.content) for el in doc.elements if element_text(el.content)), "")
+
+
+def _replay_caption(
+    payload: JSONDict,
+    att: Attachment,
+    att_file: Path,
+    *,
+    figure_gate: FigureRelevanceAgent | None,
+    ledger: StageLedger | None,
+    size_bytes: int | None,
+    vlm_model: str | None,
+    outcomes: dict[str, int] | None,
+) -> ParsedDocument | None:
+    """Rebuild a captioned document from a cached caption, verdict and status."""
+    status = _status_from_payload(payload)
+    caption = str(payload.get("caption") or "")
+    if not caption:
+        logger.debug("Attachment '%s' replayed from the caption cache: %s", att.filename, status.value)
+        if ledger is not None:
+            ledger.record(
+                att.path,
+                "attachment",
+                outcome=StageOutcome.SKIPPED,
+                reason_code=ReasonCode.EMPTY_EXTRACTION,
+                detail=f"caption cache: {status.value}",
+                judge_model=vlm_model,
+                size_bytes=size_bytes,
+            )
+        _count_outcome(outcomes, status)
+        return None
+
+    doc = ParsedDocument(
+        source_file=att_file,
+        title=att.filename,
+        elements=[DocumentElement(type=ElementType.TEXT, content=caption)],
+    )
+    _tag_metadata(doc, att)
+    doc.metadata["asset_type"] = "image_caption"
+    doc.metadata[MetadataField.ATTACHMENT_STATUS] = status.value
+    verdict = str(payload.get(MetadataField.FIGURE_VERDICT) or "")
+    if verdict:
+        doc.metadata[MetadataField.FIGURE_VERDICT] = verdict
+    elif figure_gate is not None:
+        # The gate was unavailable when the caption was cached. It is cheap to
+        # ask again - the caption is its whole input - so a recovered gate
+        # upgrades the replay instead of leaving the figure unjudged forever.
+        verdict = _stamp_figure_verdict(doc, figure_gate, ledger=ledger, source=att.path, size_bytes=size_bytes) or ""
+        if verdict:
+            status = AttachmentStatus.OK if verdict == FigureRelevanceVerdict.INFORMATIVE.value else AttachmentStatus.IGNORED_DECISION_MODEL
+            doc.metadata[MetadataField.ATTACHMENT_STATUS] = status.value
+    _count_outcome(outcomes, status)
+    if ledger is not None:
+        ledger.record(
+            att.path,
+            "attachment",
+            outcome=StageOutcome.OK,
+            detail="caption cache hit",
+            judge_model=vlm_model,
+            size_bytes=size_bytes,
+        )
+    return doc
+
+
+def _count_outcome(outcomes: dict[str, int] | None, status: AttachmentStatus) -> None:
+    """Increment the run-level tally for one terminal attachment status."""
+    if outcomes is not None:
+        outcomes[status.value] = outcomes.get(status.value, 0) + 1
+
+
+def _status_from_payload(payload: JSONDict) -> AttachmentStatus:
+    """The cached status, tolerating a payload written by an older schema."""
+    raw = payload.get("status")
+    try:
+        return AttachmentStatus(str(raw)) if raw else AttachmentStatus.OK
+    except ValueError:
+        return AttachmentStatus.OK
+
+
 def _stamp_figure_verdict(
     doc: ParsedDocument,
     gate: FigureRelevanceAgent,
@@ -199,7 +409,7 @@ def _stamp_figure_verdict(
     ledger: StageLedger | None,
     source: str,
     size_bytes: int | None = None,
-) -> None:
+) -> str | None:
     """Ask the gate what the captioned figure is worth; stamp the verdict.
 
     A standalone attachment has no surrounding prose, so its caption is the
@@ -235,8 +445,9 @@ def _stamp_figure_verdict(
                 detail=f"relevance gate could not run: {exc}",
                 size_bytes=size_bytes,
             )
-        return
+        return None
     doc.metadata[MetadataField.FIGURE_VERDICT] = verdict.value
+    return verdict.value
 
 
 def _size_of(path: Path) -> int | None:
@@ -317,7 +528,10 @@ def _caption_image(
             )
         )
         if not caption or caption.strip().upper() == "SKIP":
-            logger.warning("VLM returned empty caption for %s", att.filename, extra={"reason_code": ReasonCode.EMPTY_EXTRACTION})
+            # One run-level line reports the tally (the caller counts the
+            # outcome); a warning per image would put hundreds back. The
+            # ledger row keeps the individual reason code.
+            logger.debug("VLM returned empty caption for %s", att.filename, extra={"reason_code": ReasonCode.EMPTY_EXTRACTION})
             if ledger is not None:
                 ledger.record(
                     att.path,

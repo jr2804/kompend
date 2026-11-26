@@ -99,6 +99,30 @@ IMAGE_EXTENSIONS: Final[frozenset[str]] = frozenset(
 INGESTIBLE_EXTENSIONS: Final[frozenset[str]] = TEXT_EXTENSIONS | IMAGE_EXTENSIONS
 
 
+class AttachmentStatus(StrEnum):
+    """What became of an attachment after ingestion — the one status every
+    consumer reads (stub builder, run summary, cache replay).
+
+    The pipeline is a cascade: cheap heuristics first, then the caption model,
+    then the relevance gate — so a status records *where* the attachment fell
+    out, which is what makes a run's numbers explainable. ``OK`` and
+    ``IGNORED_DECISION_MODEL`` keep their caption; the ignored statuses carry
+    no document into the corpus.
+    """
+
+    OK = "ok"
+    """Captioned and kept; only the relevance gate may still demote a stub."""
+
+    IGNORED_HEURISTICS = "ignored_heuristics"
+    """Dropped without a model call: a blank, uniform or degenerate image."""
+
+    IGNORED_VLM = "ignored_vlm"
+    """The caption model returned nothing to caption (empty answer or SKIP)."""
+
+    IGNORED_DECISION_MODEL = "ignored_decision_model"
+    """Captioned, then judged not worth a page of its own."""
+
+
 class LiveSlugOutcome(StrEnum):
     """Why an attachment directory's slug counts as live — or does not."""
 

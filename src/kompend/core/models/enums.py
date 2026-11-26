@@ -250,6 +250,14 @@ class MetadataField(StrEnum):
     ``marginal`` or ``decorative``. Read by the index-only stub builder - only
     an ``informative`` figure earns a page of its own; a ``marginal`` one is
     captioned and kept in its parent's prose, never promoted."""
+    ATTACHMENT_STATUS = "attachment_status"
+    """How an attachment ended after captioning and classification: ``ok``,
+    ``ignored_heuristics``, ``ignored_vlm`` or ``ignored_decision_model``
+    (:class:`~kompend.core.models.attachments.AttachmentStatus`). Persisted on
+    the stub node so a later run (and a later reader) can tell a figure that was
+    kept from one that was deliberately dropped, and why; it is also what lets
+    the run summary say "173 ignored" in one line instead of one warning per
+    image."""
     PARSECRAFT_KIND = "parsecraft_kind"
     """IR chunk kind the element was mapped from (parsecraft parser)."""
     CONFIDENCE = "confidence"

@@ -25,7 +25,7 @@ from kompend.core.models import (
     NodeType,
     WikiNode,
 )
-from kompend.core.models.attachments import AttachmentManifest, adopt_orphan_attachments
+from kompend.core.models.attachments import AttachmentManifest, AttachmentStatus, adopt_orphan_attachments
 from kompend.core.models.elements import element_text
 from kompend.core.paths import VaultPaths
 from kompend.core.pipeline.attachments import (
@@ -339,6 +339,11 @@ def _attachment_stub_nodes(pipeline: PipelineRuntime, ledger: StageLedger) -> li
             logger.debug("VLM captioner not available for attachments: %s", exc, exc_info=is_verbose())
     figure_gate = build_figure_gate(pipeline.config)
 
+    # The cascade runs cheap-to-expensive: heuristics, then the caption model,
+    # then the relevance gate. Every terminal outcome lands in one tally so the
+    # pass reports a single line instead of one log line per image.
+    heuristics = HeuristicConfig.from_pipeline(pipeline.config)
+    outcomes: dict[str, int] = {}
     stubs: list[WikiNode] = []
     pipeline.emit("parse", 0, len(ingestible), ProgressDetail.STARTING)
     for idx, att in enumerate(ingestible):
@@ -353,6 +358,10 @@ def _attachment_stub_nodes(pipeline: PipelineRuntime, ledger: StageLedger) -> li
                 vlm_model=vlm_model,
                 figure_gate=figure_gate,
                 ledger=ledger,
+                cache=pipeline.cache_store,
+                ignore_model=pipeline.config.cache_ignore_model,
+                heuristics=heuristics,
+                outcomes=outcomes,
             )
             if doc is None:
                 continue
@@ -372,7 +381,8 @@ def _attachment_stub_nodes(pipeline: PipelineRuntime, ledger: StageLedger) -> li
                     reason_code=ReasonCode.VLM_RELEVANCE_SKIPPED,
                     detail="Figure judged marginal: captioned in its parent, no page of its own",
                 )
-                logger.info("Skipped marginal figure stub (index-only): %s", att.filename)
+                # Counted as IGNORED_DECISION_MODEL by the ingestor; the pass
+                # reports totals once at the end.
                 continue
 
             content = "\n\n".join(element_text(el.content) for el in doc.elements if element_text(el.content))
@@ -389,6 +399,7 @@ def _attachment_stub_nodes(pipeline: PipelineRuntime, ledger: StageLedger) -> li
                         "parent_source": att.source,
                         "asset_file": att.path,
                         MetadataField.ASSET_STUB: True,
+                        MetadataField.ATTACHMENT_STATUS: doc.metadata.get(MetadataField.ATTACHMENT_STATUS) if doc.metadata else AttachmentStatus.OK.value,
                     },
                 )
             )
@@ -397,7 +408,6 @@ def _attachment_stub_nodes(pipeline: PipelineRuntime, ledger: StageLedger) -> li
                 "attachment",
                 outcome=StageOutcome.OK,
             )
-            logger.info("Indexed attachment (index-only): %s", att.filename)
 
         except Exception as exc:
             logger.debug("Failed to process attachment %s: %s", att.filename, exc, exc_info=is_verbose())
@@ -409,8 +419,7 @@ def _attachment_stub_nodes(pipeline: PipelineRuntime, ledger: StageLedger) -> li
                 detail=str(exc),
             )
 
-    if stubs:
-        logger.info("Indexed %d attachment(s) as stub pages (attachments.mode=index-only)", len(stubs))
+    _report_attachment_outcomes(len(stubs), outcomes)
 
     return stubs
 
@@ -454,6 +463,8 @@ def _process_attachments(pipeline: PipelineRuntime, ledger: StageLedger) -> list
             logger.debug("VLM captioner not available for attachments: %s", exc, exc_info=is_verbose())
     figure_gate = build_figure_gate(pipeline.config)
 
+    heuristics = HeuristicConfig.from_pipeline(pipeline.config)
+    outcomes: dict[str, int] = {}
     trees: list[ChunkTree] = []
     pipeline.emit("parse", 0, len(ingestible), ProgressDetail.STARTING)
     for idx, att in enumerate(ingestible):
@@ -468,6 +479,10 @@ def _process_attachments(pipeline: PipelineRuntime, ledger: StageLedger) -> list
                 vlm_model=vlm_model,
                 figure_gate=figure_gate,
                 ledger=ledger,
+                cache=pipeline.cache_store,
+                ignore_model=pipeline.config.cache_ignore_model,
+                heuristics=heuristics,
+                outcomes=outcomes,
             )
             if doc is None:
                 continue
@@ -525,7 +540,6 @@ def _process_attachments(pipeline: PipelineRuntime, ledger: StageLedger) -> list
                 )
 
             trees.append(tree)
-            logger.info("Processed attachment: %s → %d chunk(s)", att.filename, len(list(tree.leaves())))
 
         except Exception as exc:
             logger.debug("Failed to process attachment %s: %s", att.filename, exc, exc_info=is_verbose())
@@ -537,10 +551,26 @@ def _process_attachments(pipeline: PipelineRuntime, ledger: StageLedger) -> list
                 detail=str(exc),
             )
 
-    if trees:
-        logger.info("Processed %d ingestible attachment(s)", len(trees))
+    _report_attachment_outcomes(len(trees), outcomes)
 
     return trees
+
+
+def _report_attachment_outcomes(kept: int, outcomes: dict[str, int]) -> None:
+    """One line for the whole attachment pass, however many images it had.
+
+    The per-image log lines this replaces were unreadable in a 386-image vault:
+    the same fact ("empty caption") repeated 218 times. The tally also makes a
+    cache replay report the same numbers without a single model call.
+    """
+    ignored = {status: count for status, count in outcomes.items() if status != AttachmentStatus.OK.value and count}
+    if not kept and not ignored:
+        return
+    if not ignored:
+        logger.info("Attachments: %d kept", kept)
+        return
+    detail = ", ".join(f"{count} {status.removeprefix('ignored_').replace('_', ' ')}" for status, count in sorted(ignored.items()))
+    logger.info("Attachments: %d kept, %d ignored (%s)", kept, sum(ignored.values()), detail)
 
 
 def build_resolver_chain(config: PipelineConfig) -> BaseResolver:

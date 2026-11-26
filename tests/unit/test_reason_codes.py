@@ -322,7 +322,9 @@ def test_attachment_empty_caption_is_empty_extraction(tmp_path: Path, caplog: py
     captioner.run.return_value = ""
     parser = MagicMock()
 
-    with caplog.at_level(logging.WARNING, logger=_ATTACHMENTS):
+    # One image says nothing a run-level tally cannot: the empty caption is
+    # counted (reason code) at DEBUG, and the pass reports totals once.
+    with caplog.at_level(logging.DEBUG, logger=_ATTACHMENTS):
         assert ingest_attachment(vault, att, cast("DocumentParser", parser), vlm_captioner=captioner) is None
 
     assert _codes(caplog, "VLM returned empty caption") == {ReasonCode.EMPTY_EXTRACTION}
