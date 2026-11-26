@@ -195,6 +195,10 @@ merging and an optional iterative WiCER refinement loop.
   works in: the bar's weights and the corpus-wide counter follow the new
   count (`_source_progress`) instead of reporting a total the bar cannot
   reach.
+- **The loop caches what it paid for** (`probe`, `wicer-eval`, `reference`):
+  a probe keys on its text + prompt + model; a judgement also on the wiki
+  segment, so a changed wiki re-judges but never re-probes. Read before the
+  call, write after; the model drops from the key with `cache_ignore_model`.
 - **A skip verdict ends the attempt, not the segment** (`flows/generation/`).
   `_failure_action` returns a `FailureVerdict` — the action and who decided
   it — because the two skips mean different things: the decision model's

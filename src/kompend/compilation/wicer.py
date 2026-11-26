@@ -13,12 +13,14 @@ crashes on a single bad provider.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import count
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from kompend.agents.deps import WicerDiagnoseDeps, WicerEvaluateDeps, WicerProbeDeps
 from kompend.agents.failure import classify_agent_failure
@@ -26,15 +28,18 @@ from kompend.agents.wicer import WicerDiagnoseAgent, WicerEvaluateAgent, WicerPr
 from kompend.compilation.base import BaseCompiler
 from kompend.compilation.graph import GraphCompiler
 from kompend.compilation.two_phase import chars_to_tokens, tokens_to_chars
+from kompend.core.cache.store import CacheStore
 from kompend.core.config import ContextManagerPreset
 from kompend.core.models import ChunkTree, CompiledWiki, MetadataField, ResolvedChunk, WikiField
 from kompend.core.pipeline.config import PipelineConfig
+from kompend.core.templates.loader import get_template_loader
 from kompend.llm.context_window import ContextWindow, answer_reserve_tokens, discover_context_window
 from kompend.llm.format import encode_for_llm, encode_payload
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
 from kompend.llm.throughput import Throughput, fits_within, timeout_for
 from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
+from kompend.types import JSONDict
 
 # Fraction of the available context window (after reserves) allocated to
 # WiCER probe input text.  The chars-per-token heuristic (2.5) is too
@@ -61,6 +66,16 @@ _WICER_REQUESTS_PER_UNIT: Final[int] = 1
 # is still settling in early iterations). A fraction that shapes the
 # adaptive bound, never an absolute number.
 _WICER_PASS_HEADROOM: Final[float] = 1.5
+
+# Cache layers for the refinement loop (knox-v6ff.5): a cancelled or repeated
+# pass must not re-pay for probes or judgements that nothing changed. A probe
+# key covers the batch text, the probe prompt and the model; a judge key
+# covers the wiki segment, the probes, the judge prompt and the model - so a
+# changed wiki invalidates the verdicts and leaves the probes intact.
+_PROBE_CACHE_LAYER: Final[str] = "probe"
+_EVAL_CACHE_LAYER: Final[str] = "wicer-eval"
+_PROBE_PROMPT_TEMPLATES: Final[tuple[str, ...]] = ("compilation/wicer_probe.md.j2",)
+_EVAL_PROMPT_TEMPLATES: Final[tuple[str, ...]] = ("compilation/wicer_evaluate.md.j2",)
 
 
 logger = get_logger(__name__)
@@ -186,6 +201,11 @@ class WiCERCompiler(BaseCompiler):
         # eval calls (completion-token delta per probe sent). Sizes the
         # judge's probe batches; ``None`` until an eval call succeeds.
         self._eval_answer_per_probe: float | None = None
+        # The base compiler's cache store, when it has one: probe batches and
+        # judgements are the loop's expensive work and depend only on content
+        # and prompts, so a cancelled pass keeps what it finished.
+        cache = getattr(self._compiler, "_cache_store", None)
+        self._cache_store: CacheStore | None = cache if isinstance(cache, CacheStore) else None
 
         # Input batch sizes adapt to the model's discovered context window.
         # The room left for the answer comes from the window itself
@@ -577,6 +597,17 @@ class WiCERCompiler(BaseCompiler):
             logger.debug("WiCER has no LLM client — skipping probe generation")
             return []
 
+        deps = {"batch": hashlib.sha256(combined.encode("utf-8")).hexdigest(), "policy": _probe_policy_identity()}
+        if not self._config.cache_ignore_model:
+            deps[MetadataField.MODEL] = self._config.llm.default_model or ""
+        cache = None if self._config.no_cache else self._cache_store
+        if cache is not None:
+            cached = cache.get_dict(_PROBE_CACHE_LAYER, deps)
+            probes = cached.get("probes") if cached is not None else None
+            if isinstance(probes, list):
+                logger.debug("WiCER: probe batch served from the cache")
+                return [probe for probe in probes if isinstance(probe, dict)]
+
         try:
             agent = WicerProbeAgent(
                 model_string=self._config.llm.default_model or "",
@@ -594,7 +625,10 @@ class WiCERCompiler(BaseCompiler):
                 llm=self._config.llm,
             )
             output = agent.run(WicerProbeDeps(text=combined, source_id="wicer-probe"))
-            return [p.model_dump() for p in output.probes]
+            probes = [p.model_dump() for p in output.probes]
+            if cache is not None:
+                cache.set(_PROBE_CACHE_LAYER, deps, cast("JSONDict", {"probes": probes}))
+            return probes
         except Exception as exc:
             logger.warning("WiCER: probe generation failed: %s", exc, exc_info=True)
             return []
@@ -701,6 +735,17 @@ class WiCERCompiler(BaseCompiler):
             start = end
         return batches
 
+    def _eval_cache_deps(self, segment: str, probes: list[dict]) -> dict[str, str]:
+        """Cache identity of one judge call: the segment, the probes, the prompt."""
+        deps = {
+            "segment": hashlib.sha256(segment.encode("utf-8")).hexdigest(),
+            "probes": hashlib.sha256(encode_payload(probes, self._config.llm.data_format).encode("utf-8")).hexdigest(),
+            "prompt": _eval_prompt_identity(),
+        }
+        if not self._config.cache_ignore_model:
+            deps[MetadataField.MODEL] = self._config.llm.default_model or ""
+        return deps
+
     def _judge_batch(self, segment: str, batch: list[tuple[int, dict]], failure_kinds: dict[str, int]) -> dict[int, dict]:
         """Judge one probe batch; retry once smaller, then leave it unevaluated.
 
@@ -733,6 +778,14 @@ class WiCERCompiler(BaseCompiler):
         from, measured off the shared tracker (a fit, not a second counter).
         """
         batch_probes = [probe for _, probe in batch]
+        deps = self._eval_cache_deps(segment, batch_probes)
+        cache = None if self._config.no_cache else self._cache_store
+        if cache is not None:
+            cached = cache.get_dict(_EVAL_CACHE_LAYER, deps)
+            verdicts = cached.get("verdicts") if cached is not None else None
+            if isinstance(verdicts, dict):
+                logger.debug("WiCER: judged %d probe(s) from the cache", len(verdicts))
+                return {int(index): verdict for index, verdict in verdicts.items() if isinstance(verdict, dict)}
         try:
             agent = WicerEvaluateAgent(
                 model_string=self._config.llm.default_model or "",
@@ -760,6 +813,12 @@ class WiCERCompiler(BaseCompiler):
                 if offset >= len(batch):
                     break
                 judged[batch[offset][0]] = result.model_dump()
+            if cache is not None:
+                cache.set(
+                    _EVAL_CACHE_LAYER,
+                    deps,
+                    {"verdicts": {str(index): verdict for index, verdict in judged.items()}},
+                )
             return judged
         except Exception as exc:
             kind = classify_agent_failure(exc)
@@ -812,6 +871,30 @@ class WiCERCompiler(BaseCompiler):
         prompt_tokens = chars_to_tokens(prompt_chars, chars_per_token=chars_per_token)
         answer_tokens = int(len(payloads) * per_verdict_tokens)
         return fits_within(throughput, prompt_tokens, answer_tokens, ceiling_s=ceiling_s)
+
+
+@functools.cache
+def _probe_policy_identity() -> str:
+    """Cache identity of probe generation: the prompt text, nothing else."""
+    return _prompt_identity(_PROBE_PROMPT_TEMPLATES)
+
+
+@functools.cache
+def _eval_prompt_identity() -> str:
+    """Cache identity of the judge prompt."""
+    return _prompt_identity(_EVAL_PROMPT_TEMPLATES)
+
+
+def _prompt_identity(templates: tuple[str, ...]) -> str:
+    """A digest of the templates that decide what a prompt says."""
+    loader = get_template_loader()
+    parts: list[str] = []
+    for template in templates:
+        try:
+            parts.append(loader.get_text(template))
+        except FileNotFoundError:
+            parts.append(template)
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
 __all__ = ["WiCERCompiler"]

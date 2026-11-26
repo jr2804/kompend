@@ -37,6 +37,7 @@ from kompend.compilation.two_phase.compiler import _write_decision_metadata
 from kompend.compilation.two_phase.core import _SLUG_MAX_LENGTH
 from kompend.compilation.two_phase.state import _FAILURE_THRESHOLD_MIN
 from kompend.compilation.wicer import EvalOutcome, WicerEvalStatus
+from kompend.core.cache.store import CacheStore
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, ChunkTree, CompiledWiki, ElementType, MetadataField, ResolvedChunk, WikiNode
 from kompend.core.models.enums import NodeType
@@ -1843,6 +1844,76 @@ class TestDecisionMetadataWriter:
     @staticmethod
     def _wiki() -> CompiledWiki:
         return CompiledWiki(nodes=[], edges=[], toc=[], metadata={})
+
+
+class _CachingBaseCompiler(BaseCompiler):
+    """A base compiler that exposes a real cache store to the loop."""
+
+    def __init__(self, store: CacheStore) -> None:
+        super().__init__()
+        self._cache_store = store
+
+    def compile(
+        self,
+        chunks: list[ResolvedChunk],
+        *,
+        trees: list[ChunkTree] | None = None,
+        pinned_facts: list[str] | None = None,
+    ) -> CompiledWiki:
+        del chunks, trees, pinned_facts
+        return CompiledWiki(nodes=[], edges=[], toc=[], metadata={})
+
+
+class TestWiCERCaching:
+    """Probes and judgements persist, so a cancelled refinement pass keeps its work."""
+
+    def test_a_probe_batch_is_served_from_the_cache(self, tmp_path: Path) -> None:
+        """The same batch text costs one probe call, however often it is asked."""
+        compiler = self._compiler(tmp_path)
+        probes = [{"question": "What is WiCER?", "answer": "An iterative loop."}]
+
+        with patch.object(WicerProbeAgent, "run", return_value=WicerProbeOutput(probes=probes)) as probe_run:
+            first = compiler._probe_batch("source text")
+            second = compiler._probe_batch("source text")
+
+        assert first == probes
+        assert second == probes
+        assert probe_run.call_count == 1
+
+    def test_a_judgement_is_cached_per_segment(self, tmp_path: Path) -> None:
+        """A judge call is replayed for the same wiki text, re-asked for new text."""
+        compiler = self._compiler(tmp_path)
+        probes = [{"question": "What is WiCER?", "answer": "An iterative loop."}]
+        batch = [(0, probes[0])]
+        judged = [{"question": "What is WiCER?", "expected_answer": "An iterative loop.", "found_answer": "An iterative loop.", "correct": True}]
+
+        with patch.object(WicerEvaluateAgent, "run", return_value=WicerEvaluateOutput(results=judged)) as judge_run:
+            first = compiler._run_judge("the wiki text", batch, {})
+            second = compiler._run_judge("the wiki text", batch, {})
+            compiler._run_judge("a changed wiki text", batch, {})
+
+        assert first == {0: judged[0]}
+        assert second == first
+        # Two calls: the changed segment is a new question, the repeat is a hit.
+        assert judge_run.call_count == 2
+
+    @staticmethod
+    def _compiler(tmp_path: Path) -> WiCERCompiler:
+        config = PipelineConfig(
+            source_dir=make_tmp_vault(),
+            output_dir=make_tmp_vault(),
+            llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
+            embedding=EmbeddingConfig(model="model"),
+        )
+        config.budget.wicer_max_iterations = 0
+        store = CacheStore(tmp_path / ".kompend" / "kompend.db", tmp_path)
+        compiler = WiCERCompiler(
+            config=config,
+            context_window=_make_test_cw(),
+            base_compiler=_CachingBaseCompiler(store),
+        )
+        compiler._has_llm = True
+        return compiler
 
 
 # ===========================================================================
