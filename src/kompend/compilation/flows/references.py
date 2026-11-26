@@ -18,9 +18,10 @@ for all compilation flow logic. Runs before the main extraction phase:
 from __future__ import annotations
 
 import functools
+import hashlib
 from collections import defaultdict
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from pydantic_ai.messages import ModelMessage
 
@@ -31,6 +32,7 @@ from kompend.compilation.reference_excision import excise_references
 from kompend.compilation.two_phase.core import tokens_to_chars
 from kompend.compilation.two_phase.state import TwoPhaseRuntime
 from kompend.core.models import ResolvedChunk
+from kompend.core.models.enums import MetadataField
 from kompend.core.models.references import Reference, ReferenceResolutionOutput
 from kompend.core.paths import rel_to_vault
 from kompend.core.pipeline.references import ReferenceStore
@@ -53,6 +55,19 @@ _REFERENCE_SYSTEM_TEMPLATE = "compilation/reference_extraction_system.md.j2"
 #: references do not fit the ceiling truncates the response and fails the
 #: extraction with ``Exceeded maximum output retries``.
 _REFERENCE_JSON_EXPANSION: float = 3.0
+
+#: Cache layer for parsed windows. A window is a pure function of its text,
+#: the prompt and the model, so a re-run is free and a cancel keeps every
+#: completed window.
+_REFERENCE_CACHE_LAYER: Final[str] = "reference"
+
+#: The templates that decide what the extraction prompt says. Their text is
+#: hashed into the cache key so an edited prompt misses instead of replaying
+#: an answer written for a different question.
+_REFERENCE_PROMPT_TEMPLATES: Final[tuple[str, ...]] = (
+    "compilation/reference_extraction_prompt.md.j2",
+    _REFERENCE_SYSTEM_TEMPLATE,
+)
 
 logger = get_logger(__name__)
 
@@ -141,6 +156,7 @@ def run_reference_extraction(
             return
 
     for source_idx, (source, source_chunks) in enumerate(by_source.items(), start=1):
+        compiler._report(source_idx - 1, num_sources, f"references · {Path(source).name}")
         full_text = "\n\n".join(rc.chunk.text for rc in source_chunks if rc.chunk.text)
         if not full_text:
             continue
@@ -175,16 +191,33 @@ def run_reference_extraction(
             )
 
         refs: list[Reference] = []
+        cache_store = None if compiler._config.no_cache else compiler._cache_store
+        ignore_model = compiler._config.cache_ignore_model
         for win_idx, window in enumerate(windows, start=1):
             failures.attempted()
+            deps = None if cache_store is None else _reference_cache_deps(source, window, model_string, ignore_model=ignore_model)
+            cached = cache_store.get_dict(_REFERENCE_CACHE_LAYER, deps) if cache_store is not None and deps else None
+            if cached is not None:
+                # A hit is a completed unit: same window text, same prompt, same
+                # model, so the references are the ones the LLM already produced.
+                cached_refs = cached.get("references")
+                if isinstance(cached_refs, list):
+                    refs.extend(Reference.model_validate(item) for item in cached_refs)
+                continue
             try:
-                deps = PipelineAgentDeps(text=window, source_id=source)
-                result = agent.run(deps)
+                agent_deps = PipelineAgentDeps(text=window, source_id=source)
+                result = agent.run(agent_deps)
             except Exception as exc:
                 failures.record(unit=f"{source}#{win_idx}", exc=exc)
                 continue  # keep the references parsed from the other windows
             if result:
                 refs.extend(result.references)
+                if cache_store is not None and deps is not None:
+                    cache_store.set(
+                        _REFERENCE_CACHE_LAYER,
+                        deps,
+                        {"references": [ref.model_dump() for ref in result.references]},
+                    )
 
         # Stamp each reference with the citing source
         for ref in refs:
@@ -208,6 +241,33 @@ def run_reference_extraction(
     failures.check()
     if failures.failures:
         logger.warning("%s", failures.summary())
+
+
+def _reference_cache_deps(source: str, window: str, model: str | None, *, ignore_model: bool) -> dict[str, str]:
+    """Cache identity for one reference window: the text, the prompt, the model."""
+    deps = {
+        "source": source,
+        "window": hashlib.sha256(window.encode("utf-8")).hexdigest(),
+        "prompt": _reference_prompt_identity(),
+    }
+    if not ignore_model:
+        deps[MetadataField.MODEL] = model or ""
+    return deps
+
+
+@functools.cache
+def _reference_prompt_identity() -> str:
+    """A hash of the templates that decide what the extraction prompt says."""
+    loader = get_template_loader()
+    parts: list[str] = []
+    for template in _REFERENCE_PROMPT_TEMPLATES:
+        try:
+            parts.append(loader.get_text(template))
+        except FileNotFoundError:
+            # A template missing from the loader's search path still keys the
+            # cache - by its name, so the payload cannot masquerade as current.
+            parts.append(template)
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
 def _reference_char_budget(compiler: TwoPhaseRuntime) -> int:

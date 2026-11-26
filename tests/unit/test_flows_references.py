@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -21,6 +22,7 @@ from kompend.agents.reference_extraction import ReferenceExtractionAgent
 from kompend.compilation.flows import references as ref_flow
 from kompend.compilation.flows.references import run_reference_extraction
 from kompend.compilation.two_phase import TwoPhaseRuntime
+from kompend.core.cache.store import CacheStore
 from kompend.core.models import Chunk, ElementType, ResolvedChunk
 from kompend.core.models.references import Reference
 from kompend.core.pipeline.references import ReferenceStore
@@ -88,6 +90,49 @@ class TestSplitWindows:
     def test_oversized_line_is_hard_split(self) -> None:
         windows = split_text_windows("y" * 100, 30)
         assert [len(w) for w in windows] == [30, 30, 30, 10]
+
+
+class _NoCache:
+    """A cache that never hits and stores nothing (tests that do not use it)."""
+
+    def get_dict(self, layer: str, deps: dict[str, str]) -> None:
+        return None
+
+    def set(self, layer: str, deps: dict[str, str], value: object) -> None:
+        return None
+
+
+class TestReferenceCache:
+    """A completed window is persisted; a re-run pays nothing for it."""
+
+    def test_a_second_run_replays_every_window_without_an_llm_call(self, flow_env: Callable[[FakeAgent], FakeStore], tmp_path: Path) -> None:
+        cache = CacheStore(tmp_path / "cache")
+        text = "\n".join(f"Reference entry number {i} with some detail." for i in range(120))
+
+        first_agent = FakeAgent()
+        first_store = flow_env(first_agent)
+        run_reference_extraction(_compiler(max_input=1_500, cache_store=cache), _chunks(text), first_store)
+        assert first_agent.calls > 1
+
+        replay_agent = FakeAgent()
+        replay_store = flow_env(replay_agent)
+        run_reference_extraction(_compiler(max_input=1_500, cache_store=cache), _chunks(text), replay_store)
+
+        assert replay_agent.calls == 0
+        assert [ref.id for ref in replay_store.saved[SOURCE]] == [ref.id for ref in first_store.saved[SOURCE]]
+
+    def test_a_changed_window_misses_the_cache(self, flow_env: Callable[[FakeAgent], FakeStore], tmp_path: Path) -> None:
+        cache = CacheStore(tmp_path / "cache")
+        first_agent = FakeAgent()
+        flow_env(first_agent)
+        run_reference_extraction(_compiler(max_input=8_192, cache_store=cache), _chunks("Ref one\n"), FakeStore())
+
+        changed_agent = FakeAgent()
+        flow_env(changed_agent)
+        run_reference_extraction(_compiler(max_input=8_192, cache_store=cache), _chunks("Ref two\n"), FakeStore())
+
+        assert first_agent.calls == 1
+        assert changed_agent.calls == 1
 
 
 def test_small_section_runs_in_one_window(flow_env: Callable[[FakeAgent], FakeStore]) -> None:
@@ -294,12 +339,14 @@ def _compiler(
     output_retries_enabled: bool = True,
     failure_ratio: float = 0.5,
     failure_min: int = 5,
+    cache_store: CacheStore | None = None,
 ) -> TwoPhaseRuntime:
     return cast(
         TwoPhaseRuntime,
         SimpleNamespace(
             _model="ollama/test",
             _timeout=30.0,
+            _report=MagicMock(),
             _context_window=ContextWindow(
                 max_input=max_input,
                 max_output=max_input if max_output is None else max_output,
@@ -318,7 +365,10 @@ def _compiler(
                     batch_failure_threshold_min=failure_min,
                 ),
                 paths=SimpleNamespace(base_dir=Path(".")),
+                no_cache=False,
+                cache_ignore_model=False,
             ),
             _usage_tracker=None,
+            _cache_store=cache_store if cache_store is not None else _NoCache(),
         ),
     )
