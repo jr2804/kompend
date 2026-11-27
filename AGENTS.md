@@ -171,6 +171,10 @@ When the user requests a durable behavior change, record it here or in the
 relevant child AGENTS.md. (Conventions, config, or boundary rules belong in
 `.agents/` or the child; only always-applied preferences go here.)
 
+- End every coding session with `mise typecheck`, then fix every diagnostic
+  and every linter finding it or `mise run format` reports — do not leave a
+  session with known lint/type issues.
+
 - Worker protocol (WK threads): after completing an assigned task, send a
   completion report to the orchestrator thread — currently Kompend-Main
   (`thread_0da01260-92f9-4ce1-985a-5ffc70234f63`) — via `t3_thread_send`,
