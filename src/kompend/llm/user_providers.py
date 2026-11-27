@@ -11,12 +11,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from kompend.llm import provider_id_of
+from kompend.llm import model_slug, provider_id_of
 from kompend.logging import get_logger
 
 logger = get_logger(__name__)
 
-__all__ = ["_registry_state", "_user_providers", "effective_workers", "provider_max_connections", "set_user_providers"]
+__all__ = [
+    "_registry_state",
+    "_user_providers",
+    "effective_workers",
+    "explicit_reasoning_effort",
+    "provider_max_connections",
+    "set_user_providers",
+]
 
 
 #: Provider-level keys that left the schema and now migrate to a canonical key.
@@ -119,3 +126,29 @@ def provider_max_connections(provider_id: str) -> int | None:
     providers (``[providers.ollama]`` with just ``max_connections``).
     """
     return _user_providers.get(provider_id, {}).get("max_connections")
+
+
+def explicit_reasoning_effort(model_string: str) -> str | None:
+    """Raw reasoning value for *model_string*, when its provider config sets one.
+
+    Reads ``[providers.<name>.models."<model>"].explicit_reasoning_effort``.
+    The value is forwarded verbatim to the model's native field, bypassing the
+    generic ladder — for a server that needs a specific spelling the ladder
+    cannot produce. ``'none'``/``'off'`` still disable thinking.
+    """
+    provider = provider_id_of(model_string)
+    if not provider:
+        return None
+    provider_cfg = _user_providers.get(provider)
+    if not isinstance(provider_cfg, dict):
+        return None
+    models = provider_cfg.get("models")
+    if not isinstance(models, dict):
+        return None
+    model_cfg = models.get(model_slug(model_string))
+    if not isinstance(model_cfg, dict):
+        return None
+    value = model_cfg.get("explicit_reasoning_effort")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()

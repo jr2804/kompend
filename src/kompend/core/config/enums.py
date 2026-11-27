@@ -163,21 +163,58 @@ class OutputFormat(StrEnum):
 
 
 class ReasoningEffort(StrEnum):
-    """Reasoning effort for providers with an explicit effort control.
+    """The generic reasoning ladder: five rungs plus an unset sentinel.
 
-    Members other than :attr:`DEFAULT` map onto pydantic-ai's ``ThinkingLevel``
-    (``none`` → ``thinking=False``, the rest pass through verbatim).
-    :attr:`DEFAULT` means "leave ``thinking`` unset" — the provider's own
-    default applies, no setting is injected.
+    The levels are backend-independent. Each backend publishes the ordered
+    ladder of settings it can actually distinguish and the rung is
+    interpolated onto it (see :mod:`kompend.llm.reasoning`), degrading
+    downward when the backend offers fewer levels. ``NONE`` is the off rung —
+    every backend must be able to express it.
+
+    :attr:`DEFAULT` means "leave the setting unset" — the provider's own
+    default applies, nothing is injected.
     """
 
     DEFAULT = "default"
     NONE = "none"
-    MINIMAL = "minimal"
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
-    XHIGH = "xhigh"
+    MAX = "max"
+
+    @property
+    def level(self) -> int | None:
+        """The rung number 0–4, or ``None`` for :attr:`DEFAULT`."""
+        return _REASONING_RUNGS.get(self)
+
+    @classmethod
+    def _missing_(cls, value: object) -> ReasoningEffort | None:
+        """Accept the historical spellings so old configs keep parsing.
+
+        ``minimal`` was rung 1; ``xhigh``/``ultra`` were the top rung. They are
+        folded here rather than added as members so the ladder stays exactly
+        five levels.
+        """
+        if not isinstance(value, str):
+            return None
+        normalized = value.strip().lower()
+        if normalized in {"off", "false", "disabled"}:
+            return cls.NONE
+        if normalized == "minimal":
+            return cls.LOW
+        if normalized in {"xhigh", "ultra"}:
+            return cls.MAX
+        return cls.__members__.get(normalized.upper())
+
+
+#: Rung numbers, lowest first.
+_REASONING_RUNGS: dict[ReasoningEffort, int] = {
+    ReasoningEffort.NONE: 0,
+    ReasoningEffort.LOW: 1,
+    ReasoningEffort.MEDIUM: 2,
+    ReasoningEffort.HIGH: 3,
+    ReasoningEffort.MAX: 4,
+}
 
 
 class RerankerBackend(StrEnum):

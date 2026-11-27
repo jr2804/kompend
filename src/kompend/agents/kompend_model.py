@@ -40,30 +40,19 @@ from pydantic_ai.messages import (
     ToolCallPart,
 )
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
-from pydantic_ai.settings import ModelSettings, ThinkingLevel
+from pydantic_ai.settings import ModelSettings
 
 from kompend.agents.failure import EmptyAnswerError
 from kompend.core.config import ReasoningEffort
 from kompend.llm.debug import _DebugSource
 from kompend.llm.postprocess import default_pipeline
+from kompend.llm.reasoning import ReasoningBackend, detect_backend, render_wire, wire_for
 from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
 
-# kompend config ``reasoning_effort`` → pydantic-ai unified ``thinking``.
-# ``none`` disables thinking entirely (``False``); the five named levels map
-# to the corresponding ``ThinkingLevel`` literals. Keys are the
-# :class:`~kompend.core.config.ReasoningEffort` members validated at the
-# config schema, so a typo'd value never reaches this lookup. ``DEFAULT`` is
-# deliberately absent: it means "leave the provider's default alone" and is
-# returned early, never looked up.
-_EFFORT_TO_THINKING: dict[ReasoningEffort, ThinkingLevel] = {
-    ReasoningEffort.NONE: False,
-    ReasoningEffort.MINIMAL: "minimal",
-    ReasoningEffort.LOW: "low",
-    ReasoningEffort.MEDIUM: "medium",
-    ReasoningEffort.HIGH: "high",
-    ReasoningEffort.XHIGH: "xhigh",
-}
+# kompend config ``reasoning_effort`` → the backend's own setting. The mapping
+# lives in :mod:`kompend.llm.reasoning`: five generic rungs interpolated onto
+# each backend's ladder, with the off rung as a gate every backend can express.
 
 
 __all__ = ["KompendModel"]
@@ -98,6 +87,8 @@ class KompendModel(Model):
         usage_tracker: UsageTracker | None = None,
         agent: _DebugSource | None = None,
         reasoning_effort: ReasoningEffort | str | None = None,
+        backend: ReasoningBackend | None = None,
+        explicit_reasoning_effort: str | None = None,
     ) -> None:
         self._delegate = delegate
         self._usage_tracker = usage_tracker
@@ -107,6 +98,13 @@ class KompendModel(Model):
         # value raises instead of being dropped with a warning: the caller
         # asked for a reasoning level that does not exist.
         self._reasoning_effort = None if reasoning_effort is None else ReasoningEffort(reasoning_effort)
+        # The wire family decides which native field carries the level. It is
+        # read off the delegate unless the caller names it (tests, a wrapper
+        # around a wrapper).
+        self._backend: ReasoningBackend = backend or detect_backend(delegate)
+        # A per-model raw value that bypasses the generic ladder; see
+        # ``providers.<name>.models.<model>.explicit_reasoning_effort``.
+        self._explicit_reasoning_effort = explicit_reasoning_effort
 
         # Build the schema resolver closure for the post-processing pipeline.
         # Lazily resolves the pydantic-ai agent's result type so ToolCallRepair
@@ -228,33 +226,32 @@ class KompendModel(Model):
                 pipeline(response)
 
     def _merge_reasoning(self, model_settings: ModelSettings | None) -> ModelSettings | None:
-        """Map the configured ``reasoning_effort`` to the unified ``thinking`` setting.
+        """Lay the configured reasoning level over *model_settings*.
 
-        pydantic-ai's unified ``thinking`` key covers every provider's
-        reasoning/thinking knob. ``none`` → ``False`` (disabled); every
-        other level passes through as-is. ``None`` (unset) and ``default``
-        leave ``model_settings`` untouched so the provider's own default
-        applies. See https://pydantic.dev/docs/ai/advanced-features/thinking/.
+        The generic rung is translated for this model's wire family by
+        :func:`kompend.llm.reasoning.wire_for`: the unified ``thinking`` key
+        plus whatever native field the backend needs (``openai_reasoning_effort``
+        and the chat-template gate for OpenAI-compatible servers, ``think`` for
+        Ollama). ``None`` (unset) and ``default`` leave the settings untouched
+        so the provider's own default applies; a caller that already set a key
+        keeps it (``setdefault``).
         """
-        if self._reasoning_effort is None or self._reasoning_effort is ReasoningEffort.DEFAULT:
+        wire = wire_for(
+            self._reasoning_effort,
+            backend=self._backend,
+            explicit=self._explicit_reasoning_effort,
+        )
+        fragment = render_wire(wire, backend=self._backend)
+        if not fragment:
             return model_settings
-        # Members other than DEFAULT all carry a mapping; a KeyError here is
-        # impossible by construction and would be a vocabulary drift bug.
-        thinking = _EFFORT_TO_THINKING[self._reasoning_effort]
         settings = cast("dict[str, Any]", dict(model_settings or {}))
-        settings.setdefault("thinking", thinking)
-        # pydantic-ai drops the unified ``thinking`` key when the model profile
-        # lacks ``supports_thinking`` (true for most Ollama HF models), so the
-        # value never reaches ``model_request_parameters.thinking`` and
-        # ``_translate_thinking`` returns OMIT — the API call omits
-        # ``reasoning_effort`` entirely.
-        #
-        # Fix: set ``openai_reasoning_effort`` directly in model_settings.
-        # ``_translate_thinking`` checks this key *before* mrp.thinking, so it
-        # bypasses the profile gate. Ollama's /v1/chat/completions endpoint
-        # respects ``reasoning_effort: 'none'`` and disables thinking.
-        if thinking is False:
-            settings["openai_reasoning_effort"] = ReasoningEffort.NONE.value
+        extra_body = fragment.pop("extra_body", None)
+        for key, value in fragment.items():
+            settings.setdefault(key, value)
+        if isinstance(extra_body, dict):
+            existing = settings.get("extra_body")
+            merged = {**(existing if isinstance(existing, dict) else {}), **extra_body}
+            settings["extra_body"] = merged
         return cast("ModelSettings", settings)
 
 

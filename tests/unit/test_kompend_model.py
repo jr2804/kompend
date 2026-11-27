@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
-from pydantic_ai.models import ModelRequestParameters, StreamedResponse
+from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
 
@@ -28,6 +28,10 @@ from kompend.agents.kompend_model import KompendModel
 from kompend.core.config import LLMConfig, ReasoningEffort
 from kompend.core.env import EnvVar
 from kompend.llm.usage import UsageTracker
+
+
+class OpenAIChatModel:  # noqa: N801 - the name is what backend detection matches
+    """Stand-in for pydantic-ai's OpenAI-compatible delegate."""
 
 
 class TestUsageTracking:
@@ -97,9 +101,45 @@ class TestReasoningEffort:
             KompendModel(TestModel(), reasoning_effort="bogus")
 
     def test_default_member_leaves_settings_untouched(self) -> None:
-        """``default`` means "no thinking override" — nothing is injected."""
+        """``default`` means "no thinking override" - nothing is injected."""
         wrapper = KompendModel(TestModel(), reasoning_effort="default")
         assert wrapper._merge_reasoning(None) is None  # noqa: SLF001
+
+    def test_openai_backend_sends_the_native_effort_and_gate(self) -> None:
+        """A model whose profile claims no thinking still gets both fields."""
+        wrapper = KompendModel(self._openai(), reasoning_effort="low")
+        merged = cast("dict[str, Any]", wrapper._merge_reasoning(None))  # noqa: SLF001
+        assert merged["thinking"] == "low"
+        assert merged["openai_reasoning_effort"] == "low"
+        assert merged["extra_body"] == {"chat_template_kwargs": {"enable_thinking": True}}
+
+    def test_openai_backend_off_closes_the_gate(self) -> None:
+        wrapper = KompendModel(self._openai(), reasoning_effort="off")
+        merged = cast("dict[str, Any]", wrapper._merge_reasoning(None))  # noqa: SLF001
+        assert merged["thinking"] is False
+        assert merged["openai_reasoning_effort"] == "none"
+        assert merged["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+
+    def test_explicit_value_beats_the_generic_rung(self) -> None:
+        wrapper = KompendModel(
+            self._openai(),
+            reasoning_effort="low",
+            explicit_reasoning_effort="medium",
+        )
+        merged = cast("dict[str, Any]", wrapper._merge_reasoning(None))  # noqa: SLF001
+        assert merged["openai_reasoning_effort"] == "medium"
+
+    def test_existing_extra_body_is_preserved(self) -> None:
+        wrapper = KompendModel(self._openai(), reasoning_effort="low")
+        merged = cast("dict[str, Any]", wrapper._merge_reasoning({"extra_body": {"num_ctx": 8192}}))  # noqa: SLF001
+        extra = cast("dict[str, Any]", merged["extra_body"])
+        assert extra["num_ctx"] == 8192
+        assert extra["chat_template_kwargs"] == {"enable_thinking": True}
+
+    @staticmethod
+    def _openai() -> Model:
+        """A stand-in delegate whose class name marks the OpenAI wire family."""
+        return cast("Model", OpenAIChatModel())
 
 
 class TestDelegation:

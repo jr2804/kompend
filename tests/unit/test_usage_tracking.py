@@ -8,7 +8,7 @@ from collections.abc import Iterator
 import pytest
 
 from kompend.llm.usage import UsageTracker, tokens_per_second
-from kompend.llm.user_providers import effective_workers, provider_max_connections, set_user_providers
+from kompend.llm.user_providers import effective_workers, explicit_reasoning_effort, provider_max_connections, set_user_providers
 
 
 class TestTokensPerSecond:
@@ -171,6 +171,28 @@ class TestProviderMaxConnections:
     def test_no_slash_model_string(self) -> None:
         set_user_providers({"foo": {"max_connections": 1}})
         assert effective_workers("foo", 3) == 1
+
+
+class TestExplicitReasoningEffort:
+    """``providers.<name>.models.<model>.explicit_reasoning_effort`` lookup."""
+
+    def test_reads_the_per_model_value(self) -> None:
+        set_user_providers({"local": {"base_url": "http://x", "models": {"m.gguf": {"explicit_reasoning_effort": "medium"}}}})
+        assert explicit_reasoning_effort("local/m.gguf") == "medium"
+
+    def test_no_entry_means_none(self) -> None:
+        set_user_providers({"local": {"base_url": "http://x"}})
+        assert explicit_reasoning_effort("local/other") is None
+        assert explicit_reasoning_effort("bare-model") is None
+
+    def test_blank_value_is_ignored(self) -> None:
+        set_user_providers({"local": {"models": {"m": {"explicit_reasoning_effort": "  "}}}})
+        assert explicit_reasoning_effort("local/m") is None
+
+    @pytest.fixture(autouse=True)
+    def _reset_providers(self) -> Iterator[None]:
+        yield
+        set_user_providers({})
 
     @pytest.fixture(autouse=True)
     def _clean(self) -> Iterator[None]:

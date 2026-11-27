@@ -27,6 +27,8 @@ from kompend.agents.base.protocols import ModelHost
 from kompend.agents.kompend_model import KompendModel
 from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN
 from kompend.llm.models import build_model, resolve_model_limits
+from kompend.llm.reasoning import describe_wire, detect_backend, wire_for
+from kompend.llm.user_providers import explicit_reasoning_effort
 from kompend.logging import get_logger
 
 #: Share of the window kept free on top of the estimated prompt when a
@@ -41,31 +43,44 @@ _CEILING_MARGIN_MIN: int = 256
 #: config group must not size its payload optimistically.
 _FALLBACK_CHARS_PER_TOKEN: float = CONSERVATIVE_CHARS_PER_TOKEN
 
+
+#: ``(model_string, resolved setting)`` pairs already reported this process.
+#: Many agents share one model; the level is worth one line, not one per agent.
+_REASONING_REPORTED: set[tuple[str, str]] = set()
+
 logger = get_logger(__name__)
 
 
 def build_top_level_model(agent: ModelHost) -> Model:
     """Build the model (with failover + kompend wrapper) for the Agent."""
-    primary = KompendModel(
-        build_model(agent.model_string),
-        usage_tracker=agent.usage_tracker,
-        agent=agent,
-        reasoning_effort=agent.reasoning_effort,
-    )
+    primary = _wrapped_model(agent, agent.model_string)
     if not agent.fallback_models:
         return primary
 
     return FallbackModel(
         primary,
-        *(
-            KompendModel(
-                build_model(m),
-                usage_tracker=agent.usage_tracker,
-                agent=agent,
-                reasoning_effort=agent.reasoning_effort,
-            )
-            for m in agent.fallback_models
-        ),
+        *(_wrapped_model(agent, m) for m in agent.fallback_models),
+    )
+
+
+def _wrapped_model(agent: ModelHost, model_string: str) -> KompendModel:
+    """One delegate, its wire family, and the resolved reasoning setting."""
+    delegate = build_model(model_string)
+    backend = detect_backend(delegate)
+    explicit = explicit_reasoning_effort(model_string)
+    wire = wire_for(agent.reasoning_effort, backend=backend, explicit=explicit)
+    description = describe_wire(wire, backend=backend)
+    key = (model_string, description)
+    if key not in _REASONING_REPORTED:
+        _REASONING_REPORTED.add(key)
+        logger.info("Reasoning for %s: %s", model_string, description)
+    return KompendModel(
+        delegate,
+        usage_tracker=agent.usage_tracker,
+        agent=agent,
+        reasoning_effort=agent.reasoning_effort,
+        backend=backend,
+        explicit_reasoning_effort=explicit,
     )
 
 

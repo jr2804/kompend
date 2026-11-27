@@ -612,19 +612,20 @@ for the full failure-cascade diagram.
 
 ## Reasoning effort
 
-Controls how much a model "thinks" before responding — useful for local
+Controls how much a model "thinks" before responding - useful for local
 models that tend to over-reason:
 
 ```toml
 [compile.llm]
-# Supported: "none", "minimal", "low", "medium", "high", "xhigh", "default"
-# For Ollama, "none"/"minimal"/"low" also set think=False.
-# Default (unset / None) uses the provider's own default.
+# Five rungs: "none" (off), "low", "medium", "high", "max"; "default" (unset).
+# Each backend's own ladder is interpolated from the rung - see
+# concepts/reasoning.md. Historic "off"/"minimal"/"xhigh" still parse.
 reasoning_effort = "none"
 ```
 
-Set via `KOMP_LLM_REASONING_EFFORT`. Best-effort: providers that don't
-recognize the key ignore it.
+Set via `KOMP_LLM_REASONING_EFFORT`. A server that needs a native value the
+ladder cannot produce can name it per model with
+`[providers.<name>.models."<model>"] explicit_reasoning_effort = "..."`.
 
 ## RLM (code-exploration mode)
 

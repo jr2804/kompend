@@ -225,6 +225,14 @@ class ProviderModelConfig(_KompendBaseModel):
     context_window: int | None = Field(
         default=None, description="Context window length for this model (finest granularity, wins over provider-level and catalog values)"
     )
+    explicit_reasoning_effort: str | None = Field(
+        default=None,
+        description=(
+            "Raw backend value forwarded verbatim to the model's native reasoning field, "
+            "bypassing the generic reasoning ladder. Set only for a model whose server needs a "
+            "value the ladder cannot express; 'none'/'off' still disables thinking."
+        ),
+    )
 
 
 class ProviderEndpoint(_KompendBaseModel):

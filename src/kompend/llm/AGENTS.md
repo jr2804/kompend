@@ -5,10 +5,9 @@
 
 ## Purpose
 
-LLM layer: model construction, context-window discovery, format
-utilities (JSON/TOON/ISON), and usage tracking. Business modules build
-models via `build_model()` — never construct pydantic-ai models or
-import LLM SDKs directly.
+LLM layer: model construction, context-window discovery, format utilities
+(JSON/TOON/ISON), and usage tracking. Business modules build models via
+`build_model()` — never construct pydantic-ai models or import LLM SDKs directly.
 
 ## Model construction — `kompend.llm.models`
 
@@ -87,6 +86,16 @@ cached at `~/.cache/kompend/models.json`; reads never touch the network and
 `kompend doctor` refreshes a cache older than `catalog.CACHE_TTL_HOURS`
 (168 h). A model missing from the payload makes kompend send the computed
 ceiling without a clamp and take the window from `[providers.<name>]`.
+
+## Reasoning levels — `kompend.llm.reasoning`
+
+`compile.llm.reasoning_effort` is five rungs - `none` (off), `low`, `medium`,
+`high`, `max` - plus `default`; `ReasoningEffort` owns the vocabulary.
+`wire_for` interpolates the rung onto the backend's declared ladder and
+`render_wire` emits the native settings, degrading **downward only**; `none` is
+the gate every backend must express. `explicit_reasoning_effort` under
+`[providers.<name>.models."<model>"]` is forwarded verbatim - an adapter, not a catalogue; tables and
+budget fractions: `docs/concepts/reasoning.md`.
 
 ## Request-fit planner — `kompend.llm.request_budget`
 
@@ -188,22 +197,14 @@ formats, owning `salvage_json`, `encode_for_llm`, `decode_from_llm`,
 | `TOON` | 30-60% | `toon_format` (core dep) | input only |
 | `ISON` | 30-70% | `ison-py` → `ison_parser` (core dep) | input only |
 
-**Input only.** TOON and ISON apply to context data serialized into prompt
-templates. Model *output* stays JSON: providers enforce `response_format:
-json_object`, and pydantic-ai's structured-output modes are JSON-schema based.
-
-**Teach the format, or the model cannot read it.** `encode_payload(data, fmt)` appends the format
-specification (`format_note`, rendered from `templates/llm/format_<format>.md.j2`) to the encoded
-data — use it for every structured blob injected into a prompt. `encode_for_llm` is only for a
-caller that supplies the specification itself (e.g. console output in `cli/_query_helpers.py`).
-
-**The format travels with the agent.** `KompendAgentBase.data_format` holds the resolved
-`compile.llm.data_format`; prompt-building sites read it off the agent
-(`CategorizeAgent` → `_build_files_payload`), and config holders without an agent read
-`config.llm.data_format` directly.
-
-**`decode_from_llm(text, fmt)`** is the inverse and never raises: a model that
-cannot produce the format is a fact to report (`kompend doctor`), not an error.
+- **Input only.** TOON/ISON encode context data; output stays JSON (providers
+  enforce `response_format: json_object`).
+- **Teach the format.** `encode_payload` appends the `format_note` spec — use
+  it for every structured blob; `encode_for_llm` only when the caller supplies
+  the spec itself.
+- **The format travels with the agent.** Read `KompendAgentBase.data_format`;
+  holders without an agent read `config.llm.data_format`.
+- `decode_from_llm` never raises: an unreadable format is a doctor fact.
 
 ## One sentence for a missing model
 
@@ -241,9 +242,8 @@ unconfigured provider raises rather than trusting the SDK default — only `type
 
 `build_decision_model` sends decision payloads uncompressed
 (`compression=False`): the SDK zstd-compresses bodies of 1 KiB and more, and
-third-party systemone endpoints (ollama.com) do not strip `Content-Encoding`
-— the frame reaches them as JSON starting with `0x28` (`'('`). api.typesafe.ai
-decompresses natively; nothing else is assumed to.
+third-party endpoints do not strip `Content-Encoding` — the frame reaches them
+as JSON starting with `0x28`.
 
 ## Verification
 

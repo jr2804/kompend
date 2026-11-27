@@ -212,6 +212,10 @@ search_snippet_chars = 300 # max chars of a search-result snippet (RAG / RRF / h
 #   # Per-model context window (finest granularity, wins over provider-level):
 #   [providers.my-llama.models."mistral-nemo"]
 #   context_window = 131072
+#   # Raw value forwarded verbatim to the model's native reasoning field.
+#   # Only for a server whose ladder needs a spelling the generic levels
+#   # cannot produce; "none"/"off" still disables thinking.
+#   explicit_reasoning_effort = "medium"
 #
 # Then use it in [compile.llm]:
 #
@@ -598,9 +602,12 @@ throughput_window_tokens = 1000
 # min_segment_tokens = 512
 
 # Reasoning effort: controls how much the model "thinks" before responding.
-# Supported values: "none", "minimal", "low", "medium", "high", "xhigh", "default".
-# For Ollama models, "none"/"minimal"/"low" also set think=False.
-reasoning_effort = "none"  # minimal, low, medium, high, xhigh, default
+# Five backend-independent levels: "none" (off), "low", "medium", "high",
+# "max"; "default" leaves the provider's own setting alone. Each backend's
+# ladder is interpolated (and degrades downward), so "max" on a server with
+# two levels takes its strongest one. kompend logs the resolved setting once
+# per model per run.
+reasoning_effort = "none"  # none, low, medium, high, max, default
 
 # Extraction strategy for multi-chunk sources:
 # - "incremental" (default): feeds chunks sequentially into one agent
