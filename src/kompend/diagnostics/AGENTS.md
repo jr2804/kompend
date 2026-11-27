@@ -39,16 +39,21 @@ never raises.
   when the degraded answer already speaks for itself), so a broad catch here is
   the contract, not a suppression, and it is never silent.
 - **Order is part of the contract** (`runner.py` docstring): the catalogue
-  first, then the free workspace checks, then the decision checks, then
-  per-model blocks so a model is never swapped out between two of its own
-  checks, then the embedder last — loading it evicts the completion models
-  from VRAM. The decision checks sit before the llm block because a decision
+  and the provider checks first, then the free workspace checks, then the
+  decision checks, then per-model blocks so a model is never swapped out
+  between two of its own checks, then the embedder last — loading it evicts the
+  completion models from VRAM. The decision checks sit before the llm block because a decision
   model speaks a different endpoint family (SystemOne): running it first keeps
   a locally hosted decision model from evicting the completion model those
   measurements just loaded.
 - **`CheckResult.name` is kebab-case and stable** — the JSON output and the MCP
   tool expose it, so renaming one is a user-visible change. The decision checks
   are `decision-schema` and `connectivity-decision`.
+- **The run streams, the list stays the contract** (`runner.py`): a caller that
+  passes `on_section`/`on_result` sees a section title before each group and each
+  result as it lands; the returned list is unchanged, and every result carries
+  the time its check took (`duration_s` — presentation only, never in
+  `to_dict`). `--json` buffers because it is one document.
 - **A decision model is optional, its verdict is not.** `connectivity-decision`
   is a WARNING when `[decision]` is disabled or has no model — the pipeline
   keeps its deterministic fallbacks — and a FAILURE when a configured model

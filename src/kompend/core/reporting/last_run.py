@@ -27,6 +27,7 @@ from typing import Any, Final
 from kompend.core.paths import VaultPaths
 from kompend.core.reporting.explain import DEGRADATION_REASONS
 from kompend.core.reporting.ledger import failure_histogram, slowest_items
+from kompend.core.reporting.progress import format_duration
 from kompend.core.types import ReasonCode, StageOutcome
 
 #: Warnings that exist only in the run log: they are emitted by best-effort
@@ -181,10 +182,19 @@ def build_last_run_report(base_dir: Path) -> LastRunReport:
     )
 
 
-def render_last_run(report: LastRunReport) -> list[str]:
-    """Render the report as indented lines for the doctor's text output."""
+def render_last_run(report: LastRunReport, *, compact: bool = False) -> list[str]:
+    """Render the report as indented lines for the doctor's text output.
+
+    ``compact`` prints the block ``kompend doctor`` opens with: the run's
+    identity, its totals and the two facts a reader acts on (the biggest
+    failure bucket, the slowest item). The full list of slow items and failure
+    reasons stays behind ``--verbose`` so the opening block does not push the
+    live checks off the screen.
+    """
     if not report.has_runs:
         return ["  last run: no ledger rows recorded yet"]
+    if compact:
+        return _render_compact(report)
     header = f"  last run: {report.run_id}"
     if report.command:
         header += f" ({report.command})"
@@ -344,6 +354,36 @@ def _read_log(path: Path) -> str:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+
+
+def _render_compact(report: LastRunReport) -> list[str]:
+    """The five-line block that opens ``kompend doctor``."""
+    header = f"  {report.run_id}"
+    if report.command:
+        header += f" · {report.command}"
+    if report.status:
+        header += f" · {report.status}"
+    if report.duration_s is not None:
+        header += f" · {format_duration(report.duration_s)}"
+    lines = [header]
+
+    facts = f"  {report.rows} rows across {report.sources} sources"
+    if report.cache_hit_rate is not None:
+        facts += f" · parse cache {report.cache_hit_rate:.0%}"
+    facts += f" · degradations: {_render_degradations(report.degradations)}"
+    lines.append(facts)
+
+    if report.failures:
+        total = sum(bucket.count for bucket in report.failures)
+        worst = max(report.failures, key=lambda bucket: bucket.count)
+        reason = f" [{worst.reason_code}]" if worst.reason_code else ""
+        lines.append(f"  {total} failure(s) · most: {worst.stage}/{worst.outcome}{reason} ×{worst.count}")
+    if report.slowest:
+        item = report.slowest[0]
+        lines.append(f"  slowest: {item.stage} {item.duration_ms / 1000:.1f}s ({item.source})")
+    if report.log_path:
+        lines.append(f"  log: {report.log_path}")
+    return lines
 
 
 def _render_degradations(counts: tuple[DegradationCount, ...]) -> str:

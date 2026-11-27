@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,14 +10,16 @@ from typing import Any
 
 import ollama
 import pytest
+from rich.console import Console
 
 from kompend.cli.app import app
 from kompend.cli.cmds.pipeline.status import collect_stats, print_status
-from kompend.cli.cmds.quality.doctor import print_doctor_results
+from kompend.cli.cmds.quality.doctor import DoctorRenderer, print_doctor_results
 from kompend.core.config import ProviderEndpoint
 from kompend.core.config.engine import _precedence
 from kompend.core.paths import COMPILE_STATE_FILE, KOMP_DB_FILE
 from kompend.core.pipeline.state import SourceState, TierState, TierStateStore
+from kompend.core.reporting.last_run import LastRunReport
 from kompend.diagnostics import models, providers
 from kompend.diagnostics import runner as diag_runner
 from kompend.diagnostics.base import CheckResult
@@ -132,7 +135,7 @@ class TestDoctorWikiContext:
         runner = CliRunner()
         result = runner.invoke(app, ["--wiki-dir", str(tmp_path), "doctor"])
         assert "not a kompend vault root" not in result.output
-        assert "checks passed" in result.output
+        assert "checks ·" in result.output
 
     @pytest.fixture(autouse=True)
     def _no_global_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -823,6 +826,79 @@ class TestPingEmbedModelIdentity:
 
         assert result.passed is True
         assert result.warning is False
+
+
+class TestDoctorRenderer:
+    def test_prints_the_last_run_before_the_first_check(self) -> None:
+        stream = io.StringIO()
+        renderer = DoctorRenderer(Console(file=stream, width=120, no_color=True))
+        report = LastRunReport(run_id="09abe43d", command="compile", status="error", rows=574, sources=390)
+        results: list[CheckResult] = []
+
+        renderer.header(last_run=report, vault=Path("D:/wiki"))
+        renderer.section("Workspace")
+        results.append(CheckResult("sources-directory", True, "D:/wiki/sources", duration_s=0.1))
+        renderer.result(results[-1])
+        renderer.finish(results)
+
+        output = stream.getvalue()
+        assert "kompend doctor" in output
+        assert output.index("09abe43d") < output.index("Workspace")
+        assert "ok" in output
+        assert "sources-directory" in output
+        assert "1 checks · 1 passed" in output
+
+    def test_a_failure_is_summarised_and_fails_the_command(self) -> None:
+        stream = io.StringIO()
+        renderer = DoctorRenderer(Console(file=stream, width=120, no_color=True))
+        results = [
+            CheckResult("sources-directory", True, "fine", duration_s=0.1),
+            CheckResult("output-directory", False, "not writable", duration_s=2.0),
+        ]
+
+        renderer.header()
+        for result in results:
+            renderer.result(result)
+        code = renderer.finish(results)
+
+        output = stream.getvalue()
+        assert code == 1
+        assert "fail" in output
+        assert "1 failed" in output
+        assert "failed: output-directory" in output
+        assert "2.0s" in output
+
+    def test_a_warning_does_not_fail_the_command(self) -> None:
+        stream = io.StringIO()
+        renderer = DoctorRenderer(Console(file=stream, width=120, no_color=True))
+        results = [CheckResult("connectivity-vlm", True, "skipped", warning=True, duration_s=0.0)]
+
+        renderer.header()
+        renderer.result(results[0])
+        code = renderer.finish(results)
+
+        assert code == 0
+        assert "warn" in stream.getvalue()
+        assert "1 warning(s)" in stream.getvalue()
+
+
+class TestRunDoctorStreaming:
+    def test_sections_and_results_arrive_before_the_run_ends(self, tmp_path: Path) -> None:
+        events: list[str] = []
+        results = run_doctor(
+            sources_dir=tmp_path,
+            output_dir=tmp_path,
+            on_section=events.append,
+            on_result=lambda result: events.append(result.name),
+        )
+
+        assert events[0] == "Catalogue & providers"
+        assert "Workspace" in events
+        assert "Decision model" in events
+        assert events.index("Workspace") < events.index("sources-directory")
+        assert results[-1].name == events[-1]
+        source_check = next(result for result in results if result.name == "sources-directory")
+        assert source_check.duration_s is not None
 
 
 def _catalog_snapshot() -> SimpleNamespace:

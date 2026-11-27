@@ -436,61 +436,72 @@ kompend doctor [OPTIONS]
 
 | Flag | Description |
 |------|-------------|
-| `--verbose` | Show detailed output (including LLM connectivity check) |
+| `--verbose` | Show the full last-run block and verbose probe logging |
 | `--json` | Output in JSON format for machine readability |
 
-Checks performed:
+Checks are grouped, and each result prints as soon as it completes:
 
-1. **Source directory** — exists and is a directory
-2. **Output directory** — exists and is writable
-3. **Parsers** — all registered parser dependencies load correctly
-4. **Git repository** — check if inside a git repo
-5. **Disk space** — warn if < 500 MB free
-6. **LLM context window** — auto-discovered size and source (provider override, Ollama, models.dev, or fallback)
-7. **VLM context window** — same for the configured VLM model
-8. **Window fit** — validates that the context window leaves a usable input budget after the answer reserve (`ContextWindow.answer_reserve`); kompend sends no `max_tokens`
-9. **LLM connectivity** — quick ping to configured LLM
-10. **VLM connectivity** — quick ping to configured VLM
-11. **Embedding connectivity** — quick ping to configured embedding model
+| Group | Checks |
+|-------|--------|
+| Catalogue & providers | models.dev snapshot, `[providers.<name>]` cross-check, Ollama device |
+| Workspace | source directory, output directory, parsers, git repository, disk space |
+| Decision model | offline result-type grammar, live SystemOne ping |
+| Model · `<llm>` | connectivity, capability probes, context window and source, window fit, server window, output ceiling |
+| Vision · `<vlm>` | connectivity, capability probes, context window |
+| Embeddings · `<embed>` | connectivity, recorded-tag mismatch |
 
-Exit code: `0` if no check fails, `1` if any check fails. Warnings are reported but do not fail the run; a missing LLM (`connectivity-llm`) is a hard failure.
+The LLM block runs after the decision checks - a locally hosted decision model
+would otherwise evict the completion model the probes just loaded - and the
+embedder runs last for the same reason. A check never raises: a failure is a
+printed result.
 
-Example output::
+Every line carries the time its check took (blank below 0.1 s, so the slow lines
+stand out), and the run ends with a summary naming the failed checks.
+
+Example output:
 
 ```text
-  [OK] sources-directory: Sources dir OK: /path/to/sources
-  [OK] output-directory: Output dir OK: /path/to/wiki
-  [OK] parsers: 3 parser(s) registered
-  [OK] git-repo: Inside a git repository
-  [OK] disk-space: 102400 MB free
-  [OK] context-window-llm: ollama/gemma4:e2b — 128000 in / 128000 out tokens (source: fallback)
-  [OK] context-window-vlm: No vlm model configured — skipped
-  [OK] budget-consistency: Budgets OK: 128000 ctx, 32768 gen_out, 16384 extract_out, ~95104 input
-  [OK] connectivity-llm: llm OK (ollama/gemma4:e2b)
-  [WARN] connectivity-vlm: No vlm model configured — skipped
-  [WARN] connectivity-embed: No embed model configured — skipped
+kompend doctor  D:\wiki
 
-  9/11 checks passed, 2 warning(s)
+Last run
+  09abe43d · compile · error · 1h 06m
+  574 rows across 390 sources · parse cache 100% · degradations: none
+  7 failure(s) · most: summarizer/error [context_overflow] ×7
+  slowest: parse 21.4s (26253-j30_root)
+  log: D:\wiki\.kompend\logs\run-09abe43d.log
+
+Catalogue & providers
+  ok      0.4s  catalogue                         models.dev snapshot: 2140 models
+  ok      0.9s  ollama-device                     gpu offload 100%
+
+Workspace
+  ok           sources-directory                 1204 file(s)
+  ok           output-directory                  writable
+  fail    0.1s  disk-space                        120 MB free, below 500 MB
+
+Model · rusting-strata/Tiel-Coder-35B-A3B
+  ok     21.4s  connectivity-llm                  answered in 3.1s
+  ok     48.2s  capabilities-llm                  structured output: prompted; tools: yes
+
+  24 checks · 23 passed · 1 failed · 1m 12s
+  failed: disk-space
 ```
 
-Exit code: `0` if no check fails (warnings do not fail), `1` if any check fails.
+Exit code `0` when nothing fails; warnings print but do not fail the run,
+except a missing LLM (`connectivity-llm`), which is a hard failure.
 
 ### Last run
 
-When the vault has ledger history, `doctor` appends a **last run** section
-read from the per-item ledger and the flight-recorder log:
+`doctor` opens with the last ledger run, because it is available before the
+first probe: run id, command, status and duration, rows and sources, the
+parse-cache hit rate, degradations, the biggest failure bucket, the slowest item
+and the path to the full flight-recorder log. `--verbose` prints the full block
 
-- run id, command, status and duration, plus the path to the full log
-- ledger rows and distinct sources covered by the run
-- the parse-cache hit rate
-- degradations, including judge fallbacks and the embedding-merge fallback,
-  which are recorded in the run log rather than as ledger rows
-- the slowest stages, and the failure histogram by stage, outcome and
-  reason code
-
+- every slow item and every failure reason - instead of the five-line summary.
 `--json` carries the same data under `last_run`. A vault with no runs prints
-`last run: no ledger rows recorded yet`. For one file rather than the whole
-run, use [`kompend explain`](#kompend-explain).
+`last run: no ledger rows recorded yet`.
+
+For one file rather than the whole run, use [`kompend explain`](#kompend-explain).
 
 ## `kompend status`
 

@@ -50,8 +50,9 @@ consumes them.
 `quality/_capabilities.py` is gone: `doctor.py` renders and nothing else.
 `kompend doctor` is a library: the checks, the result type and the run order
 live in `kompend.diagnostics` (`run_doctor`), which is why `doctor.py` holds
-only `print_doctor_results` and the MCP `doctor` tool calls the package instead
-of importing a CLI command module. A new check belongs in
+only the renderer (`DoctorRenderer` for the streaming path, `print_doctor_results`
+for the buffered one) and the MCP `doctor` tool calls the package instead of
+importing a CLI command module. A new check belongs in
 `kompend/diagnostics/` (`environment.py` for host facts, `providers.py` for
 model endpoints, `models.py` for a model's own properties) and is wired into
 `runner.run_doctor` in the order its neighbours impose.

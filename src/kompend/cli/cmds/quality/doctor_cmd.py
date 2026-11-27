@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kompend.cli.args import JsonOutput, Verbose, WikiDir
-from kompend.cli.cmds.quality.doctor import print_doctor_results
+from kompend.cli.cmds.quality.doctor import DoctorRenderer, print_doctor_results
 from kompend.cli.context import current_run_context
 from kompend.cli.settings import (
     build_cli_overrides,
@@ -50,6 +50,12 @@ def doctor_cmd(
         )
         raise SystemExit(1)
 
+    last_run = build_last_run_report(vp.base_dir)
+    renderer = None if json_output else DoctorRenderer(verbose=verbose)
+    if renderer is not None:
+        # Stream: the header and last-run block print before the first probe,
+        # and every check prints the moment it completes.
+        renderer.header(last_run=last_run, vault=vp.base_dir)
     results = run_doctor(
         sources_dir=sources_dir,
         output_dir=output_dir,
@@ -59,7 +65,10 @@ def doctor_cmd(
         recorded_embed_model=recorded_embedding_model(vp.kompend_db_file) if embed_model else None,
         config=cfg,
         verbose=verbose,
+        on_result=renderer.result if renderer is not None else None,
+        on_section=renderer.section if renderer is not None else None,
     )
-    exit_code = print_doctor_results(results, json_output=json_output, last_run=build_last_run_report(vp.base_dir))
+    exit_code = print_doctor_results(results, json_output=True, last_run=last_run) if renderer is None else renderer.finish(results)
+
     if exit_code:
         raise SystemExit(1)

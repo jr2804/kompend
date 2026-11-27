@@ -7,7 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from kompend.core.paths import VaultPaths
-from kompend.core.reporting.last_run import build_last_run_report, render_last_run
+from kompend.core.reporting.last_run import (
+    FailureCount,
+    LastRunReport,
+    SlowItem,
+    build_last_run_report,
+    render_last_run,
+)
 from kompend.core.reporting.ledger import StageLedger
 from kompend.core.store import open_store
 from kompend.core.types import ReasonCode, StageOutcome
@@ -180,3 +186,30 @@ def _seed(tmp_path: Path, rows: list[dict[str, Any]], *, run_id: str = "run-1") 
     finally:
         ledger.close()
     return db_path
+
+
+def test_compact_block_is_the_opening_summary() -> None:
+    """The block doctor opens with: identity, totals, the two facts to act on."""
+    report = LastRunReport(
+        run_id="09abe43d",
+        command="compile",
+        status="error",
+        duration_s=3997.5,
+        log_path="D:/wiki/.kompend/logs/run-09abe43d.log",
+        rows=574,
+        sources=390,
+        cache_hit_rate=1.0,
+        failures=(FailureCount("summarizer", "error", "context_overflow", 7),),
+        slowest=(SlowItem("a.md", "parse", 21_400.0, "ok"),),
+    )
+
+    lines = render_last_run(report, compact=True)
+    joined = " ".join(lines)
+
+    assert "09abe43d · compile · error · 1h 06m" in joined
+    assert "574 rows across 390 sources" in joined
+    assert "parse cache 100%" in joined
+    assert "7 failure(s) · most: summarizer/error [context_overflow] ×7" in joined
+    assert "slowest: parse 21.4s (a.md)" in joined
+    assert "log: D:/wiki/.kompend/logs/run-09abe43d.log" in joined
+    assert len(lines) == 5

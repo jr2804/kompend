@@ -27,6 +27,9 @@ class CheckResult:
     passed: bool = True
     message: str = ""
     warning: bool = False
+    #: Wall-clock time the check took, measured by the runner. Not part of the
+    #: JSON contract: it is presentation, and a re-run never matches it.
+    duration_s: float | None = None
 
     def to_dict(self) -> dict[str, str | bool]:
         """Return the JSON shape ``kompend doctor --json`` and the MCP tool emit."""
