@@ -50,3 +50,21 @@ def test_an_unknown_total_still_reports(caplog: pytest.LogCaptureFixture) -> Non
     text = "\n".join(record.getMessage() for record in caplog.records if record.name == "kompend.core.reporting.progress")
     assert "5 done" in text
     assert "50%" in text
+
+
+def test_eta_is_remaining_percent_over_the_percentage_rate(caplog: pytest.LogCaptureFixture) -> None:
+    """The ETA mixes no units: remaining percent / percent-per-minute, in seconds.
+
+    Run da2070aa printed ``ETA 1m 15s`` for a tree at 60 % that needed hours,
+    because the numerator was left as a fraction and the quotient as minutes.
+    """
+    now = [0.0]
+    log = ProgressLog("summary", interval_s=60.0, clock=lambda: now[0])
+
+    with caplog.at_level(logging.INFO, logger="kompend.core.reporting.progress"):
+        now[0] = 11_400.0
+        log.report(570, 942)
+
+    text = caplog.records[-1].getMessage()
+    # 60.5 % in 190 min is ~0.32 %/min; the remaining 39.5 % needs ~124 min.
+    assert "ETA 2h 04m" in text

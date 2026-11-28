@@ -26,6 +26,11 @@ stores into human-readable markdown — no LLM calls.
 - Progress reaches the log, not only the bar: `BaseCompiler._report` owns the
   `compile` limiter, `NodeSummarizer` owns `summary`; a new long phase calls
   `ProgressLog.report(done, total)` instead of inventing its own cadence.
+- The ETA is unit-checked arithmetic: remaining **percent** divided by
+  percent-per-minute, then seconds. The old `(1 - fraction) * 60 / rate`
+  mixed a fraction with a percentage and minutes with seconds (run da2070aa
+  printed `ETA 1m 15s` with 40 % left); `test_eta_is_remaining_percent_over_the_percentage_rate`
+  pins the corrected value.
 - Import: `from kompend.core.reporting.log import build_log_report`,
   `from kompend.core.reporting.runlog import log_run_start`.
 - These are CLI-facing presentation modules, not pipeline core logic.

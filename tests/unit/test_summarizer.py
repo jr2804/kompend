@@ -342,6 +342,62 @@ class TestSummarizerAgenticResume:
         for node_id in rounds[0]:
             assert not tree.nodes[node_id].summary
 
+    def test_a_single_node_shrinks_the_window_instead_of_being_dropped(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """At batch limit 1 the window is the only unit left to shrink.
+
+        A node larger than the model's history budget makes every request
+        fight its own history, so halving the batch cannot help; halving the
+        window can, and it must happen before the node is given up.
+        """
+        root = ChunkNode(id="r", depth=0)
+        section = ChunkNode(id="s", parent_id="r", depth=1, heading_chain=("Big",))
+        leaves = [
+            ChunkNode(
+                id=f"b{index}",
+                parent_id="s",
+                depth=2,
+                heading_chain=("Big",),
+                chunk=_make_chunk(f"b{index}", "y" * 1_500),
+                token_count=600,
+            )
+            for index in range(2)
+        ]
+        section.children_ids = [leaf.id for leaf in leaves]
+        root.children_ids = ["s"]
+        source = ChunkTree(
+            root_id="r",
+            nodes={"r": root, "s": section, **{leaf.id: leaf for leaf in leaves}},
+            source_file=Path("big.md"),
+            strategy=ChunkStrategy.TWO_LEVEL,
+        )
+
+        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b")
+        rounds: list[list[tuple[str, str]]] = []
+
+        def _run(deps: SummarizerDeps) -> None:
+            rounds.append([(entry["id"], entry["content"]) for entry in deps.nodes])
+            raise LLMOutputError("Agent failed for model 'test-model'") from UsageLimitExceeded("The next request would exceed the request_limit of 3.")
+
+        monkeypatch.setattr(agent, "run", _run)
+        tree = NodeSummarizer(
+            agent=agent,
+            content_policy=_policy(window_chars=2_000),
+            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=10_000),
+        ).summarize(source)
+
+        first, second = rounds[0], rounds[1]
+        assert len(first) == 2
+        assert len(second) == 1
+        assert second[0][0] == first[0][0]
+        assert len(second[0][1]) < len(first[0][1])
+        assert "shrunk" in caplog.text
+        # The floor is reached on the next failure, and nothing is invented.
+        assert not tree.nodes["s"].summary
+
     def test_junk_ids_do_not_count_as_progress(
         self,
         agentic_tree: ChunkTree,

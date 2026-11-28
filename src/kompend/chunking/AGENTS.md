@@ -53,6 +53,13 @@ each model's auto-detected context window. Atomic elements are never split.
   characters of node content (from ``ContextWindow.input_budget``). Windows that
   do not fit stay pending, so the next session asks them - the bound splits a
   request, it never drops a window.
+- A session that runs out of turns while the batch is already one node shrinks
+  the **window** instead of the batch (`policy.window_chars`, halving toward
+  ``payload_chars // 8``). A node larger than what the model can usefully hold
+  makes every request fight its own history - run da2070aa spent 16 turns in
+  17 s per node with no summary. The shrink is skipped when the payload cannot
+  be re-split (it would be re-asked byte for byte); at the floor the node is
+  left unsummarized and the tail warning names it.
 - Progress is counted by eligible summary nodes, not by documents or agent
   turns. ``NodeSummarizer.on_progress`` reports completed/total nodes and
   measured sessions/min; the pipeline aggregates offsets across trees so a

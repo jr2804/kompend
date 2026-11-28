@@ -66,7 +66,11 @@ class ProgressLog:
             return
         fraction = min(max(done / total, 0.0), 1.0)
         percent_per_min = fraction * 100.0 / (elapsed / 60.0)
-        eta = "?" if percent_per_min <= 0.0 else format_duration((1.0 - fraction) * 60.0 / percent_per_min)
+        if percent_per_min <= 0.0:
+            eta = "?"
+        else:
+            remaining_minutes = (1.0 - fraction) * 100.0 / percent_per_min
+            eta = format_duration(remaining_minutes * 60.0)
         logger.info(
             "%s: %.0f%% (%d/%d) in %s — %.1f%%/min, ETA %s",
             self._label,

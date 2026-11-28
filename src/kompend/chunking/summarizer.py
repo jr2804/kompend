@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from time import monotonic
-from typing import Protocol
+from typing import Final, Protocol
 
 from pydantic_ai.exceptions import OutputTokenLimitExceeded
 
@@ -55,6 +55,10 @@ from kompend.llm.request_budget import tokens_to_chars
 from kompend.logging import get_logger
 
 _CACHE_LAYER = "summary"
+#: How far a spent-budget session may shrink its window: the calibrated
+#: payload budget divided by this. A fraction rather than an absolute, so the
+#: floor scales with the model's window.
+_MIN_WINDOW_DIVISOR: Final[int] = 8
 
 
 logger = get_logger(__name__)
@@ -274,10 +278,17 @@ class _SplitState:
     payload character budget instead of spending a stall retry. ``learned``
     carries a provider-stated window converted to characters; it only ever
     lowers the budget and is announced once.
+
+    ``window_chars`` is the lever that survives a spent request budget: a
+    single-node session has no batch left to halve, but its content window can
+    still shrink, and a smaller window is also a smaller history inside the
+    session (a session that delivers more content than the compaction trigger
+    spends its turns reclaiming it).
     """
 
     batch_limit: int | None
     payload_budget: int
+    window_chars: int
     learned_chars: int | None = None
     learned_announced: bool = False
 
@@ -627,7 +638,11 @@ class NodeSummarizer:
         # Oversize split state: halving the batch and the payload budget is the
         # remedy for a payload the provider refuses (input window or output
         # ceiling) — a byte-identical re-ask would burn another full session.
-        split = _SplitState(batch_limit=batch_size, payload_budget=self._payload_chars)
+        split = _SplitState(
+            batch_limit=batch_size,
+            payload_budget=self._payload_chars,
+            window_chars=self._policy.window_chars,
+        )
 
         while pending:
             queue = [tree.nodes[node_id] for node_id in order if node_id in pending]
@@ -637,7 +652,14 @@ class NodeSummarizer:
                 budget = split.payload_budget
                 if split.learned_chars is not None and (not budget or split.learned_chars < budget):
                     budget = split.learned_chars
-                payload = self._agentic_payload(tree, window, state, payload_chars=budget, plan_view=plan_view)
+                payload = self._agentic_payload(
+                    tree,
+                    window,
+                    state,
+                    payload_chars=budget,
+                    window_chars=split.window_chars,
+                    plan_view=plan_view,
+                )
                 payload_ids = {entry["id"] for entry in payload}
                 payload_node_ids = {self._base_node_id(entry_id) for entry_id in payload_ids}
                 # Nodes the session need not ask about leave the queue: fully
@@ -773,6 +795,16 @@ class NodeSummarizer:
             reason=AgentFailureKind.REQUEST_BUDGET,
         )
 
+    def _min_window_chars(self) -> int:
+        """The smallest window a shrunk session may use.
+
+        A fraction of the calibrated payload budget, so the floor scales with
+        the model's window instead of baking in a character count. Without a
+        session budget the policy window is the basis.
+        """
+        basis = self._payload_chars or self._policy.window_chars
+        return max(1, min(self._policy.window_chars, basis // _MIN_WINDOW_DIVISOR))
+
     def _halve_session(
         self,
         window: list[ChunkNode],
@@ -813,25 +845,42 @@ class NodeSummarizer:
                             clamped,
                             extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
                         )
-        floor_chars = max(1, self._policy.window_chars)
+        floor_chars = self._min_window_chars()
         attempt_chars = sum(len(entry["content"]) for entry in payload)
         basis = min(split.payload_budget, attempt_chars) if split.payload_budget else attempt_chars
         new_limit = max(1, limit // 2)
         new_budget = split.payload_budget if exhausted else max(floor_chars, basis // 2)
         if split.learned_chars is not None:
             new_budget = min(new_budget, split.learned_chars)
-        if new_limit == limit and (exhausted or new_budget >= basis):
+        if new_limit == limit:
+            # The batch cannot shrink any further; the window can. A single
+            # node larger than the compaction trigger makes every request
+            # fight its own history, so halving the unit is the remedy that
+            # is left - and a smaller unit is also a smaller history.
+            new_window = max(floor_chars, split.window_chars // 2)
+            largest = max((len(entry["content"]) for entry in payload), default=0)
+            if split.window_chars > floor_chars and largest > new_window:
+                split.window_chars = new_window
+                split.payload_budget = new_window
+                logger.warning(
+                    "Agentic summarizer window for %s shrunk to ~%d chars - the batch cannot shrink further, the unit can (%s)",
+                    node_ids,
+                    new_window,
+                    reason.value,
+                )
+                return
             if exhausted:
                 logger.warning(
-                    "Agentic summarizer session for %s spent its request budget even as a single-node session - "
+                    "Agentic summarizer session for %s spent its request budget even as a single-node session at the ~%d-character window floor - "
                     "raise compile.budget.summary_requests_per_node (currently %d) or the node stays unsummarized",
                     node_ids,
+                    floor_chars,
                     self._agent.requests_per_node,
                     extra={"reason_code": ReasonCode.SESSION_BUDGET},
                 )
             else:
                 logger.warning(
-                    "Agentic summarizer payload for %s exceeds the provider limit even at the split floor (batch 1, ~%d chars) — leaving unsummarized",
+                    "Agentic summarizer payload for %s exceeds the provider limit even at the split floor (batch 1, ~%d chars) - leaving unsummarized",
                     node_ids,
                     floor_chars,
                     extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
@@ -863,6 +912,7 @@ class NodeSummarizer:
         nodes: list[ChunkNode],
         state: _WindowState,
         payload_chars: int | None = None,
+        window_chars: int | None = None,
         plan_view: _PlanView | None = None,
     ) -> list[SummaryNode]:
         """Build the per-node session payload for ``nodes``.
@@ -878,12 +928,19 @@ class NodeSummarizer:
         the session policy budget, and the oversize split passes a smaller
         budget so the next session asks for less.
 
+        ``window_chars`` defaults to the session policy window. A shrunk
+        session passes the split state's window, which is never larger than
+        the policy: the window is the only unit left once a single node is
+        all the batch can hold, and a smaller window is also a smaller
+        history in the session that follows.
+
         ``plan_view`` (planned traversal only) excludes SKIP-decided children
         from the content and attaches a plan focus line to the node's payload
         entries; cache ids stay content-keyed, so a focus change alone cannot
         invalidate stored summaries.
         """
         budget = self._payload_chars if payload_chars is None else payload_chars
+        unit = self._policy.window_chars if window_chars is None else min(self._policy.window_chars, window_chars)
         payload: list[SummaryNode] = []
         chars_used = 0
         for node in nodes:
@@ -897,7 +954,7 @@ class NodeSummarizer:
                     parts.append(text)
             content = "\n\n".join(parts)
             heading_chain = " / ".join(node.heading_chain) if node.heading_chain else ""
-            windows = split_text_windows(content, self._policy.window_chars) or [""]
+            windows = split_text_windows(content, unit) or [""]
             entry_ids = self._entry_ids(node.id, len(windows))
             state.entry_ids[node.id] = entry_ids
             done = state.done_for(node.id)
