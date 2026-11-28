@@ -253,6 +253,10 @@ class SummarizerDeps:
     #: pointer, so a model that peeks through a batch cannot grow the
     #: conversation by a window per request.
     delivered: set[str] = field(default_factory=set)
+    #: Tool calls this session has made, by tool name. Diagnostic only: a
+    #: session that spends its whole turn budget in seconds is looping, and
+    #: the histogram names the call it looped on.
+    turns: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass

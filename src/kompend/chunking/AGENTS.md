@@ -69,6 +69,11 @@ each model's auto-detected context window. Atomic elements are never split.
   ``SummarizerSessionPolicy`` carry them into the summarizer. Never repeat a
   budget number as a default in this module — a default there silently
   overrides the config.
+- A budget-exhausted session names its loop: every tool call increments
+  ``SummarizerDeps.turns``, and a session that burns its turns in under
+  ``_FAST_BUDGET_EXHAUSTION_S`` (30 s) logs the histogram — a fast burn is a
+  repeated call, not a long generation (run da2070aa: 16 turns, 17 s, one
+  node, no summary).
 - Traversal planning consults only summarizable children: leaves inline
   into their parent, single-child wrappers are descended through without
   a verdict (bead ``knox-hh2u``). The consulted set equals the summarizable

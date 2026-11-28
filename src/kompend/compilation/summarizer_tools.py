@@ -34,6 +34,7 @@ async def next_node(ctx: RunContext[SummarizerDeps]) -> str:
     whole request budget without recording a single summary.
     """
     processed = set(ctx.deps.results.keys())
+    ctx.deps.turns["next_node"] = ctx.deps.turns.get("next_node", 0) + 1
     pending = [n for n in ctx.deps.nodes if n["id"] not in processed]
     if not pending:
         return "No more nodes to summarize."
@@ -67,6 +68,7 @@ async def summarize_node(ctx: RunContext[SummarizerDeps], node_id: str, summary:
     mangles it gets a correction instead of writing a summary nobody reads.
     """
     node_id = node_id.strip()
+    ctx.deps.turns["summarize_node"] = ctx.deps.turns.get("summarize_node", 0) + 1
     known = {node["id"] for node in ctx.deps.nodes}
     if node_id not in known:
         raise ModelRetry(f"Unknown node id {node_id!r}. Call next_node() and pass the id it returns verbatim. Nodes awaiting a summary: {sorted(known)}")

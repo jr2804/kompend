@@ -59,6 +59,10 @@ _CACHE_LAYER = "summary"
 #: payload budget divided by this. A fraction rather than an absolute, so the
 #: floor scales with the model's window.
 _MIN_WINDOW_DIVISOR: Final[int] = 8
+#: A session that spends its whole turn budget faster than this never ran a
+#: generation worth waiting for: it looped on a tool call (run da2070aa: one
+#: node, 16 turns, 17 s, no summary recorded).
+_FAST_BUDGET_EXHAUSTION_S: Final[float] = 30.0
 
 
 logger = get_logger(__name__)
@@ -681,6 +685,7 @@ class NodeSummarizer:
                 deps = SummarizerDeps(nodes=payload, source_id=tree.root_id)
                 oversize: BaseException | None = None
                 budget_spent: BaseException | None = None
+                session_started = monotonic()
                 try:
                     agent.run(deps)
                 except Exception as exc:
@@ -694,6 +699,7 @@ class NodeSummarizer:
                         # recorded nothing needs the remedy.
                         if not deps.results:
                             budget_spent = exc
+                            self._report_fast_exhaustion(payload, deps.turns, monotonic() - session_started)
                     elif _is_oversize_payload(exc):
                         oversize = exc
                     else:
@@ -1056,6 +1062,29 @@ class NodeSummarizer:
             return structured_to_text(child.structured)
         parts = [self._planned_child_content(tree, tree.nodes[cid], plan_view) for cid in child.children_ids if cid in tree.nodes]
         return "\n\n".join(part for part in parts if part)
+
+    @staticmethod
+    def _report_fast_exhaustion(
+        payload: list[SummaryNode],
+        turns: dict[str, int],
+        elapsed_s: float,
+    ) -> None:
+        """Name the loop when a session burns its whole turn budget in seconds.
+
+        A budget-exhausted session that took minutes was generating; one that
+        took seconds was repeating a call (run da2070aa: a single node spent
+        16 turns in 17 s and recorded nothing). The turn histogram says which
+        call it repeated, so the next run does not need a probe to find out.
+        """
+        if elapsed_s >= _FAST_BUDGET_EXHAUSTION_S:
+            return
+        histogram = ", ".join(f"{name} x{count}" for name, count in sorted(turns.items())) or "no tool call"
+        logger.warning(
+            "Summarizer session for %d window(s) spent its turn budget in %.1fs without a summary (%s)",
+            len(payload),
+            elapsed_s,
+            histogram,
+        )
 
     @staticmethod
     def _inherit_skipped(tree: ChunkTree, eligible: list[ChunkNode], work_ids: set[str]) -> list[ChunkNode]:

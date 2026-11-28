@@ -802,6 +802,23 @@ class TestPlanTreeConsultation:
         assert expand_count == 1
 
 
+class TestSummarizerTurnBurn:
+    """A budget spent in seconds names the call the model looped on."""
+
+    def test_a_fast_exhaustion_names_the_histogram(self, caplog: pytest.LogCaptureFixture) -> None:
+        summarizer = NodeSummarizer(agent=_agent(), content_policy=_policy())
+        with caplog.at_level("WARNING"):
+            summarizer._report_fast_exhaustion([{"id": "a", "heading_chain": "H", "content": "c"}], {"next_node": 16}, 17.0)  # noqa: SLF001
+        assert "spent its turn budget in 17.0s" in caplog.text
+        assert "next_node x16" in caplog.text
+
+    def test_a_slow_exhaustion_is_a_long_generation(self, caplog: pytest.LogCaptureFixture) -> None:
+        summarizer = NodeSummarizer(agent=_agent(), content_policy=_policy())
+        with caplog.at_level("WARNING"):
+            summarizer._report_fast_exhaustion([{"id": "a", "heading_chain": "H", "content": "c"}], {"next_node": 2}, 120.0)  # noqa: SLF001
+        assert "turn budget" not in caplog.text
+
+
 def _session_llm(summary: str = "Summary.") -> MagicMock:
     """A MagicMock agent obeying the session contract: records into deps.results."""
     mock = MagicMock()

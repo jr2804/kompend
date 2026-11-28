@@ -75,6 +75,17 @@ class TestSummarizeNode:
         assert deps.results == {}
 
 
+class TestTurnAccounting:
+    """Every tool call is counted, so a burnt budget names its loop."""
+
+    def test_each_tool_call_is_counted(self) -> None:
+        deps = SummarizerDeps(nodes=[_node("a")], source_id="root")
+        ctx = _ctx(deps)
+        asyncio.run(next_node(ctx))
+        asyncio.run(summarize_node(ctx, "a", "body"))
+        assert deps.turns == {"next_node": 1, "summarize_node": 1}
+
+
 def _ctx(deps: SummarizerDeps) -> RunContext[SummarizerDeps]:
     return cast("RunContext[SummarizerDeps]", _Ctx(deps))
 
