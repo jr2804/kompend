@@ -80,6 +80,17 @@ class UsageGauge(AbstractCapability[DepsT]):
         self.record(event)
 
 
+def default_trigger_fraction() -> float:
+    """Fraction of the usable window at which the default compaction fires.
+
+    The summarizer's session harness compacts at the same share, so a payload
+    sized above this line is folded on its first request. Callers sizing a
+    payload against the trigger (run da2070aa) read the number here instead of
+    repeating ``0.9``.
+    """
+    return _CONTEXT_PRESETS[ContextManagerPreset.DEFAULT][0]
+
+
 def resolve_context_capability(
     agent: ContextHost,
     model: Model,

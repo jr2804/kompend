@@ -23,9 +23,24 @@ from kompend.llm.request_budget import (
     calibrated_density_for,
     chars_to_tokens,
     context_safety_tokens,
+    history_bounded_chars,
     tokens_to_chars,
 )
 from kompend.llm.usage import UsageTracker
+
+
+class TestHistoryBoundedChars:
+    """A session's payload stays under the trigger that would fold it."""
+
+    def test_half_the_trigger_at_64k(self) -> None:
+        # usable 50 688 tokens, trigger 45 619, half of it 22 809 tokens
+        chars = history_bounded_chars(64_000, chars_per_token=2.5, trigger_fraction=0.9)
+        assert chars == 57_024
+        assert chars < RequestBudget(window=_window(64_000)).content_chars(2.5)
+
+    def test_it_scales_with_the_window(self) -> None:
+        assert history_bounded_chars(1_000_000, chars_per_token=2.5, trigger_fraction=0.9) == 1_025_784
+
 
 # -- the shared safety margin ------------------------------------------------
 

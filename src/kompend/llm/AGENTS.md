@@ -126,16 +126,16 @@ Contracts:
   across more batches or segments; it never drops text.
 - The answer reserve and the safety margin are paid by default, so a stage cannot forget either.
 - `context_safety_tokens` is defined **once** here (8% of the window, floor
-  512 tokens) and `kompend.compilation.two_phase` re-exports it for the root
-  path; `usable_window_tokens` derives from it the share a trigger is a fraction of.
+  512 tokens); `kompend.compilation.two_phase` re-exports it for the root path.
+- `history_bounded_chars` is the **session** bound: the payload becomes the
+  history it reasons over, so it stays under half the compaction trigger.
 - `chars_to_tokens` / `tokens_to_chars` are the single chars-per-token
   conversion; stages size with `calibrated_density_for` — the floor tightened
   by the run's measured density, never loosened past it. Content keeps
   `compile.llm.request_utilization` (0.9) of usable as headroom.
 
-Stages that size a request must use this planner, not their own arithmetic:
-extraction batching, agentic generation segments, reference extraction, the
-agentic section digest, WiCER probes.
+Stages that size a request use this planner, never their own arithmetic
+(extraction batching, generation segments, references, section digest, probes).
 
 **Time is the second bound** (`kompend.llm.throughput`). `fit()` solves prefill
 and decode rates from recorded calls, `timeout_for()` prices one request and

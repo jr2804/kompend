@@ -240,6 +240,29 @@ class EffectiveWindow:
         return f"cw={self.window.max_input} (discovered {discovered}, {self.reason})"
 
 
+def history_bounded_chars(
+    max_input: int,
+    *,
+    chars_per_token: float,
+    trigger_fraction: float,
+    share: float = 0.5,
+) -> int:
+    """Characters a session may deliver without compacting its own history.
+
+    A session's payload becomes the conversation it then reasons over, so a
+    payload above the compaction trigger is folded on the very first request:
+    the model pays to compact the content it was just handed, the turn budget
+    goes to the fold instead of the answers, and a single-node session with no
+    smaller unit left is dropped (run da2070aa: a 126 720-char window against
+    a 45 619-token trigger, 16 turns spent in 17 s on one node, no summary).
+
+    ``share`` leaves room inside the trigger for the system prompt, the plan
+    view and the answers the session writes before compaction fires.
+    """
+    usable = usable_window_tokens(max_input)
+    return max(1, int(usable * trigger_fraction * share * chars_per_token))
+
+
 def usable_window_tokens(max_input: int) -> int:
     """Tokens of a *max_input*-token window a request may spend on content.
 
