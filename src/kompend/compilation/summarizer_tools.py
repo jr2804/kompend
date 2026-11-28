@@ -23,22 +23,42 @@ def build_summarizer_tools() -> list[Any]:
     return [next_node, summarize_node]
 
 
-async def next_node(ctx: RunContext[SummarizerDeps]) -> str:
+async def next_node(ctx: RunContext[SummarizerDeps], node_id: str | None = None) -> str:
     """Return the next node that still needs a summary.
 
-    The content travels once per node, per session. A second call for a node
-    whose window this conversation already carried gets its id and heading
-    back with a pointer instead of the text: re-sending an 8000-character
-    window on every peek grows the history by a window per request, and a
-    model that peeks through a batch before answering spends the session's
-    whole request budget without recording a single summary.
+    ``node_id`` is optional. Small models routinely call
+    ``next_node(node_id=...)`` by analogy with ``summarize_node``; without
+    this parameter every such call is an argument-validation failure and,
+    after three of them, pydantic-ai ends the session with "Tool 'next_node'
+    exceeded max retries count of 3" (run e14d5525, 20:18). An explicit id is
+    honoured when it names a payload node, so the natural call shape works.
+
+    A node's content travels once per session. An unnamed walk stops when
+    every node has been delivered - a model that keeps peeking otherwise
+    spends the whole request budget without recording a summary (run
+    e14d5525: sixteen requests for one 7 128-character window).
     """
     processed = set(ctx.deps.results.keys())
     ctx.deps.turns["next_node"] = ctx.deps.turns.get("next_node", 0) + 1
-    pending = [n for n in ctx.deps.nodes if n["id"] not in processed]
-    if not pending:
-        return "No more nodes to summarize."
-    node = pending[0]
+    wanted = (node_id or "").strip()
+    if wanted:
+        known = {node["id"] for node in ctx.deps.nodes}
+        if wanted not in known:
+            raise ModelRetry(f"Unknown node id {wanted!r}. Call next_node() without an argument, or pass one of: {sorted(known)}")
+        if wanted in processed:
+            return f"Summary already recorded for node {wanted}."
+        node = next(n for n in ctx.deps.nodes if n["id"] == wanted)
+    else:
+        pending = [n for n in ctx.deps.nodes if n["id"] not in processed and n["id"] not in ctx.deps.delivered]
+        if not pending:
+            if all(n["id"] in processed for n in ctx.deps.nodes):
+                return "No more nodes to summarize."
+            return (
+                "No more nodes to summarize. Every node's content has already been "
+                "provided in this conversation - record the summaries you have with "
+                "summarize_node(node_id, summary)."
+            )
+        node = pending[0]
     ctx.deps.current_node = node
     heading = node.get("heading_chain", "") or "document root"
     parts = [f"node_id: {node['id']}", f"heading: {heading}"]

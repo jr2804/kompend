@@ -1,10 +1,21 @@
 ---
-variables: []
+variables:
+  - name: nodes
 role: chunking.summarizer
 response_format: text
 ---
 
+{% if nodes|length == 1 %}
+The payload is a single node. Its content follows; record its summary now with
+summarize_node(node_id=..., summary=...). Do not call next_node().
+
+node_id: {{ nodes[0].id }}
+heading: {{ nodes[0].heading_chain or "document root" }}
+{% if nodes[0].get('focus') %}focus: {{ nodes[0].get('focus') }}
+{% endif %}content: {{ nodes[0].get('content', '') }}
+{% else %}
 Summarize every internal node of the chunk tree payload. Call next_node() to
 fetch each node awaiting a summary, then record it with
 summarize_node(node_id, summary). Continue until next_node() reports no work
 left.
+{% endif %}

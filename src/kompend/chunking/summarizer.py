@@ -683,11 +683,20 @@ class NodeSummarizer:
                 stats.windows += len(payload)
                 stats.chars += sum(len(entry["content"]) for entry in payload)
                 deps = SummarizerDeps(nodes=payload, source_id=tree.root_id)
+                if len(payload) == 1:
+                    # A one-window session carries its text in the prompt
+                    # (summarizer_session_prompt.md.j2), so the peek tool has
+                    # nothing to add: the node is marked delivered, and a stray
+                    # next_node() answers with the pointer instead of pasting the
+                    # same window twice (run e14d5525 burned sixteen requests per
+                    # single-node session at the window floor).
+                    deps.delivered.add(payload[0]["id"])
                 oversize: BaseException | None = None
                 budget_spent: BaseException | None = None
                 session_started = monotonic()
+                result: str | None = None
                 try:
-                    agent.run(deps)
+                    result = agent.run(deps)
                 except Exception as exc:
                     kind = classify_agent_failure(exc)
                     if kind is AgentFailureKind.REQUEST_BUDGET:
@@ -710,7 +719,7 @@ class NodeSummarizer:
                 if budget_spent is not None:
                     self._handle_budget_exhaustion(window, payload, budget_spent, limit, split, pending)
                     break
-                progressed = self._apply_agentic_results(window, payload, deps.results, state)
+                progressed = self._apply_agentic_results(window, payload, deps.results, state, single_answer=result)
 
                 completed = {node_id for node_id in payload_node_ids if state.is_complete(node_id)}
                 if completed:
@@ -991,12 +1000,20 @@ class NodeSummarizer:
         payload: list[SummaryNode],
         results: dict[str, str],
         state: _WindowState,
+        *,
+        single_answer: str | None = None,
     ) -> set[str]:
         """Copy session summaries onto the batch's nodes and persist them in the cache.
 
         Returns the ids of the nodes that gained at least one window summary
-        in this session — the signal that the session made progress.
+        in this session — the signal that the session made progress. A session
+        with one window may answer in prose instead of calling
+        ``summarize_node()``: ``single_answer`` is then that window's summary,
+        because the prompt already asked for this node's text and nothing else
+        (run e14d5525 dropped nine nodes at the window floor that way).
         """
+        if len(payload) == 1 and not results and single_answer and single_answer.strip():
+            results[payload[0]["id"]] = single_answer.strip()
         content_by_id = {entry["id"]: entry["content"] for entry in payload}
         progressed: set[str] = set()
         for node in nodes:

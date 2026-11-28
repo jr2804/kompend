@@ -60,6 +60,15 @@ each model's auto-detected context window. Atomic elements are never split.
   17 s per node with no summary. The shrink is skipped when the payload cannot
   be re-split (it would be re-asked byte for byte); at the floor the node is
   left unsummarized and the tail warning names it.
+- A one-window payload hands its content over in the prompt and accepts the
+  answer: the model either calls ``summarize_node()`` or replies in prose, and
+  the prose becomes that window's summary. This is the floor's last resort -
+  run e14d5525 lost nine nodes there to models that kept calling
+  ``next_node()`` for a window they already had. ``next_node()`` therefore
+  serves each window once per session, stops the unnamed walk once everything
+  is delivered, and accepts the optional ``node_id`` a model passes by analogy
+  with ``summarize_node()`` (three rejected calls fail the run with "exceeded
+  max retries").
 - Progress is counted by eligible summary nodes, not by documents or agent
   turns. ``NodeSummarizer.on_progress`` reports completed/total nodes and
   measured sessions/min; the pipeline aggregates offsets across trees so a

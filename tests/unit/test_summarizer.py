@@ -398,6 +398,106 @@ class TestSummarizerAgenticResume:
         # The floor is reached on the next failure, and nothing is invented.
         assert not tree.nodes["s"].summary
 
+    def test_a_single_window_session_hands_the_text_over_without_a_peek(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """One window is one summary, so the prompt carries the content.
+
+        Run e14d5525 dropped nine nodes at the ~7 128-character window floor:
+        a model that kept calling ``next_node()`` burned the session's turns
+        without recording a summary. With a single payload entry the text is
+        in the prompt and the node is pre-marked delivered, so a stray peek
+        cannot paste the same window again.
+        """
+        root = ChunkNode(id="r", depth=0)
+        section = ChunkNode(id="s", parent_id="r", depth=1, heading_chain=("Small",))
+        leaves = [
+            ChunkNode(
+                id=f"b{index}",
+                parent_id="s",
+                depth=2,
+                heading_chain=("Small",),
+                chunk=_make_chunk(f"b{index}", "y" * 1_500),
+                token_count=600,
+            )
+            for index in range(2)
+        ]
+        section.children_ids = [leaf.id for leaf in leaves]
+        root.children_ids = ["s"]
+        source = ChunkTree(
+            root_id="r",
+            nodes={"r": root, "s": section, **{leaf.id: leaf for leaf in leaves}},
+            source_file=Path("small.md"),
+            strategy=ChunkStrategy.TWO_LEVEL,
+        )
+
+        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b")
+        seen: list[SummarizerDeps] = []
+
+        def _run(deps: SummarizerDeps) -> None:
+            seen.append(deps)
+            deps.results[deps.nodes[0]["id"]] = "summary"
+
+        monkeypatch.setattr(agent, "run", _run)
+        tree = NodeSummarizer(
+            agent=agent,
+            content_policy=_policy(window_chars=10_000),
+            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=10_000),
+        ).summarize(source)
+
+        assert len(seen) == 1
+        assert [entry["id"] for entry in seen[0].nodes] == ["s"]
+        assert "s" in seen[0].delivered
+        prompt = agent.render_user_prompt(seen[0])
+        assert "node_id: s" in prompt
+        assert "content:" in prompt
+        assert "Do not call next_node()" in prompt
+        assert tree.nodes["s"].summary == "summary"
+
+    def test_a_single_window_prose_answer_becomes_the_summary(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The one-window prompt asks for the text itself; a prose answer counts.
+
+        Run e14d5525 dropped nine nodes at the window floor: each session was
+        one window, the model answered in prose instead of calling
+        summarize_node(), and the stage recorded nothing. The answer is the
+        summary, so it must be kept.
+        """
+        root = ChunkNode(id="r", depth=0)
+        section = ChunkNode(id="s", parent_id="r", depth=1, heading_chain=("Small",))
+        leaves = [
+            ChunkNode(
+                id=f"b{index}",
+                parent_id="s",
+                depth=2,
+                heading_chain=("Small",),
+                chunk=_make_chunk(f"b{index}", "y" * 1_500),
+                token_count=600,
+            )
+            for index in range(2)
+        ]
+        section.children_ids = [leaf.id for leaf in leaves]
+        root.children_ids = ["s"]
+        source = ChunkTree(
+            root_id="r",
+            nodes={"r": root, "s": section, **{leaf.id: leaf for leaf in leaves}},
+            source_file=Path("small.md"),
+            strategy=ChunkStrategy.TWO_LEVEL,
+        )
+
+        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b")
+        monkeypatch.setattr(agent, "run", lambda deps: "  A concise summary.  ")
+        tree = NodeSummarizer(
+            agent=agent,
+            content_policy=_policy(window_chars=10_000),
+            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=10_000),
+        ).summarize(source)
+
+        assert tree.nodes["s"].summary == "A concise summary."
+
     def test_junk_ids_do_not_count_as_progress(
         self,
         agentic_tree: ChunkTree,

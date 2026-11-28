@@ -41,6 +41,39 @@ class TestNextNode:
 
         assert asyncio.run(next_node(_ctx(deps))) == "No more nodes to summarize."
 
+    def test_accepts_an_explicit_node_id(self) -> None:
+        """Some models call next_node(node_id=...) by analogy with summarize_node.
+
+        Without the parameter each such call is an argument-validation
+        failure; pydantic-ai ends the run after three ("Tool 'next_node'
+        exceeded max retries count of 3", run e14d5525).
+        """
+        deps = SummarizerDeps(nodes=[_node("a"), _node("b")], source_id="root")
+
+        out = asyncio.run(next_node(_ctx(deps), "b"))
+
+        assert "node_id: b" in out
+
+    def test_rejects_an_unknown_explicit_id(self) -> None:
+        deps = SummarizerDeps(nodes=[_node("a")], source_id="root")
+
+        with pytest.raises(ModelRetry) as excinfo:
+            asyncio.run(next_node(_ctx(deps), "z"))
+
+        assert "Unknown node id 'z'" in str(excinfo.value)
+
+    def test_unnamed_walk_stops_after_delivering_every_node(self) -> None:
+        """A peek loop must end when the content is already in the history."""
+        deps = SummarizerDeps(nodes=[_node("a")], source_id="root")
+        ctx = _ctx(deps)
+
+        first = asyncio.run(next_node(ctx))
+        second = asyncio.run(next_node(ctx))
+
+        assert "content: c" in first
+        assert second.startswith("No more nodes to summarize.")
+        assert "content: c" not in second
+
 
 class TestSummarizeNode:
     """Regression (p863 request_limit storm): a mangled node id used to be
