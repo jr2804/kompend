@@ -376,6 +376,7 @@ def build_pipeline(
             rlm=config.llm.rlm,
             llm=config.llm,
             memory_dir=config.paths.agent_memory_dir,
+            direct=True,
         )
         if config.search.contextual.enabled:
             enricher_agent = make_context_chunk_agent(

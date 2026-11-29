@@ -23,6 +23,10 @@ and merging refuses wholesale on a redundant corpus.
 - Size requests from the effective window minus answer reserve and safety,
   and from measured chars-per-token once samples exist.
 - Price the riding conversation thread into the payload budget.
+- Send one unit per request when the prompt can already carry it: a thread that
+  re-sends the same content buys no new tokens and only grows the window's
+  cost, so a batching loop is for units that need discovery, not for text the
+  prompt already holds.
 - On failure, adapt and retry — smaller payload, lowered trigger, relearned
   per-source cap — keeping the work done so far.
   Halve the unit that failed (the batch, then the window) before dropping

@@ -12,8 +12,10 @@ Key design decisions:
   data is the source of truth.
 - Internal nodes with a single child are optionally skipped
   (``skip_single_child``) — a single-child wrapper adds no information.
-- One :class:`SummarizerAgent` session covers the eligible nodes; the
-  payload is pre-windowed and cached windows are already applied.
+- One window is one request: the pipeline builds the direct summarizer,
+  whose prompt already carries the section, and the answer is that window's
+  summary. The tool session stays available for probes and models that batch
+  well. The payload is pre-windowed and cached windows are already applied.
 - Summaries are cached by content hash + model name so unchanged subtrees
   are not re-summarised across runs. ``cache_ignore_model`` drops the model
   from the key (``compile.cache_ignore_model``): after a model switch the
@@ -39,7 +41,7 @@ from pydantic_ai.exceptions import OutputTokenLimitExceeded
 
 from kompend.agents.base.watchdog import OutputBudgetExceeded
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
-from kompend.agents.summarizer import SummarizerAgent
+from kompend.agents.summarizer import DirectSummarizerAgent, SummarizerAgent
 from kompend.agents.types import SummarizerDeps, SummaryNode
 from kompend.chunking.outline import OutlineNode, build_outline
 from kompend.core.cache.store import CacheStore, summarizer_tree_hash
@@ -689,6 +691,13 @@ class NodeSummarizer:
                 stats.chars += sum(len(entry["content"]) for entry in payload)
                 session_started = monotonic()
                 result, deps, failure = self._run_session(agent, payload, tree.root_id)
+                # Apply what the session recorded before acting on its failure:
+                # a batch that answered three windows and then hit the reserve
+                # keeps those three. The next session asks only the rest.
+                progressed = self._apply_agentic_results(window, payload, deps.results, state, single_answer=result)
+                completed = {node_id for node_id in payload_node_ids if state.is_complete(node_id)}
+                if completed:
+                    pending.difference_update(completed)
                 if failure is not None:
                     kind = classify_agent_failure(failure)
                     if kind is AgentFailureKind.REQUEST_BUDGET and not deps.results:
@@ -704,11 +713,6 @@ class NodeSummarizer:
                         break
                     if kind is not AgentFailureKind.REQUEST_BUDGET:
                         logger.warning("Agentic summarizer failed: %s", failure)
-                progressed = self._apply_agentic_results(window, payload, deps.results, state, single_answer=result)
-
-                completed = {node_id for node_id in payload_node_ids if state.is_complete(node_id)}
-                if completed:
-                    pending.difference_update(completed)
                 self._report_progress(len(order) - len(pending), len(order), label, started=started, sessions=sessions)
                 if progressed:
                     last_session_recorded = True
@@ -1085,6 +1089,8 @@ class NodeSummarizer:
         A budget or size failure is a property of the payload and is returned
         at once - retrying it would only spend another full request.
         """
+        if isinstance(agent, DirectSummarizerAgent):
+            return NodeSummarizer._run_direct(agent, payload, root_id)
         deps = SummarizerDeps(nodes=payload, source_id=root_id)
         if len(payload) == 1:
             # A one-window session carries its text in the prompt
@@ -1108,6 +1114,45 @@ class NodeSummarizer:
                 deps = SummarizerDeps(nodes=payload, source_id=root_id)
                 if len(payload) == 1:
                     deps.delivered.add(payload[0]["id"])
+
+    @staticmethod
+    def _run_direct(
+        agent: DirectSummarizerAgent,
+        payload: list[SummaryNode],
+        root_id: str,
+    ) -> tuple[None, SummarizerDeps, BaseException | None]:
+        """Summarize each payload window in its own request, with no tools.
+
+        A window's text already travels in the prompt, so a tool loop can add
+        nothing but failure modes: a ``next_node()`` the model never calls, a
+        ``summarize_node()`` with a mangled id, a request budget spent without
+        recording anything, and an answer that runs to the reserve while the
+        conversation re-sends every window (run 47ecb878: 109 sessions, 8
+        nodes left unsummarized). One request per window records one summary,
+        and a failure costs one window instead of stranding a batch.
+
+        Measured on the pyvas tree (Tiel-Coder-35B, same 7 128-character
+        window): 33 s and 679 real summary characters without the tools; 145 s
+        and 411 characters of "recorded" acknowledgement through them.
+        """
+        deps = SummarizerDeps(nodes=payload, source_id=root_id)
+        for entry in payload:
+            single = SummarizerDeps(nodes=[entry], source_id=root_id)
+            attempt = 0
+            while True:
+                try:
+                    text = agent.run(single).strip()
+                except Exception as exc:
+                    kind = classify_agent_failure(exc)
+                    if not _is_oversize_payload(exc) and kind is not AgentFailureKind.REQUEST_BUDGET and attempt < _SESSION_ERROR_RETRIES:
+                        attempt += 1
+                        logger.warning("Summarizer window for %s failed (%s); retrying once", entry["id"], exc)
+                        continue
+                    return None, deps, exc
+                if text:
+                    deps.results[entry["id"]] = text
+                break
+        return None, deps, None
 
     @staticmethod
     def _report_fast_exhaustion(

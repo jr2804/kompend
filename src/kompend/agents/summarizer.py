@@ -38,6 +38,15 @@ SPEC: Final[AgentSpec] = AgentSpec(
     template_prefix="chunking/",
 )
 
+DIRECT_SPEC: Final[AgentSpec] = AgentSpec(
+    name="summarizer_direct",
+    result_type=str,
+    deps_type=SummarizerDeps,
+    template_name="summarizer_direct_prompt.md.j2",
+    system_template_name="summarizer_direct_system.md.j2",
+    template_prefix="chunking/",
+)
+
 _loader = get_template_loader()
 
 
@@ -91,6 +100,20 @@ class SummarizerAgent(KompendAgentBase[str, SummarizerDeps]):
         )
 
 
+class DirectSummarizerAgent(SummarizerAgent):
+    """Summarize one window in a single answer, with no tool protocol.
+
+    The tool loop costs a small model far more than it buys: a one-window
+    payload needs ``next_node()`` -> content -> ``summarize_node()``, and a
+    model that peeks, or calls ``next_node`` with an argument, spends its
+    request budget or its retries without recording anything. Measured on the
+    pyvas tree (Tiel-Coder-35B): 145 s and 411 characters of "recorded" prose
+    through the tools, 33 s and 679 characters of real summary without them.
+    """
+
+    spec: ClassVar[AgentSpec | None] = DIRECT_SPEC
+
+
 def make_summarizer_agent(
     model_string: str,
     *,
@@ -103,6 +126,7 @@ def make_summarizer_agent(
     rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
     memory_dir: Path | None = None,
+    direct: bool = False,
 ) -> SummarizerAgent:
     """Build a :class:`SummarizerAgent` with tools + harness capabilities.
 
@@ -114,8 +138,29 @@ def make_summarizer_agent(
     when ``llm.memory_store`` is ``vault`` — the notebook then persists under
     ``memory_dir/summarizer/`` as a ``MEMORY.md`` index plus topic files
     instead of dying with the process.
+
+    ``direct`` builds the tool-less variant the pipeline uses
+    (:class:`DirectSummarizerAgent`): the prompt carries one window and the
+    answer is that window's summary, so no notebook, reminder or tool budget
+    is attached. The tool session (the default) stays available for probes and
+    for models that batch windows well.
     """
     agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
+    if direct:
+        # No tools, so nothing for the notebook or the discipline reminder to
+        # serve: compaction and the answer guard are all a one-shot call needs.
+        direct_harness = AgenticHarness(context_window=context_window)
+        return DirectSummarizerAgent(
+            model_string=model_string,
+            timeout=timeout,
+            skills=skills or {},
+            retries=agent_retries,
+            context_window=context_window,
+            rlm=rlm,
+            llm=llm,
+            requests_per_node=requests_per_node,
+            extra_capabilities=_capabilities(direct_harness, context_window),
+        )
     memory_store = build_notebook_store(llm, memory_dir)
     reminder = _loader.render("chunking/summarizer_reminder.md.j2").strip()
     harness = AgenticHarness(

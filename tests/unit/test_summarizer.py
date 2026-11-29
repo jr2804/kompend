@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic_ai.exceptions import OutputTokenLimitExceeded, UsageLimitExceeded
 
-from kompend.agents.summarizer import SummarizerAgent, make_summarizer_agent
+from kompend.agents.summarizer import DirectSummarizerAgent, SummarizerAgent, make_summarizer_agent
 from kompend.agents.types import SummarizerDeps
 from kompend.chunking.outline import OutlineNode
 from kompend.chunking.summarizer import (
@@ -132,6 +132,73 @@ class TestSummarizerSessionRetry:
 
         assert tree.nodes["doc_h1"].summary == ""
         assert calls == 2  # one attempt plus its single retry, then the remedy
+
+
+class _DirectStub(DirectSummarizerAgent):
+    """Direct summarizer double: one request per payload window."""
+
+    model_string = "test-model"
+
+    def __init__(self, summary: str = "Window summary.") -> None:
+        self.summary = summary
+        self.calls: list[SummarizerDeps] = []
+
+    def run(self, deps: SummarizerDeps, **_: object) -> str:
+        self.calls.append(deps)
+        return f"{self.summary} {deps.nodes[0]['id']}"
+
+
+class TestDirectSummarizer:
+    """A window is one request: no tool loop, no per-node turn budget."""
+
+    def test_one_request_per_window(self, sample_tree: ChunkTree) -> None:
+        agent = _DirectStub()
+        tree = NodeSummarizer(agent=cast(SummarizerAgent, agent), content_policy=_policy()).summarize(sample_tree)
+
+        assert len(agent.calls) >= 2
+        assert all(len(call.nodes) == 1 for call in agent.calls)
+        assert tree.nodes["doc_h1"].summary == "Window summary. doc_h1"
+
+    def test_a_later_failed_window_keeps_the_earlier_summary(
+        self, sample_tree: ChunkTree, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        agent = _DirectStub()
+        asked: list[str] = []
+
+        def fail_after_the_first(deps: SummarizerDeps) -> str:
+            asked.append(deps.nodes[0]["id"])
+            if len(asked) == 1:
+                return "Kept."
+            raise RuntimeError("model exploded")
+
+        monkeypatch.setattr(agent, "run", fail_after_the_first)
+        tree = NodeSummarizer(agent=cast(SummarizerAgent, agent), content_policy=_policy()).summarize(sample_tree)
+
+        first_id = asked[0].split("#w", 1)[0]
+        assert tree.nodes[first_id].summary == "Kept."
+        assert any("model exploded" in record.message for record in caplog.records)
+
+    def test_an_output_limit_takes_the_split_path(self, sample_tree: ChunkTree, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        agent = _DirectStub()
+
+        def refuse(deps: SummarizerDeps) -> str:
+            raise LLMOutputError("session failed") from OutputTokenLimitExceeded(
+                "Model token limit (provider default) exceeded before any response was generated."
+            )
+
+        monkeypatch.setattr(agent, "run", refuse)
+        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=10_000)
+        NodeSummarizer(agent=cast(SummarizerAgent, agent), content_policy=_policy(), session_policy=policy).summarize(sample_tree)
+
+        assert len(agent.calls) < 40
+        assert "split floor" in caplog.text
+
+    def test_the_direct_agent_has_its_own_spec(self) -> None:
+        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b", direct=True)
+
+        assert isinstance(agent, DirectSummarizerAgent)
+        assert agent.spec is not None
+        assert agent.spec.name == "summarizer_direct"
 
 
 class TestSummarizerLLM:

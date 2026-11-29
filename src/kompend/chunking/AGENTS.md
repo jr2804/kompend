@@ -65,9 +65,23 @@ each model's auto-detected context window. Atomic elements are never split.
   (run 47ecb878: 54 904 tokens against an 8 192 reserve, because a resumed
   reasoning part restarted the count until the watchdog reset moved to
   `before_model_request`).
-- A one-window payload hands its content over in the prompt and accepts the
-  answer: the model either calls ``summarize_node()`` or replies in prose, and
-  the prose becomes that window's summary. This is the floor's last resort -
+- The pipeline builds the **direct** summarizer
+  (`make_summarizer_agent(direct=True)` -> `DirectSummarizerAgent`): every
+  payload window is one request whose prompt already carries the section, and
+  the answer is that window's summary. No tool protocol, no per-node turn
+  budget, one summary per request. Measured on the pyvas tree (Tiel-Coder-35B,
+  same 7 128-character window): 33 s / 679 summary characters against 145 s /
+  411 characters of acknowledgement through `next_node`/`summarize_node`
+  (run 47ecb878: 109 tool sessions, 8 nodes left unsummarized). A window that
+  still fails returns its failure to the same split path, and the windows the
+  batch already answered are kept. The direct agent carries no notebook
+  capability: `compile.llm.agent_memory` and `memory_store` no longer reach
+  the pipeline's summarizer, only the tool session.
+- The tool session (`make_summarizer_agent(...)` without `direct=True`)
+  remains for probes and models that batch well. A one-window payload hands
+  its content over in the prompt and accepts the answer: the model either
+  calls ``summarize_node()`` or replies in prose, and the prose becomes that
+  window's summary. This is the floor's last resort -
   run e14d5525 lost nine nodes there to models that kept calling
   ``next_node()`` for a window they already had. ``next_node()`` therefore
   serves each window once per session, stops the unnamed walk once everything

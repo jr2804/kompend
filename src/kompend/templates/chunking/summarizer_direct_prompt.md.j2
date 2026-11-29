@@ -1,0 +1,13 @@
+---
+variables:
+  - name: nodes
+role: chunking.summarizer
+response_format: text
+---
+
+Summarize the section below.
+
+node_id: {{ nodes[0].id }}
+heading: {{ nodes[0].heading_chain or "document root" }}
+{% if nodes[0].get('focus') %}focus: {{ nodes[0].get('focus') }}
+{% endif %}content: {{ nodes[0].get('content', '') }}

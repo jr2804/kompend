@@ -25,7 +25,7 @@ from kompend.agents.distill import make_distill_agent
 from kompend.agents.generation import make_agentic_generation_agent
 from kompend.agents.query import make_query_agent
 from kompend.agents.remediate import make_remediation_agent
-from kompend.agents.summarizer import SummarizerAgent, make_summarizer_agent
+from kompend.agents.summarizer import DirectSummarizerAgent, SummarizerAgent, make_summarizer_agent
 from kompend.agents.types import (
     ContextChunk,
     ContextChunkDeps,
@@ -152,45 +152,49 @@ class TestSummarizerAgentWiring:
         assert isinstance(pipeline.summarizer._agent, SummarizerAgent)  # noqa: SLF001
         assert pipeline.summarizer._agent.requests_per_node == 5  # noqa: SLF001
 
-    def test_vault_store_gates_the_notebook(self, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
-        """``memory_store = "vault"`` backs the summarizer with the vault's
-        agent-memory store (the session store keeps it in process).
+    def test_the_pipeline_summarizer_has_no_notebook(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The pipeline builds the tool-less summarizer, so there is no notebook
+        capability to point at a store: one request per window needs none.
         """
         monkeypatch.setattr(
             "kompend.core.pipeline.stages.factory.discover_context_window",
             lambda *a, **k: ContextWindow(max_input=8192, max_output=2048, source=ContextSource.FALLBACK),
         )
-        source_dir = make_tmp_vault()
-        output_dir = tmp_path_factory.mktemp("out")
-
-        session = PipelineConfig(
-            source_dir=source_dir,
-            output_dir=output_dir,
-            llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm", memory_store=LlmMemoryStore.SESSION),
-            embedding=EmbeddingConfig(model="hash"),
-            compiler=Compiler.GRAPH,
-        )
-        session_pipeline = build_pipeline(session)
-        assert session_pipeline.summarizer is not None
-        session_agent = session_pipeline.summarizer._agent  # noqa: SLF001
-        assert isinstance(session_agent, SummarizerAgent)
-        session_memory = cast(_MemoryCapability, next(cap for cap in session_agent.extra_capabilities if cap.__class__.__name__ == "Memory"))
-        assert not isinstance(session_memory.store, DirectoryMemoryStore)
-
-        vault = PipelineConfig(
-            source_dir=source_dir,
-            output_dir=output_dir,
+        config = PipelineConfig(
+            source_dir=make_tmp_vault(),
+            output_dir=make_tmp_vault(),
             llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm", agent_memory=True, memory_store=LlmMemoryStore.VAULT),
             embedding=EmbeddingConfig(model="hash"),
             compiler=Compiler.GRAPH,
         )
-        vault_pipeline = build_pipeline(vault)
-        assert vault_pipeline.summarizer is not None
-        agent = vault_pipeline.summarizer._agent
-        assert isinstance(agent, SummarizerAgent)
-        memory = cast(_MemoryCapability, next(cap for cap in agent.extra_capabilities if cap.__class__.__name__ == "Memory"))
+        pipeline = build_pipeline(config)
+        assert pipeline.summarizer is not None
+        agent = pipeline.summarizer._agent  # noqa: SLF001
+        assert isinstance(agent, DirectSummarizerAgent)
+        assert not any(cap.__class__.__name__ == "Memory" for cap in agent.extra_capabilities)
+
+    def test_vault_store_gates_the_notebook(self, tmp_path_factory: pytest.TempPathFactory) -> None:
+        """``memory_store = "vault"`` backs the tool session with the vault's
+        agent-memory store (the session store keeps it in process).
+        """
+        memory_dir = tmp_path_factory.mktemp("memory")
+
+        session_agent = make_summarizer_agent(
+            "ollama/gpt-oss:20b",
+            llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm", memory_store=LlmMemoryStore.SESSION),
+            memory_dir=memory_dir,
+        )
+        session_memory = cast(_MemoryCapability, next(cap for cap in session_agent.extra_capabilities if cap.__class__.__name__ == "Memory"))
+        assert not isinstance(session_memory.store, DirectoryMemoryStore)
+
+        vault_agent = make_summarizer_agent(
+            "ollama/gpt-oss:20b",
+            llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm", agent_memory=True, memory_store=LlmMemoryStore.VAULT),
+            memory_dir=memory_dir,
+        )
+        memory = cast(_MemoryCapability, next(cap for cap in vault_agent.extra_capabilities if cap.__class__.__name__ == "Memory"))
         assert isinstance(memory.store, DirectoryMemoryStore)
-        assert memory.store.directory == vault.paths.agent_memory_dir
+        assert memory.store.directory == memory_dir
         assert memory.agent_name == "summarizer"
 
 
