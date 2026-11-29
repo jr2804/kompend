@@ -214,7 +214,17 @@ class KompendModel(Model):
                 # that ended without the provider reporting usage must not
                 # plant a 0-token sample in the measured throughput —
                 # ``tracker=None`` makes the recorder a no-op.
-                response = streamed.get()
+                try:
+                    response = streamed.get()
+                except Exception:
+                    # The consumer abandoned the stream mid-iteration - the
+                    # answer-budget watchdog aborted it, or a deadline did.
+                    # Tear the provider stream down instead of leaving it
+                    # suspended: an unclosed httpx iterator surfaces later as
+                    # ``ValueError: async generator already executing`` inside
+                    # an unraisable finalizer (run 47ecb878).
+                    await self._cancel_stream(streamed)
+                    return
                 pipeline = default_pipeline(
                     schema_resolver=self._schema_resolver,
                     agent=self._agent,
@@ -253,6 +263,14 @@ class KompendModel(Model):
             merged = {**(existing if isinstance(existing, dict) else {}), **extra_body}
             settings["extra_body"] = merged
         return cast("ModelSettings", settings)
+
+    @staticmethod
+    async def _cancel_stream(streamed: StreamedResponse) -> None:
+        """Close a stream the consumer stopped reading before it finished."""
+        try:
+            await streamed.cancel()
+        except Exception as exc:  # pragma: no cover - defensive teardown
+            logger.debug("Could not cancel an abandoned stream: %s", exc)
 
 
 def _fail_on_empty_answer(response: ModelResponse, request_parameters: ModelRequestParameters) -> None:
