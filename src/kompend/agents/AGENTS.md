@@ -48,7 +48,7 @@ surface, so importers never name a submodule:
 | `base/retries.py` | transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
 | `base/protocols.py` | `ContextHost`, `ModelHost`, `RetryHost`, `DeltaRetryHost` — the agent surface each helper reads |
-| `base/watchdog.py` | `AnswerBudgetWatchdog`, `OutputBudgetExceeded` — ends a response at the answer reserve; a non-streamed part counts too |
+| `base/watchdog.py` | `AnswerBudgetWatchdog`, `OutputBudgetExceeded` — one reserve per model *request* (`before_model_request` resets it, a resumed part never does), counting streamed deltas and non-streamed parts alike |
 
 A helper takes its agent as one of those protocols, never `KompendAgentBase`:
 `base/agent.py` imports the helpers, so naming the class would close the cycle.

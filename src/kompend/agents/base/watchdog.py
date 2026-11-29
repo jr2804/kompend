@@ -27,6 +27,7 @@ from pydantic_ai.messages import (
     ThinkingPartDelta,
     ToolCallPartDelta,
 )
+from pydantic_ai.models import ModelRequestContext
 
 from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN
 from kompend.core.utils.exceptions import LLMOutputError
@@ -50,14 +51,29 @@ class AnswerBudgetWatchdog(AbstractCapability[object]):
     _spent_chars: int = field(default=0, init=False)
     _aborted: bool = field(default=False, init=False)
 
+    async def before_model_request(
+        self,
+        ctx: RunContext[object],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        """Give every model request the full reserve.
+
+        The budget is per request, not per run: a summarizer session asks
+        several times in a tool loop, and each answer is a separate promise.
+        Resetting on ``PartStartEvent.previous_part_kind is None`` looked
+        equivalent but is not - a reasoning model opens a *new part* every
+        time it resumes thinking (run 47ecb878: 54 904 tokens generated
+        against an 8 192 reserve, because each resumed part restarted the
+        count).
+        """
+        del ctx
+        self._spent_chars = 0
+        self._aborted = False
+        return request_context
+
     @on_event(PartStartEvent)
     async def _on_part_start(self, ctx: RunContext[object], event: PartStartEvent) -> None:
         del ctx
-        # A part with no predecessor opens a new response; the counter is
-        # per response, not per run, so a session's later requests start clean.
-        if event.previous_part_kind is None:
-            self._spent_chars = 0
-            self._aborted = False
         # A non-streaming server delivers the whole part here and never sends a
         # delta - that is the 97k-token text part of run d2aa99bf, so the
         # start event counts too.

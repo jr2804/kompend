@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ThinkingPartDelta,
 )
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from kompend.agents.base.watchdog import AnswerBudgetWatchdog, OutputBudgetExceeded
@@ -50,16 +51,36 @@ class TestAnswerBudgetWatchdog:
             await watchdog._on_part_delta(cast("RunContext[object]", None), _delta("t" * 100, thinking=True))
 
     @pytest.mark.asyncio
-    async def test_a_new_response_starts_with_a_clean_counter(self) -> None:
+    async def test_each_model_request_starts_with_a_clean_counter(self) -> None:
         """A session's later requests are not punished for an earlier answer."""
         watchdog = AnswerBudgetWatchdog(answer_tokens=10)
-        await watchdog._on_part_start(cast("RunContext[object]", None), _start())
-        await watchdog._on_part_delta(cast("RunContext[object]", None), _delta("x" * 20))
-        await watchdog._on_part_start(cast("RunContext[object]", None), _start())
+        ctx = cast("RunContext[object]", None)
+        request_context = cast("ModelRequestContext", object())
+        await watchdog.before_model_request(ctx, request_context)
+        await watchdog._on_part_delta(ctx, _delta("x" * 20))
+        await watchdog.before_model_request(ctx, request_context)
 
-        await watchdog._on_part_delta(cast("RunContext[object]", None), _delta("x" * 20))
+        await watchdog._on_part_delta(ctx, _delta("x" * 20))
 
         assert watchdog._spent_chars == 20
+
+    @pytest.mark.asyncio
+    async def test_a_resumed_part_does_not_restart_the_count(self) -> None:
+        """A reasoning model opens a new part whenever it resumes thinking.
+
+        Run 47ecb878 generated 54 904 tokens against an 8 192 reserve because
+        every resumed part was read as a fresh response; the counter must span
+        the whole request, part boundaries included.
+        """
+        watchdog = AnswerBudgetWatchdog(answer_tokens=10)
+        ctx = cast("RunContext[object]", None)
+        await watchdog.before_model_request(ctx, cast("ModelRequestContext", object()))
+        await watchdog._on_part_start(ctx, _start("thinking"))
+        await watchdog._on_part_delta(ctx, _delta("t" * 20, thinking=True))
+        await watchdog._on_part_start(ctx, _start("thinking"))
+
+        with pytest.raises(OutputBudgetExceeded):
+            await watchdog._on_part_delta(ctx, _delta("t" * 20, thinking=True))
 
     def test_the_summarizer_treats_it_as_an_oversized_payload(self) -> None:
         assert _is_oversize_payload(OutputBudgetExceeded("too long"))
