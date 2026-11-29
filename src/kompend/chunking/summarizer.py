@@ -37,6 +37,7 @@ from typing import Final, Protocol
 
 from pydantic_ai.exceptions import OutputTokenLimitExceeded
 
+from kompend.agents.base.watchdog import OutputBudgetExceeded
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
 from kompend.agents.summarizer import SummarizerAgent
 from kompend.agents.types import SummarizerDeps, SummaryNode
@@ -1192,7 +1193,9 @@ def _is_oversize_payload(exc: BaseException) -> bool:
     Covers both sides of the budget: a named input-window overflow
     (:data:`AgentFailureKind.CONTEXT_OVERFLOW`) and pydantic-ai's
     :class:`OutputTokenLimitExceeded` (``finish_reason == 'length'`` — the
-    provider's default output ceiling, raised with no usable output). Both
+    provider's default output ceiling, raised with no usable output) and
+    :class:`OutputBudgetExceeded` (the answer-budget watchdog ended the
+    response at the reserve). All
     are deterministic for a byte-identical payload, so the caller splits
     the batch instead of spending a stall retry on the same request.
     """
@@ -1202,7 +1205,7 @@ def _is_oversize_payload(exc: BaseException) -> bool:
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, OutputTokenLimitExceeded):
+        if isinstance(current, OutputTokenLimitExceeded | OutputBudgetExceeded):
             return True
         current = current.__cause__ or current.__context__
     return False

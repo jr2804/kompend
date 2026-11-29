@@ -48,15 +48,15 @@ surface, so importers never name a submodule:
 | `base/retries.py` | transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
 | `base/protocols.py` | `ContextHost`, `ModelHost`, `RetryHost`, `DeltaRetryHost` — the agent surface each helper reads |
+| `base/watchdog.py` | `AnswerBudgetWatchdog`, `OutputBudgetExceeded` — ends a response at the answer reserve; a non-streamed part counts too |
 
-A helper takes its agent as one of those protocols, never as `KompendAgentBase`:
+A helper takes its agent as one of those protocols, never `KompendAgentBase`:
 `base/agent.py` imports the helpers, so naming the class would close the cycle.
 
 The base class provides:
 
-- **Model bridge** — `KompendModel` wraps a native pydantic-ai `Model` built by
-  `build_model()` from a `provider/model` string; the `pydantic_ai.Agent` is
-  built on first `run()`, so tests import the class without a running model
+- **Model bridge** — `KompendModel` wraps a native pydantic-ai `Model` from a
+  `provider/model` string; the `pydantic_ai.Agent` is built on first `run()`, so
 - **Context management** — `build_fallback_compaction()`
   (`context_manager.py`) comes from the `context_manager` preset
   (`"default"`/`"aggressive"`/`"sliding"`/`false`), tuned by

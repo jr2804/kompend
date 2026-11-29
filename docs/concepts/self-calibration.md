@@ -25,6 +25,10 @@ and merging refuses wholesale on a redundant corpus.
 - Price the riding conversation thread into the payload budget.
 - On failure, adapt and retry — smaller payload, lowered trigger, relearned
   per-source cap — keeping the work done so far.
+  Halve the unit that failed (the batch, then the window) before dropping
+  it; a drop is a last resort the run report must name.
+- End a response that spends more than the answer reserve instead of letting
+  it fill the window: a runaway answer is a size verdict, not an answer.
 - Trigger compaction from the same budget arithmetic, and escalate when a
   single message cannot be shrunk.
 - Report the inputs (window, measured rate, corpus units) with any budget

@@ -59,7 +59,9 @@ each model's auto-detected context window. Atomic elements are never split.
   makes every request fight its own history - run da2070aa spent 16 turns in
   17 s per node with no summary. The shrink is skipped when the payload cannot
   be re-split (it would be re-asked byte for byte); at the floor the node is
-  left unsummarized and the tail warning names it.
+  left unsummarized and the tail warning names it. A response the answer
+  budget watchdog ends at the reserve counts as oversize, so it takes the
+  same shrink path.
 - A one-window payload hands its content over in the prompt and accepts the
   answer: the model either calls ``summarize_node()`` or replies in prose, and
   the prose becomes that window's summary. This is the floor's last resort -
