@@ -11,7 +11,7 @@ import io
 import json
 from dataclasses import dataclass
 from time import monotonic
-from typing import Final
+from typing import Any, Final
 
 from PIL import Image, ImageDraw
 from pydantic import BaseModel

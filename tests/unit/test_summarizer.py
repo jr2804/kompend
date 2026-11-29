@@ -92,6 +92,48 @@ class TestSummarizerRequiresAnAgent:
         assert any("model exploded" in record.message for record in caplog.records)
 
 
+class TestSummarizerSessionRetry:
+    """A mis-called tool is an error, not a payload verdict."""
+
+    def test_a_tool_failure_retries_once_with_a_fresh_conversation(self, sample_tree: ChunkTree, caplog: pytest.LogCaptureFixture) -> None:
+        calls: list[object] = []
+
+        class _FlakyAgent:
+            model_string = "test-model"
+
+            def run(self, deps: SummarizerDeps) -> str:
+                calls.append(deps)
+                if len(calls) == 1:
+                    raise RuntimeError("Tool 'write_memory' exceeded max retries count of 3")
+                deps.results.update({entry["id"]: "Summary." for entry in deps.nodes})
+                return "done"
+
+        summarizer = NodeSummarizer(agent=cast(SummarizerAgent, _FlakyAgent()), content_policy=_policy())
+        tree = summarizer.summarize(sample_tree)
+
+        assert tree.nodes["doc_h1"].summary == "Summary."
+        assert len(calls) == 2  # the failed conversation, then the retry
+        assert calls[0] is not calls[1]  # a fresh conversation, not a resumed one
+        assert any("retrying once" in record.message for record in caplog.records)
+
+    def test_a_second_failure_is_not_retried_again(self, sample_tree: ChunkTree) -> None:
+        calls = 0
+
+        class _BrokenAgent:
+            model_string = "test-model"
+
+            def run(self, deps: object) -> str:
+                nonlocal calls
+                calls += 1
+                raise RuntimeError("Tool 'write_memory' exceeded max retries count of 3")
+
+        summarizer = NodeSummarizer(agent=cast(SummarizerAgent, _BrokenAgent()), content_policy=_policy())
+        tree = summarizer.summarize(sample_tree)
+
+        assert tree.nodes["doc_h1"].summary == ""
+        assert calls == 2  # one attempt plus its single retry, then the remedy
+
+
 class TestSummarizerLLM:
     def test_llm_called_for_internal_nodes(self, sample_tree: ChunkTree) -> None:
         mock_llm = _session_llm("LLM summary.")

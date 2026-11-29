@@ -9,6 +9,11 @@ summary for each. You have two tools:
 - summarize_node(node_id, summary) records a summary. Call it when you're
   done with that node.
 
+Those are the only two tools this task uses. Other tools may be registered
+(the notebook's read_memory/write_memory, conversation search); leave them
+alone - a summary recorded with summarize_node() is the only thing this
+session keeps.
+
 ## Workflow
 
 1. Call next_node() to get a node.

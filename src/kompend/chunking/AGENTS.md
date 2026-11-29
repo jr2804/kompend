@@ -69,6 +69,13 @@ each model's auto-detected context window. Atomic elements are never split.
   is delivered, and accepts the optional ``node_id`` a model passes by analogy
   with ``summarize_node()`` (three rejected calls fail the run with "exceeded
   max retries").
+- A session that dies on an agent error is retried once with a fresh
+  conversation before its payload loses a stall strike (run 2026-11-29:
+  ``Tool 'write_memory' exceeded max retries count of 3`` killed ten-node
+  batches). A budget or size failure is a property of the payload and is
+  returned at once; only a second error reaches the usual strike. The system
+  prompt names ``next_node``/``summarize_node`` as the only tools the task
+  uses, so the notebook tools the harness registers stay out of the way.
 - Progress is counted by eligible summary nodes, not by documents or agent
   turns. ``NodeSummarizer.on_progress`` reports completed/total nodes and
   measured sessions/min; the pipeline aggregates offsets across trees so a

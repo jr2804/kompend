@@ -59,6 +59,10 @@ _CACHE_LAYER = "summary"
 #: payload budget divided by this. A fraction rather than an absolute, so the
 #: floor scales with the model's window.
 _MIN_WINDOW_DIVISOR: Final[int] = 8
+
+#: One clean retry per session when the run dies on an agent/tool error.
+#: A mis-called tool is not a payload-size verdict; the second failure is.
+_SESSION_ERROR_RETRIES: Final[int] = 1
 #: A session that spends its whole turn budget faster than this never ran a
 #: generation worth waiting for: it looped on a tool call (run da2070aa: one
 #: node, 16 turns, 17 s, no summary recorded).
@@ -682,43 +686,23 @@ class NodeSummarizer:
                 stats.sessions += 1
                 stats.windows += len(payload)
                 stats.chars += sum(len(entry["content"]) for entry in payload)
-                deps = SummarizerDeps(nodes=payload, source_id=tree.root_id)
-                if len(payload) == 1:
-                    # A one-window session carries its text in the prompt
-                    # (summarizer_session_prompt.md.j2), so the peek tool has
-                    # nothing to add: the node is marked delivered, and a stray
-                    # next_node() answers with the pointer instead of pasting the
-                    # same window twice (run e14d5525 burned sixteen requests per
-                    # single-node session at the window floor).
-                    deps.delivered.add(payload[0]["id"])
-                oversize: BaseException | None = None
-                budget_spent: BaseException | None = None
                 session_started = monotonic()
-                result: str | None = None
-                try:
-                    result = agent.run(deps)
-                except Exception as exc:
-                    kind = classify_agent_failure(exc)
-                    if kind is AgentFailureKind.REQUEST_BUDGET:
+                result, deps, failure = self._run_session(agent, payload, tree.root_id)
+                if failure is not None:
+                    kind = classify_agent_failure(failure)
+                    if kind is AgentFailureKind.REQUEST_BUDGET and not deps.results:
                         # Nothing was refused and the model is not at fault:
                         # the session needed more turns than its budget let it
                         # take. The base already logged the event once, so this
-                        # path adds no second line. Summaries the session did
-                        # record are applied below; only a session that
-                        # recorded nothing needs the remedy.
-                        if not deps.results:
-                            budget_spent = exc
-                            self._report_fast_exhaustion(payload, deps.turns, monotonic() - session_started)
-                    elif _is_oversize_payload(exc):
-                        oversize = exc
-                    else:
-                        logger.warning("Agentic summarizer failed: %s", exc)
-                if oversize is not None:
-                    self._handle_oversize(window, payload, oversize, limit, split, pending)
-                    break
-                if budget_spent is not None:
-                    self._handle_budget_exhaustion(window, payload, budget_spent, limit, split, pending)
-                    break
+                        # path adds no second line.
+                        self._report_fast_exhaustion(payload, deps.turns, monotonic() - session_started)
+                        self._handle_budget_exhaustion(window, payload, failure, limit, split, pending)
+                        break
+                    if _is_oversize_payload(failure):
+                        self._handle_oversize(window, payload, failure, limit, split, pending)
+                        break
+                    if kind is not AgentFailureKind.REQUEST_BUDGET:
+                        logger.warning("Agentic summarizer failed: %s", failure)
                 progressed = self._apply_agentic_results(window, payload, deps.results, state, single_answer=result)
 
                 completed = {node_id for node_id in payload_node_ids if state.is_complete(node_id)}
@@ -1079,6 +1063,46 @@ class NodeSummarizer:
             return structured_to_text(child.structured)
         parts = [self._planned_child_content(tree, tree.nodes[cid], plan_view) for cid in child.children_ids if cid in tree.nodes]
         return "\n\n".join(part for part in parts if part)
+
+    @staticmethod
+    def _run_session(
+        agent: SummarizerAgent,
+        payload: list[SummaryNode],
+        root_id: str,
+    ) -> tuple[str | None, SummarizerDeps, BaseException | None]:
+        """Run one session, retrying a hard failure once with a fresh conversation.
+
+        A tool the model mis-calls ends the run ("Tool 'write_memory' exceeded
+        max retries count of 3", run 2026-11-29). That is an error, not
+        evidence that the payload is too large, so the first attempt must not
+        cost the payload a stall strike: a clean conversation usually escapes
+        the loop, and only a second failure reaches the caller's usual remedy.
+        A budget or size failure is a property of the payload and is returned
+        at once - retrying it would only spend another full request.
+        """
+        deps = SummarizerDeps(nodes=payload, source_id=root_id)
+        if len(payload) == 1:
+            # A one-window session carries its text in the prompt
+            # (summarizer_session_prompt.md.j2), so the peek tool has nothing
+            # to add: the node is marked delivered, and a stray next_node()
+            # answers with the pointer instead of pasting the same window twice
+            # (run e14d5525 burned sixteen requests per single-node session).
+            deps.delivered.add(payload[0]["id"])
+        attempt = 0
+        while True:
+            try:
+                return agent.run(deps), deps, None
+            except Exception as exc:
+                kind = classify_agent_failure(exc)
+                if kind is AgentFailureKind.REQUEST_BUDGET or _is_oversize_payload(exc):
+                    return None, deps, exc
+                if attempt >= _SESSION_ERROR_RETRIES or deps.results:
+                    return None, deps, exc
+                attempt += 1
+                logger.warning("Summarizer session failed (%s); retrying once with a fresh conversation", exc)
+                deps = SummarizerDeps(nodes=payload, source_id=root_id)
+                if len(payload) == 1:
+                    deps.delivered.add(payload[0]["id"])
 
     @staticmethod
     def _report_fast_exhaustion(
