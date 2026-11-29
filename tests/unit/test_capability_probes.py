@@ -73,21 +73,6 @@ class TestStructuredOutputProbes:
 
         assert probe.ok
 
-    def test_raw_json_probe_accepts_json(self, queued: list[object]) -> None:
-        queued.append('{"ok": true, "message": "hello"}')
-
-        probe = _capabilities.probe_raw_json(_MODEL, timeout=5.0, retries=1)
-
-        assert probe.ok
-
-    def test_raw_json_probe_rejects_non_json(self, queued: list[object]) -> None:
-        queued.append("not json at all")
-
-        probe = _capabilities.probe_raw_json(_MODEL, timeout=5.0, retries=1)
-
-        assert not probe.ok
-        assert "json" in probe.detail.lower()
-
     def test_tool_use_probe_passes_when_a_tool_is_called(self, queued: list[object]) -> None:
         queued.append(lambda: None)  # the fake runs registered tools on a callable
 

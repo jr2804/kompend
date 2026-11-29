@@ -23,7 +23,7 @@ never raises.
 | `base.py` | `CheckResult` — the frozen result record every check returns |
 | `environment.py` | Sources/output directories, git, disk headroom, the parser build — the parts that need no model |
 | `providers.py` | Model catalogue, `[providers.<name>]` endpoints, Ollama offload + tag identity (`ollama_show_lookup`), `nvidia-smi` |
-| `models.py` | Connectivity pings, structured-output probes, context window discovery, window fit, server window, output ceiling |
+| `models.py` | Connectivity ping (one measured call), structured-output probes, context window discovery (once per model, passed down), window fit via `RequestBudget`, server window, output ceiling from the provider's protocol |
 | `decision.py` | The two decision-model checks: the offline result-type grammar (`decision-schema`) and the live SystemOne ping (`connectivity-decision`) |
 | `capabilities.py` | The capability probes themselves (`probe_*`, `measure_compact_formats`): structured output, tool use, and `probe_vision` - the one that sends a real image part, because the connectivity ping is text only and can pass while every figure fails |
 | `runner.py` | `run_doctor` — which checks run, in which order |
@@ -44,6 +44,17 @@ never raises.
   answer from memory, or a `<tool_call>` block that leaked as text because the
   chat template and the wire format disagree. One sample is not a capability
   measurement.
+- **One question, one answer** (`capabilities.py`, `runner.py`, `base.py`):
+  every probe builds its agent through `_agent` (no probe owns its own
+  `Agent`), `run_doctor` discovers a model's window once and passes it to the
+  three window checks, `check_window_fit` reads `RequestBudget` instead of
+  recomputing `window - reserve`, and the output-ceiling check asks the
+  provider's protocol (`provider_api_type`) instead of building a model to
+  inspect it. A second place that derives the same number is a second answer.
+- **The ping measures one call** (`models.py`): no warm-up generation to
+  flatter the reported rate; the label says "first call" because that is what
+  the number is. Warm throughput belongs to the run logs, where later calls
+  are warm.
 - **Order is part of the contract** (`runner.py` docstring): the catalogue
   and the provider checks first, then the free workspace checks, then the
   decision checks, then per-model blocks so a model is never swapped out

@@ -22,7 +22,7 @@ from rich.text import Text
 
 from kompend.core.reporting.last_run import LastRunReport, render_last_run
 from kompend.core.reporting.progress import format_duration
-from kompend.diagnostics.base import CheckResult
+from kompend.diagnostics.base import CheckResult, count_results
 from kompend.logging import get_console
 
 #: The name column of the result line. Long enough for the longest shipped
@@ -70,23 +70,21 @@ class DoctorRenderer:
 
     def finish(self, results: list[CheckResult]) -> int:
         """Print the summary and return the exit code (0 = no failures)."""
-        failed = [result for result in results if not result.passed]
-        warnings = [result for result in results if result.passed and result.warning]
-        passed = len(results) - len(failed) - len(warnings)
+        passed, warnings, failed = count_results(results)
+        failed_names = [result.name for result in results if not result.passed]
 
         summary = Text("  ")
         summary.append(f"{len(results)} checks", style="bold")
         summary.append(f" · {passed} passed")
         if warnings:
-            summary.append(f" · {len(warnings)} warning(s)", style="yellow")
+            summary.append(f" · {warnings} warning(s)", style="yellow")
         if failed:
-            summary.append(f" · {len(failed)} failed", style="bold red")
+            summary.append(f" · {failed} failed", style="bold red")
         summary.append(f" · {format_duration(monotonic() - self._started)}", style="dim")
         self._console.print()
         self._console.print(summary)
-        if failed:
-            names = ", ".join(result.name for result in failed)
-            self._console.print(Text(f"  failed: {names}", style="red"))
+        if failed_names:
+            self._console.print(Text(f"  failed: {', '.join(failed_names)}", style="red"))
         return 1 if failed else 0
 
 

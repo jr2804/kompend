@@ -306,8 +306,7 @@ class TestRunDoctorOrder:
             assert names.index("connectivity-vlm") < names.index("context-window-vlm")
 
     def test_output_ceiling_reports_the_protocol_rule(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(models, "build_model", lambda model: object())
-        monkeypatch.setattr(models, "requires_output_ceiling", lambda model: True)
+        monkeypatch.setattr(models, "provider_api_type", lambda model: "anthropic")
         monkeypatch.setattr(models, "resolve_model_limits", lambda model: (1_000_000, 524_288))
 
         result = models.check_output_ceiling("minimax/MiniMax-M3.1-Flash", "llm")
@@ -317,8 +316,7 @@ class TestRunDoctorOrder:
         assert "524288-token output limit" in result.message
 
     def test_output_ceiling_absent_for_openai_protocols(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(models, "build_model", lambda model: object())
-        monkeypatch.setattr(models, "requires_output_ceiling", lambda model: False)
+        monkeypatch.setattr(models, "provider_api_type", lambda model: "openai-chat")
 
         result = models.check_output_ceiling("ollama/qwen3", "llm")
 
@@ -441,10 +439,10 @@ class TestRunDoctorOrder:
                     assert names.index("connectivity-embed") > names.index(other)
 
 
-class TestPingModelWarmup:
-    """``_ping_model`` discards the cold-start run and reports warm throughput."""
+class TestPingModelMeasurement:
+    """One measured call: no warm-up generation just to flatter the number."""
 
-    def test_second_run_is_measured(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_single_call_is_measured_and_labelled(self, monkeypatch: pytest.MonkeyPatch) -> None:
         runs = 0
 
         class _FakeTracker:
@@ -457,9 +455,7 @@ class TestPingModelWarmup:
             def run(self, _deps: object) -> str:
                 nonlocal runs
                 runs += 1
-                # Cold start emits far more tokens than the warm run; only the
-                # warm delta must feed the reported rate.
-                self._tracker.completion_tokens += 1000 if runs == 1 else 5
+                self._tracker.completion_tokens += 5
                 return "ok"
 
         ticks = iter([10.0, 11.0])
@@ -469,9 +465,10 @@ class TestPingModelWarmup:
 
         result = models.ping_model("ollama/foo", "llm")
 
-        assert runs == 2  # warm-up + measured run
+        assert runs == 1
         assert result.passed is True
         assert "5.0 tok/s" in result.message
+        assert "first call" in result.message
 
 
 class TestCheckOllamaDevice:

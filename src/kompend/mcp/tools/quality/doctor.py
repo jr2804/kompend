@@ -15,6 +15,7 @@ from kompend.core.paths import vault_paths
 from kompend.core.reporting.last_run import build_last_run_report
 from kompend.core.utils.dicts import as_str
 from kompend.diagnostics import run_doctor
+from kompend.diagnostics.base import count_results, plain_lines
 from kompend.mcp.tools._helpers import ToolStatus
 from kompend.rag import recorded_embedding_model
 
@@ -48,13 +49,10 @@ def doctor(
     last_run = build_last_run_report(vp.base_dir).to_dict()
     if json_output:
         return {"status": ToolStatus.OK, "results": [r.to_dict() for r in results], "last_run": last_run}
-    # Build a text summary
-    lines = []
-    all_ok = True
-    for r in results:
-        if not r.passed:
-            all_ok = False
-        lines.append(f"{r.name}: {'OK' if r.passed else 'FAIL'}")
-        if verbose and r.message:
-            lines.append(f"  {r.message}")
-    return {"status": ToolStatus.OK if all_ok else ToolStatus.ERROR, "summary": "\n".join(lines), "last_run": last_run}
+    # The same lines the CLI prints: one verdict, one duration, one message.
+    _, _, failed = count_results(results)
+    return {
+        "status": ToolStatus.OK if failed == 0 else ToolStatus.ERROR,
+        "summary": "\n".join(plain_lines(results)),
+        "last_run": last_run,
+    }

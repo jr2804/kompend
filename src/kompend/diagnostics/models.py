@@ -19,20 +19,19 @@ from kompend.diagnostics.capabilities import (
     probe_compact_format,
     probe_native_structured_output,
     probe_prompted_structured_output,
-    probe_raw_json,
     probe_tool_use,
     probe_vision,
 )
 from kompend.diagnostics.providers import OLLAMA_PROVIDER_ID, ollama_show_lookup
 from kompend.llm import model_slug, provider_id_of
-from kompend.llm.context_window import discover_context_window
+from kompend.llm.context_window import ContextWindow, discover_context_window
 from kompend.llm.models import (
     _query_ollama_num_ctx,
-    build_model,
-    requires_output_ceiling,
     resolve_model_limits,
 )
+from kompend.llm.request_budget import RequestBudget
 from kompend.llm.usage import UsageTracker, tokens_per_second
+from kompend.llm.user_providers import provider_api_type
 from kompend.rag.embedding_pydantic import build_embedder
 from kompend.rag.vector_store import to_pydantic_ai_embedding_string
 
@@ -73,16 +72,17 @@ def ping_model(
             usage_tracker=tracker,
         )
         deps = DoctorDeps(ping=PING_PROMPT)
-        # Warm-up run: the first call pays model load (cold start) and would
-        # otherwise dominate the reported throughput. Discard it and measure
-        # the second, warm run.
-        agent.run(deps)
+        # One measured call, no warm-up: the doctor does not pay a second
+        # generation (and a second model load, when the first evicted it) to
+        # make its own number look warmer. The label says "first call"
+        # because that is what the number is; warm throughput is in the run
+        # logs, where every later call is warm.
         tokens_before = tracker.completion_tokens
         start = monotonic()
         result = agent.run(deps)
         elapsed = monotonic() - start
         rate = tokens_per_second(tracker.completion_tokens - tokens_before, elapsed)
-        rate_s = f" ({rate:.1f} tok/s over {elapsed:.1f}s)" if rate else ""
+        rate_s = f" ({rate:.1f} tok/s, first call, {elapsed:.1f}s)" if rate else f" (first call, {elapsed:.1f}s)"
         if result and result.strip():
             return CheckResult(name, True, f"{label} OK ({model}){rate_s}")
         return CheckResult(name, False, f"{label} returned empty response")
@@ -179,7 +179,6 @@ def check_model_capabilities(
     if full:
         probes.append(probe_tool_use(model, timeout=timeout, retries=budget))
         probes.append(probe_prompted_structured_output(model, timeout=timeout, retries=budget))
-        probes.append(probe_raw_json(model, timeout=timeout, retries=budget))
         if data_format in (LlmDataFormat.TOON, LlmDataFormat.ISON):
             probes.append(probe_compact_format(model, data_format, timeout=timeout, retries=budget))
     if label == ProgressDetail.VLM:
@@ -198,14 +197,22 @@ def check_context_window(
     label: str,
     context_window: int | None = None,
     llm_config: LLMConfig | None = None,
+    *,
+    window: ContextWindow | None = None,
 ) -> CheckResult:
-    """Discover and report the context window for a model."""
+    """Report a model's context window.
+
+    *window* is the already-discovered window when the caller has one: the
+    runner discovers once and passes it to every check that needs it, so a
+    doctor run asks the catalogue (and an Ollama server) one time per model
+    instead of three.
+    """
     name = f"context-window-{label}"
     if not model:
         return CheckResult(name, True, f"No {label} model configured — skipped")
 
     try:
-        window = discover_context_window(model, llm_config=llm_config, context_window_cap=context_window)
+        window = window or discover_context_window(model, llm_config=llm_config, context_window_cap=context_window)
     except Exception as exc:  # an unresolvable window is the fact being reported
         return CheckResult(name, False, f"{label} context window discovery failed: {exc}")
     source_label = window.source.value if hasattr(window.source, "value") else str(window.source)
@@ -226,6 +233,8 @@ def check_window_fit(
     model: str | None,
     context_window: int | None = None,
     llm_config: LLMConfig | None = None,
+    *,
+    window: ContextWindow | None = None,
 ) -> CheckResult:
     """Check that the discovered window still leaves room for a request.
 
@@ -239,12 +248,14 @@ def check_window_fit(
         return CheckResult(name, True, "No model - skipped")
 
     try:
-        window = discover_context_window(model, context_window_cap=context_window, llm_config=llm_config)
+        window = window or discover_context_window(model, context_window_cap=context_window, llm_config=llm_config)
     except Exception as exc:  # an unresolvable window is the fact being reported
         return CheckResult(name, False, f"Cannot discover context window: {exc}")
 
     reserve = window.answer_reserve
-    input_budget = window.input_budget()
+    # The planner owns the arithmetic; the check reads its verdict instead of
+    # recomputing window - reserve by hand.
+    input_budget = RequestBudget(window=window).available_tokens
     if input_budget < MIN_INPUT_TOKENS:
         return CheckResult(
             name,
@@ -254,7 +265,12 @@ def check_window_fit(
     return CheckResult(name, True, f"{window.max_input} ctx: {reserve} answer reserve, {input_budget} input")
 
 
-def check_server_window(model: str | None, context_window: int | None = None) -> CheckResult:
+def check_server_window(
+    model: str | None,
+    context_window: int | None = None,
+    *,
+    window: ContextWindow | None = None,
+) -> CheckResult:
     """Warn when the configured window exceeds what the server enforces.
 
     A local Ollama server started with ``-c 32768`` serves 32768 tokens no
@@ -278,7 +294,7 @@ def check_server_window(model: str | None, context_window: int | None = None) ->
         return CheckResult(name, True, "Ollama reports no context limit - skipped")
 
     try:
-        effective = discover_context_window(model, context_window_cap=context_window)
+        effective = window or discover_context_window(model, context_window_cap=context_window)
     except Exception:  # without a window there is nothing to compare
         return CheckResult(name, True, f"Server serves {server_ctx} tokens - skipped")
 
@@ -306,12 +322,8 @@ def check_output_ceiling(model: str | None, label: str) -> CheckResult:
     name = f"output-ceiling-{label}"
     if not model:
         return CheckResult(name, True, f"No {label} model configured - skipped")
-    try:
-        native = build_model(model)
-    except Exception as exc:  # an unbuildable model is a fact to report
-        return CheckResult(name, False, f"Cannot build the model: {exc}")
-
-    if not requires_output_ceiling(native):
+    api_type = provider_api_type(model)
+    if api_type != "anthropic":
         return CheckResult(name, True, "No ceiling sent - the provider default applies")
 
     try:

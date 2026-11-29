@@ -121,30 +121,6 @@ def probe_prompted_structured_output(model: str, *, timeout: float, retries: int
     return CapabilityProbe(name, False, f"schema-in-prompt output returned an invalid answer ({elapsed:.1f}s)")
 
 
-def probe_raw_json(model: str, *, timeout: float, retries: int) -> CapabilityProbe:
-    """Can the model emit a raw JSON object on the text path?"""
-    name = "structured-output-json"
-    try:
-        agent = _agent(
-            model,
-            str,
-            timeout=timeout,
-            retries=retries,
-            name=f"doctor-{name}",
-        )
-        output, elapsed = _timed(agent, 'Reply with only this JSON object: {"ok": true, "message": "hello"}')
-    except Exception as exc:
-        return CapabilityProbe(name, False, f"raw JSON output failed: {_short(exc)}")
-    text = output if isinstance(output, str) else str(output)
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        return CapabilityProbe(name, False, f"raw JSON output is not valid JSON: {_short(exc)}")
-    if isinstance(parsed, dict) and parsed.get("ok") is True:
-        return CapabilityProbe(name, True, f"raw JSON output works ({elapsed:.1f}s)")
-    return CapabilityProbe(name, False, f"raw JSON output has the wrong shape ({elapsed:.1f}s)")
-
-
 def probe_compact_format(
     model: str,
     fmt: LlmDataFormat,
@@ -190,11 +166,11 @@ def probe_vision(model: str, *, timeout: float, retries: int) -> CapabilityProbe
     """
     name = "vision"
     try:
-        agent: Agent[None, str] = Agent(
-            build_model(model),
-            output_type=str,
+        agent: Agent[None, str] = _agent(
+            model,
+            str,
+            timeout=timeout,
             retries=retries,
-            model_settings=ModelSettings(timeout=timeout),
             name=f"doctor-{name}",
         )
         prompt: list[str | BinaryContent] = [
@@ -261,15 +237,16 @@ def probe_tool_use(model: str, *, timeout: float, retries: int) -> CapabilityPro
     bad_arguments = False
     for attempt in range(1, _TOOL_USE_ATTEMPTS + 1):
         try:
-            agent: Agent[None, str] = Agent(
-                build_model(model),
-                output_type=str,
+            # temperature=0: a model that can call tools still skips one at
+            # sampling temperature, and the check must answer "can it", not
+            # "did it this time".
+            agent: Agent[None, str] = _agent(
+                model,
+                str,
+                timeout=timeout,
                 retries=retries,
-                # temperature=0: a model that can call tools still skips
-                # one at sampling temperature, and the check must answer
-                # "can it", not "did it this time".
-                model_settings=ModelSettings(timeout=timeout, temperature=0.0),
                 name=f"doctor-{name}",
+                temperature=0.0,
             )
             agent.tool_plain(_ping)
             answer, elapsed = _timed(agent, _TOOL_USE_PROMPT)
@@ -305,17 +282,23 @@ def _agent[OutputT](
     timeout: float,
     retries: int,
     name: str,
+    temperature: float | None = None,
 ) -> Agent[None, OutputT]:
     """Build a probe agent bounded only by its timeout.
 
     No ``max_tokens``: a reply is bounded by the model's context window, and
-    the probe asks for a tiny answer anyway (see ``_PROBE_RECORDS``).
+    the probe asks for a tiny answer anyway (see ``_PROBE_RECORDS``). The one
+    construction path for every probe - ``probe_vision`` and ``probe_tool_use``
+    included - so a probe cannot drift on timeout or sampling settings.
     """
+    settings: dict[str, Any] = {"timeout": timeout}
+    if temperature is not None:
+        settings["temperature"] = temperature
     return Agent(
         build_model(model),
         output_type=output_type,
         retries=retries,
-        model_settings=ModelSettings(timeout=timeout),
+        model_settings=ModelSettings(**settings),
         name=name,
     )
 

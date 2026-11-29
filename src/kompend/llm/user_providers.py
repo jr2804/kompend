@@ -21,6 +21,7 @@ __all__ = [
     "_user_providers",
     "effective_workers",
     "explicit_reasoning_effort",
+    "provider_api_type",
     "provider_max_connections",
     "set_user_providers",
 ]
@@ -126,6 +127,26 @@ def provider_max_connections(provider_id: str) -> int | None:
     providers (``[providers.ollama]`` with just ``max_connections``).
     """
     return _user_providers.get(provider_id, {}).get("max_connections")
+
+
+def provider_api_type(model_string: str) -> str:
+    """The wire protocol *model_string* speaks: ``openai-chat``, ``-responses`` or ``anthropic``.
+
+    Mirrors what ``build_model`` decides, without building a delegate: a
+    ``[providers.<name>]`` block's ``api_type`` wins, Anthropic is Anthropic by
+    name, and everything else is OpenAI-compatible. The doctor asks protocol
+    questions (does the endpoint require ``max_tokens``?) through this instead
+    of constructing a model it does not otherwise need.
+    """
+    provider = provider_id_of(model_string)
+    if provider == "anthropic":
+        return "anthropic"
+    provider_cfg = _user_providers.get(provider) if provider else None
+    if isinstance(provider_cfg, dict):
+        configured = provider_cfg.get("api_type")
+        if isinstance(configured, str) and configured:
+            return configured
+    return "openai-chat"
 
 
 def explicit_reasoning_effort(model_string: str) -> str | None:

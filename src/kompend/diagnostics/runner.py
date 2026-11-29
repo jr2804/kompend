@@ -57,6 +57,7 @@ from kompend.diagnostics.providers import (
     check_ollama_device,
 )
 from kompend.llm import provider_id_of
+from kompend.llm.context_window import ContextWindow, discover_context_window
 from kompend.llm.models import resolve_vlm_model
 
 
@@ -135,6 +136,9 @@ def run_doctor(
     results.append(_timed(check_parsers))
     results.append(_timed(check_git_repo))
     results.append(_timed(lambda: check_disk_space(sources_dir)))
+    # A wire-format measurement, not a model call: it belongs with the other
+    # free workspace checks, not under a model that it does not touch.
+    results.append(_timed(_size_probe_result))
 
     _announce(on_section, "Decision model")
     results.append(_timed(check_decision_schema))
@@ -163,10 +167,12 @@ def run_doctor(
             )
         )
     )
-    results.append(_timed(_size_probe_result))
-    results.append(_timed(lambda: check_context_window(default_model, "llm", llm.context_window, llm)))
-    results.append(_timed(lambda: check_window_fit(default_model, llm.context_window, llm)))
-    results.append(_timed(lambda: check_server_window(default_model, llm.context_window)))
+    # One discovery per model: the three window checks ask the same question,
+    # and discovery walks the model catalogue (and, for Ollama, the server).
+    llm_window = _discover_window(default_model, llm)
+    results.append(_timed(lambda: check_context_window(default_model, "llm", llm.context_window, llm, window=llm_window)))
+    results.append(_timed(lambda: check_window_fit(default_model, llm.context_window, llm, window=llm_window)))
+    results.append(_timed(lambda: check_server_window(default_model, llm.context_window, window=llm_window)))
     results.append(_timed(lambda: check_output_ceiling(default_model, "llm")))
 
     vlm_effective = resolve_vlm_model(default_model, vlm_model)
@@ -218,7 +224,7 @@ def run_doctor(
             )
         )
     )
-    results.append(_timed(lambda: check_context_window(vlm_model, "vlm", llm.context_window, llm)))
+    results.append(_timed(lambda: check_context_window(vlm_model, "vlm", llm.context_window, llm, window=_discover_window(vlm_model, llm))))
 
     _announce(on_section, f"Embeddings · {embed_model or 'none configured'}")
     results.append(_timed(lambda: ping_embed_model(embed_model, recorded_model=recorded_embed_model)))
@@ -244,6 +250,20 @@ def _timed_all(run: Callable[[], list[CheckResult]]) -> list[CheckResult]:
 def _announce(on_section: Callable[[str], None] | None, title: str) -> None:
     if on_section is not None:
         on_section(title)
+
+
+def _discover_window(model: str | None, llm: LLMConfig) -> ContextWindow | None:
+    """Discover *model*'s window once; the failing check reports the reason.
+
+    ``None`` means "not discoverable here": each check then does its own
+    discovery, so the failure it prints is still the specific one.
+    """
+    if not model:
+        return None
+    try:
+        return discover_context_window(model, llm_config=llm, context_window_cap=llm.context_window)
+    except Exception:  # the check that needs the window reports why discovery failed
+        return None
 
 
 def _size_probe_result() -> CheckResult:

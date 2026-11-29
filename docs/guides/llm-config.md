@@ -444,10 +444,11 @@ Check the model first:
 kompend doctor
 ```
 
-The doctor probes, per model, native tool-call output, schema-in-prompt output,
-raw JSON, and the configured compact format, and prints the input-side size
-saving per format (`input-format-size`). A model that fails the
-`structured-output-toon` probe should keep `data_format = "json"`.
+The doctor probes, per model, native tool-call output and schema-in-prompt
+output, and reports the input-side size saving per wire format once, in the
+workspace section (`input-format-size` - it measures the codec, not a model).
+A model that fails the `structured-output-toon` probe should keep
+`data_format = "json"`.
 
 For the VLM it also runs `vision` - one real image part through the captioning
 path. The connectivity line alone cannot answer this: it is a text ping, so it
