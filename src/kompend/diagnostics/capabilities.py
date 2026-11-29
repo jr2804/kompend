@@ -43,6 +43,13 @@ _PROBE_RECORDS: JSONList = [
 ]
 
 
+_TOOL_USE_ATTEMPTS = 6
+# The wording that models actually act on: a plain "call it, then repeat"
+# still lets a model answer from memory, while "no arguments" and
+# "do not answer from memory" both provoked a malformed <tool_call> block.
+_TOOL_USE_PROMPT = "You must call the ping tool before answering. Then repeat exactly what it returned."
+
+
 @dataclass(frozen=True)
 class CapabilityProbe:
     """Outcome of a single capability probe."""
@@ -226,6 +233,12 @@ def probe_tool_use(model: str, *, timeout: float, retries: int) -> CapabilityPro
     model made the call. Every kompend session agent (query, write,
     remediation, verification, summariser, distiller, context chunking) needs
     this — a model without it can only run single-request tasks.
+
+    The question is capability, not luck: a model that can call tools still
+    skips one now and then (Tiel-Coder: two of three samples), so an answer
+    from memory is repeated before the check fails. Every attempt is a fresh
+    agent — a conversation already holding the tool result would let the model
+    answer without calling anything.
     """
     name = "tool-use"
     calls: list[str] = []
@@ -236,24 +249,53 @@ def probe_tool_use(model: str, *, timeout: float, retries: int) -> CapabilityPro
         # refuse the schema ("RunContext annotations can only be used with
         # tools that take context") - which failed for every model, not the
         # one under test.
+        #
+        # The schema stays zero-argument: a permissive ``**_ignored`` made
+        # Tiel-Coder emit a malformed <tool_call> block as plain text in one
+        # sample out of five, while the empty schema called the tool every
+        # time.
         calls.append("ping")
         return "pong"
 
-    try:
-        agent: Agent[None, str] = Agent(
-            build_model(model),
-            output_type=str,
-            retries=retries,
-            model_settings=ModelSettings(timeout=timeout),
-            name=f"doctor-{name}",
+    answer = ""
+    bad_arguments = False
+    for attempt in range(1, _TOOL_USE_ATTEMPTS + 1):
+        try:
+            agent: Agent[None, str] = Agent(
+                build_model(model),
+                output_type=str,
+                retries=retries,
+                # temperature=0: a model that can call tools still skips
+                # one at sampling temperature, and the check must answer
+                # "can it", not "did it this time".
+                model_settings=ModelSettings(timeout=timeout, temperature=0.0),
+                name=f"doctor-{name}",
+            )
+            agent.tool_plain(_ping)
+            answer, elapsed = _timed(agent, _TOOL_USE_PROMPT)
+        except Exception as exc:
+            if "exceeded max retries count" in str(exc):
+                # The model called the tool with an argument the schema does
+                # not take; the next sample may get the shape right.
+                bad_arguments = True
+                continue
+            return CapabilityProbe(name, False, f"tool call failed: {_short(exc)}")
+        if calls:
+            suffix = "" if attempt == 1 else f", attempt {attempt}"
+            return CapabilityProbe(name, True, f"model called a tool ({elapsed:.1f}s{suffix})")
+    if bad_arguments:
+        return CapabilityProbe(
+            name,
+            False,
+            "model called the tool with an argument the schema does not take - the tool-call shape is off, not the capability",
         )
-        agent.tool_plain(_ping)
-        _output, elapsed = _timed(agent, "Call the ping tool once, then repeat exactly what it returned.")
-    except Exception as exc:
-        return CapabilityProbe(name, False, f"tool call failed: {_short(exc)}")
-    if calls:
-        return CapabilityProbe(name, True, f"model called a tool ({elapsed:.1f}s)")
-    return CapabilityProbe(name, False, "model answered without calling the tool")
+    if "<tool_call" in answer or "<function=" in answer:
+        return CapabilityProbe(
+            name,
+            False,
+            "model wrote a tool call as text the server never parsed - the chat template and the wire format disagree",
+        )
+    return CapabilityProbe(name, False, f"model answered without calling the tool in {_TOOL_USE_ATTEMPTS} attempts")
 
 
 def _agent[OutputT](

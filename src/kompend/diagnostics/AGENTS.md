@@ -38,6 +38,12 @@ never raises.
   failure is the report: it lands in the `CheckResult` message (or a debug log
   when the degraded answer already speaks for itself), so a broad catch here is
   the contract, not a suppression, and it is never silent.
+- **A capability probe samples; it does not gamble** (`capabilities.py`): the
+  tool-use probe repeats a sample that answered without calling the tool
+  (Tiel-Coder skips one in five) and names the two distinct failures - an
+  answer from memory, or a `<tool_call>` block that leaked as text because the
+  chat template and the wire format disagree. One sample is not a capability
+  measurement.
 - **Order is part of the contract** (`runner.py` docstring): the catalogue
   and the provider checks first, then the free workspace checks, then the
   decision checks, then per-model blocks so a model is never swapped out

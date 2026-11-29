@@ -97,12 +97,36 @@ class TestStructuredOutputProbes:
         assert probe.name == "tool-use"
 
     def test_tool_use_probe_fails_without_a_call(self, queued: list[object]) -> None:
-        queued.append("plain answer, no tool")
+        queued.extend(["plain answer, no tool", "still no tool", "and again"])
 
         probe = _capabilities.probe_tool_use(_MODEL, timeout=5.0, retries=1)
 
         assert not probe.ok
         assert "without calling" in probe.detail
+        assert "6 attempts" in probe.detail
+
+    def test_tool_use_probe_retries_a_sample_that_skips_the_tool(self, queued: list[object]) -> None:
+        """Capability, not luck: one sample that answers from memory is repeated.
+
+        Tiel-Coder calls a tool in most samples but not all; a single-sample
+        probe reported "model answered without calling the tool" for a model
+        that can call tools.
+        """
+        queued.extend(["plain answer, no tool", lambda: None])  # the fake runs registered tools on a callable
+
+        probe = _capabilities.probe_tool_use(_MODEL, timeout=5.0, retries=1)
+
+        assert probe.ok
+        assert "attempt 2" in probe.detail
+
+    def test_tool_use_probe_names_a_tool_call_the_server_never_parsed(self, queued: list[object]) -> None:
+        """The chat-template XML leaked as text: say so instead of blaming nothing."""
+        queued.extend(["<tool_call>\n<function=ping>"] * 6)
+
+        probe = _capabilities.probe_tool_use(_MODEL, timeout=5.0, retries=1)
+
+        assert not probe.ok
+        assert "as text" in probe.detail
 
 
 class TestVisionProbe:
