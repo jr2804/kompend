@@ -83,6 +83,40 @@ class TestNormalizeElementMarkdown:
         assert element.type is ElementType.HEADING
 
 
+class TestChunkedFormatting:
+    """A long pass beats at every chunk boundary instead of going silent."""
+
+    def test_every_chunk_beats(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("kompend.core.text.rumdl._CHUNK_CHARS", 10)
+        elements = [DocumentElement(type=ElementType.HEADING, content=f"Heading {index}", heading_level=2) for index in range(4)]
+        beats: list[int] = []
+
+        normalize_element_markdown(elements, heartbeat=lambda: beats.append(1))
+
+        assert len(beats) == 5  # four chunks of one heading, plus the final beat
+
+    def test_an_element_is_never_split_across_chunks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("kompend.core.text.rumdl._CHUNK_CHARS", 20)
+        batches: list[str] = []
+
+        def echo_batch(text: str, *, flavor: str | None = None, rumdl_config: Path | None = None) -> str | None:
+            batches.append(text)
+            return text
+
+        monkeypatch.setattr("kompend.core.text.rumdl.format_markdown_text", echo_batch)
+        big = "x" * 200
+        elements = [
+            DocumentElement(type=ElementType.HEADING, content=big, heading_level=2),
+            DocumentElement(type=ElementType.HEADING, content="Small", heading_level=2),
+        ]
+
+        normalize_element_markdown(elements)
+
+        assert len(batches) == 2
+        assert batches[0].count(big) == 1
+        assert "Small" not in batches[0]
+
+
 class TestParseTierWiring:
     """The parse tier must call the normaliser so cached content is canonical."""
 

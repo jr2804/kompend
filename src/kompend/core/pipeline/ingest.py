@@ -264,6 +264,7 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
                     doc.elements,
                     rumdl_config=resolve_rumdl_config(base_dir, rumdl_config),
                     flavor=flavor,
+                    heartbeat=lambda key=source_key: watchdog.beat(key, stage=WatchStage.POSTPROCESS),
                 )
             except Exception as exc:
                 reason = reason_code_for(exc)

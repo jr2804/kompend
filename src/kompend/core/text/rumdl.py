@@ -8,7 +8,8 @@ text-level variants:
   string (stdin), used to normalise a rendered document.
 - :func:`normalize_element_markdown` — the parse-time pass. Every markdown
   element of a parsed document is wrapped as a standalone block, formatted in
-  a **single** subprocess call, then unwrapped. That means the cached parsed
+  one subprocess call **per chunk** of at most ``_CHUNK_CHARS`` characters,
+  then unwrapped. That means the cached parsed
   content is already canonical and backend differences are levelled at the
   part level, not only at the final wiki output.
 
@@ -20,7 +21,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Final
 
@@ -41,6 +42,18 @@ _PART_MARKER: Final = "kompend-part"
 
 _TIMEOUT_SECONDS: Final = 300
 
+#: Elements are wrapped and formatted in batches of at most this many
+#: characters. A batch is one subprocess call, so nothing can report progress
+#: inside it: a whole large document kept rumdl busy past the stall watchdog's
+#: threshold with no beat in between (run 47ecb878, ``no progress for 30.7 s in
+#: stage postprocess``). A chunk boundary is a natural heartbeat, and it stops
+#: the joined batch from copying a multi-megabyte document again.
+_CHUNK_CHARS: Final = 250_000
+
+#: Called at every chunk boundary so a caller's stall watchdog hears from a
+#: long formatting pass.
+Heartbeat = Callable[[], None]
+
 logger = get_logger(__name__)
 
 
@@ -49,8 +62,13 @@ def normalize_element_markdown(
     *,
     rumdl_config: Path | None = None,
     flavor: str | None = None,
+    heartbeat: Heartbeat | None = None,
 ) -> int:
-    """Rewrite markdown element contents through one batched rumdl call.
+    """Rewrite markdown element contents through batched rumdl calls.
+
+    Elements are formatted in chunks of at most ``_CHUNK_CHARS`` characters,
+    so one subprocess call cannot outlast the stall watchdog's threshold; the
+    *heartbeat* callback fires before each chunk and once at the end.
 
     Returns the number of elements whose content changed. Non-markdown
     elements (tables, images, metadata) are skipped — their representation is
@@ -64,24 +82,48 @@ def normalize_element_markdown(
     if not targets:
         return 0
 
-    batch = "\n\n".join(f"<!--{_PART_MARKER}-{index}-->\n\n{fragment}" for index, (_element, fragment) in enumerate(targets))
-    formatted = format_markdown_text(batch, flavor=flavor, rumdl_config=rumdl_config)
-    if formatted is None:
-        return 0
-
-    parts = _split_batch(formatted, expected=len(targets))
-    if parts is None:
-        logger.debug("rumdl batch split mismatch — leaving element content unchanged")
-        return 0
-
     changed = 0
-    for (element, _fragment), part in zip(targets, parts, strict=True):
-        normalized = markdown_to_element(element.type, part)
-        if normalized is None or normalized == element.content:
+    for chunk in _chunks(targets):
+        if heartbeat is not None:
+            heartbeat()
+        batch = "\n\n".join(f"<!--{_PART_MARKER}-{index}-->\n\n{fragment}" for index, (_element, fragment) in enumerate(chunk))
+        formatted = format_markdown_text(batch, flavor=flavor, rumdl_config=rumdl_config)
+        if formatted is None:
             continue
-        element.content = normalized
-        changed += 1
+
+        parts = _split_batch(formatted, expected=len(chunk))
+        if parts is None:
+            logger.debug("rumdl batch split mismatch - leaving element content unchanged")
+            continue
+
+        for (element, _fragment), part in zip(chunk, parts, strict=True):
+            normalized = markdown_to_element(element.type, part)
+            if normalized is None or normalized == element.content:
+                continue
+            element.content = normalized
+            changed += 1
+    if heartbeat is not None:
+        heartbeat()
     return changed
+
+
+def _chunks(targets: list[tuple[DocumentElement, str]]) -> Iterator[list[tuple[DocumentElement, str]]]:
+    """Split *targets* into batches of at most ``_CHUNK_CHARS`` characters.
+
+    An element larger than the cap gets its own chunk: the boundary never
+    moves inside an element's content.
+    """
+    chunk: list[tuple[DocumentElement, str]] = []
+    chars = 0
+    for target in targets:
+        width = len(target[1])
+        if chunk and chars + width > _CHUNK_CHARS:
+            yield chunk
+            chunk, chars = [], 0
+        chunk.append(target)
+        chars += width
+    if chunk:
+        yield chunk
 
 
 def format_markdown_text(

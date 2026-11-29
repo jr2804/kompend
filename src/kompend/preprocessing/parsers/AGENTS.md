@@ -146,7 +146,9 @@ charset-normalizer fallback keeps working.
 ### Parse-time markdown normalisation (rumdl)
 
 `kompend.core.text.rumdl.normalize_element_markdown()` rewrites markdown element
-contents through **one batched `rumdl` call per document**, so cached content is
+contents through **one batched `rumdl` call per chunk** (at most `_CHUNK_CHARS`
+characters, so a big document cannot hold one subprocess call past the stall
+watchdog's threshold with nothing to beat); cached content is
 canonical and formatting differences are levelled at the part level. Called from
 the parse tier, `ingest_documents`, and text attachments. Content-only: page,
 reading order and metadata are preserved; tables and images are skipped.

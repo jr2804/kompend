@@ -194,9 +194,11 @@ code and list items from sub-backends that *do* emit them (docling, marker,
 mineru) were folded into `TEXT` and reached the chunker as prose.
 
 After conversion, each document's markdown-bearing elements are normalised
-through `rumdl` in **one batched call per document**, at parse time — so the
-cached parsed content is already canonical and backend formatting differences
-are levelled before anything downstream reads it. Only the element *content*
+through `rumdl` in **one batched call per chunk** of at most 250 000
+characters, at parse time — so the cached parsed content is already canonical
+and backend formatting differences are levelled before anything downstream
+reads it. A chunk boundary is also a heartbeat: the stall watchdog hears from a
+long formatting pass instead of reporting the document as stalled. Only the element *content*
 changes; page numbers, reading order and metadata are preserved. Tables and
 images are skipped (their representation is already canonical).
 

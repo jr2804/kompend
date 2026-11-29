@@ -584,13 +584,14 @@ def _parse_source(
     # cache write so cache and in-memory doc agree (asset ids hash figure
     # image_ref; the same doc is chunked after this function returns).
     relativize_image_paths(parsed, Path(pipeline.base_directory))
-    # Canonical markdown at the part level (one rumdl call per document), so
+    # Canonical markdown at the part level (one rumdl call per chunk), so
     # backend formatting differences are levelled before anything downstream
     # reads the content. Content-only: page/reading-order/metadata are kept.
     normalize_element_markdown(
         parsed.elements,
         rumdl_config=resolve_rumdl_config(Path(pipeline.base_directory), pipeline.config.output.rumdl_config),
         flavor=pipeline.config.output.flavor,
+        heartbeat=lambda: watch.beat(pipeline.rel_file(source_file), stage=WatchStage.POSTPROCESS),
     )
     ledger.record_parse_quality(
         measure_parse_quality(
