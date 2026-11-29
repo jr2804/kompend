@@ -31,6 +31,7 @@ from kompend.agents.reference_extraction import ReferenceExtractionAgent
 from kompend.compilation.reference_excision import excise_references
 from kompend.compilation.two_phase.core import tokens_to_chars
 from kompend.compilation.two_phase.state import TwoPhaseRuntime
+from kompend.core.cache.store import CacheStore
 from kompend.core.models import ResolvedChunk
 from kompend.core.models.enums import MetadataField
 from kompend.core.models.references import Reference, ReferenceResolutionOutput
@@ -55,6 +56,13 @@ _REFERENCE_SYSTEM_TEMPLATE = "compilation/reference_extraction_system.md.j2"
 #: references do not fit the ceiling truncates the response and fails the
 #: extraction with ``Exceeded maximum output retries``.
 _REFERENCE_JSON_EXPANSION: float = 3.0
+
+#: How often a failing window may be halved before it is recorded as failed.
+_MAX_WINDOW_DEPTH: Final[int] = 2
+
+#: A window below this size is not worth halving: the answer is short already.
+_MIN_HALVABLE_WINDOW: Final[int] = 600
+
 
 #: Cache layer for parsed windows. A window is a pure function of its text,
 #: the prompt and the model, so a re-run is free and a cancel keeps every
@@ -105,8 +113,9 @@ def run_reference_extraction(
     window is skipped so the remaining windows still contribute their
     references.
 
-    Logs a summary at the end. A failing window is skipped so the
-    remaining windows still contribute their references; the batch stops
+    Logs a summary at the end. A failing window is retried as two smaller
+    windows (twice at most) and only then skipped, so the remaining windows
+    still contribute their references; the batch stops
     with an error when more windows failed than
     ``compile.llm.batch_failure_threshold_ratio`` allows.
     """
@@ -193,31 +202,64 @@ def run_reference_extraction(
         refs: list[Reference] = []
         cache_store = None if compiler._config.no_cache else compiler._cache_store
         ignore_model = compiler._config.cache_ignore_model
-        for win_idx, window in enumerate(windows, start=1):
-            failures.attempted()
-            deps = None if cache_store is None else _reference_cache_deps(source, window, model_string, ignore_model=ignore_model)
+
+        def _attempt(
+            text: str,
+            unit: str,
+            depth: int,
+            *,
+            cache_store: CacheStore | None = cache_store,
+            source: str = source,
+            ignore_model: bool = ignore_model,
+        ) -> tuple[list[Reference], Exception | None]:
+            """Parse one window; on a failure re-ask it as two smaller windows.
+
+            A window that a model cannot answer in one response is a size
+            signal, not a dead end: the same content split in half gives the
+            model a shorter answer to produce. Both halves failing ends the
+            window with the failure it reported, recorded once.
+            """
+            deps = None if cache_store is None else _reference_cache_deps(source, text, model_string, ignore_model=ignore_model)
             cached = cache_store.get_dict(_REFERENCE_CACHE_LAYER, deps) if cache_store is not None and deps else None
             if cached is not None:
-                # A hit is a completed unit: same window text, same prompt, same
-                # model, so the references are the ones the LLM already produced.
                 cached_refs = cached.get("references")
                 if isinstance(cached_refs, list):
-                    refs.extend(Reference.model_validate(item) for item in cached_refs)
-                continue
+                    return [Reference.model_validate(item) for item in cached_refs], None
             try:
-                agent_deps = PipelineAgentDeps(text=window, source_id=source)
-                result = agent.run(agent_deps)
+                result = agent.run(PipelineAgentDeps(text=text, source_id=source))
             except Exception as exc:
-                failures.record(unit=f"{source}#{win_idx}", exc=exc)
-                continue  # keep the references parsed from the other windows
-            if result:
-                refs.extend(result.references)
-                if cache_store is not None and deps is not None:
-                    cache_store.set(
-                        _REFERENCE_CACHE_LAYER,
-                        deps,
-                        {"references": [ref.model_dump() for ref in result.references]},
-                    )
+                halves = _halve_window(text)
+                if depth >= _MAX_WINDOW_DEPTH or halves is None:
+                    return [], exc
+                logger.info(
+                    "TwoPhase: reference window %s failed (%s) - retrying as two smaller windows",
+                    unit,
+                    type(exc).__name__,
+                )
+                collected: list[Reference] = []
+                failure: Exception | None = None
+                for part_idx, half in enumerate(halves, start=1):
+                    got, err = _attempt(half, f"{unit}.{part_idx}", depth + 1)
+                    collected.extend(got)
+                    failure = err or failure
+                return collected, failure
+            if not result:
+                return [], None
+            if cache_store is not None and deps is not None:
+                cache_store.set(
+                    _REFERENCE_CACHE_LAYER,
+                    deps,
+                    {"references": [ref.model_dump() for ref in result.references]},
+                )
+            return list(result.references), None
+
+        for win_idx, window in enumerate(windows, start=1):
+            failures.attempted()
+            parsed, failure = _attempt(window, f"{source}#{win_idx}", 0)
+            refs.extend(parsed)
+            if failure is not None:
+                # One failed planned window, however many retries it took.
+                failures.record(unit=f"{source}#{win_idx}", exc=failure)
 
         # Stamp each reference with the citing source
         for ref in refs:
@@ -241,6 +283,14 @@ def run_reference_extraction(
     failures.check()
     if failures.failures:
         logger.warning("%s", failures.summary())
+
+
+def _halve_window(text: str) -> list[str] | None:
+    """Split *text* into two line-aligned halves, or ``None`` when too short."""
+    if len(text) < 2 * _MIN_HALVABLE_WINDOW:
+        return None
+    halves = split_text_windows(text, max(1, len(text) // 2))
+    return halves if len(halves) > 1 else None
 
 
 def _reference_cache_deps(source: str, window: str, model: str | None, *, ignore_model: bool) -> dict[str, str]:

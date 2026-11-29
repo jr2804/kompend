@@ -209,6 +209,25 @@ def test_batch_stops_when_more_than_the_ratio_of_windows_fail(
         run_reference_extraction(compiler, _chunks(text), store)
 
 
+def test_a_failing_window_is_retried_as_two_smaller_windows(
+    flow_env: Callable[[FakeAgent], FakeStore],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A size signal, not a dead end: the same content, a shorter answer."""
+    agent = FakeAgent(fail_on={1})
+    store = flow_env(agent)
+    text = "\n".join(f"Reference entry number {i} with some detail." for i in range(120))
+    compiler = _compiler(max_input=8_192)
+
+    with caplog.at_level(logging.INFO):
+        run_reference_extraction(compiler, _chunks(text), store)
+
+    assert "retrying as two smaller windows" in caplog.text
+    assert len(store.saved[SOURCE]) >= 2  # both halves contributed
+    assert agent.window_chars
+    assert max(agent.window_chars) < len(text)
+
+
 def test_agent_receives_configured_limits(flow_env: Callable[[FakeAgent], FakeStore]) -> None:
     agent = FakeAgent()
     store = flow_env(agent)
