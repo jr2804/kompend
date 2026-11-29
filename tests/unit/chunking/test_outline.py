@@ -239,14 +239,19 @@ def test_estimate_tokens_reuses_the_shared_counter() -> None:
 
 
 def test_scale_guard() -> None:
-    """A 26k-node synthetic tree builds in under a second."""
+    """A 26k-node synthetic tree builds in under a second of CPU time.
+
+    Process time, not wall time: the guard is about algorithmic scaling, and
+    wall time moves with whatever else the machine is doing (this test read
+    1.13 s inside a full suite but 0.4 s alone).
+    """
     leaves = [ChunkNode(id=f"l{index}", parent_id="r", depth=1, chunk=_make_chunk(f"l{index}", f"leaf {index}")) for index in range(26000)]
     root = ChunkNode(id="r", depth=0, children_ids=[leaf.id for leaf in leaves])
     tree = _make_tree([root, *leaves], "r")
 
-    start = time.perf_counter()
+    start = time.process_time()
     entries = build_outline(tree)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
 
     assert len(entries) == 26001
     assert elapsed < 1.0
