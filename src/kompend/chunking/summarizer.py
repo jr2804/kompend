@@ -766,6 +766,7 @@ class NodeSummarizer:
             split,
             pending,
             reason=AgentFailureKind.CONTEXT_OVERFLOW,
+            oversized="answer (answer reserve reached)" if isinstance(exc, OutputBudgetExceeded) else "payload",
         )
 
     def _handle_budget_exhaustion(
@@ -815,6 +816,7 @@ class NodeSummarizer:
         pending: set[str],
         *,
         reason: AgentFailureKind,
+        oversized: str = "payload",
     ) -> None:
         """Shrink the next session after a deterministic failure.
 
@@ -880,7 +882,8 @@ class NodeSummarizer:
                 )
             else:
                 logger.warning(
-                    "Agentic summarizer payload for %s exceeds the provider limit even at the split floor (batch 1, ~%d chars) - leaving unsummarized",
+                    "Agentic summarizer %s for %s exceeds the provider limit even at the split floor (batch 1, ~%d chars) - leaving unsummarized",
+                    oversized,
                     node_ids,
                     floor_chars,
                     extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
@@ -899,7 +902,8 @@ class NodeSummarizer:
             )
             return
         logger.warning(
-            "Agentic summarizer payload for %s exceeds the provider limit — splitting without a stall retry (batch limit %d, payload budget ~%d chars)",
+            "Agentic summarizer %s for %s exceeds the provider limit — splitting without a stall retry (batch limit %d, payload budget ~%d chars)",
+            oversized,
             node_ids,
             new_limit,
             new_budget,

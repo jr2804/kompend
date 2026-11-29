@@ -61,7 +61,10 @@ each model's auto-detected context window. Atomic elements are never split.
   be re-split (it would be re-asked byte for byte); at the floor the node is
   left unsummarized and the tail warning names it. A response the answer
   budget watchdog ends at the reserve counts as oversize, so it takes the
-  same shrink path.
+  same shrink path and the log names the answer reserve, not the payload
+  (run 47ecb878: 54 904 tokens against an 8 192 reserve, because a resumed
+  reasoning part restarted the count until the watchdog reset moved to
+  `before_model_request`).
 - A one-window payload hands its content over in the prompt and accepts the
   answer: the model either calls ``summarize_node()`` or replies in prose, and
   the prose becomes that window's summary. This is the floor's last resort -
