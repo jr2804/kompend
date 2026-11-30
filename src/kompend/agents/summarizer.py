@@ -13,17 +13,14 @@ from pathlib import Path
 from typing import ClassVar, Final
 
 from pydantic_ai import UsageLimits
-from pydantic_ai.capabilities import AbstractCapability
 
 from kompend.agents.agentic_harness import AgenticHarness
 from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
-from kompend.agents.base.watchdog import AnswerBudgetWatchdog
 from kompend.agents.types import SummarizerDeps
 from kompend.agents.vault_memory import build_notebook_store
 from kompend.compilation.summarizer_tools import build_summarizer_tools
 from kompend.core.config._configs import LLMConfig, RlmConfig
 from kompend.core.templates import get_template_loader
-from kompend.llm.context_window import answer_reserve_tokens
 
 #: Requests between discipline reminders (see the generation agent's
 #: ``_REMINDER_INTERVAL`` — same rationale: long tool sessions drift).
@@ -159,7 +156,7 @@ def make_summarizer_agent(
             rlm=rlm,
             llm=llm,
             requests_per_node=requests_per_node,
-            extra_capabilities=_capabilities(direct_harness, context_window),
+            extra_capabilities=list(direct_harness.build_capabilities()),
         )
     memory_store = build_notebook_store(llm, memory_dir)
     reminder = _loader.render("chunking/summarizer_reminder.md.j2").strip()
@@ -182,22 +179,8 @@ def make_summarizer_agent(
         llm=llm,
         tools=build_summarizer_tools(),
         # The summarizer sends the largest requests this project makes to the
-        # smallest models: an answer that runs past the reserve becomes a
-        # 100k-token text part the context tiers cannot trim (run d2aa99bf).
-        # The watchdog ends it at the reserve, and the shrink path retries the
-        # payload smaller.
-        extra_capabilities=_capabilities(harness, context_window),
+        # smallest models. The answer-budget guard is no longer added here: it
+        # now lives in ``KompendAgentBase._build_agent`` for every agent, so
+        # this list carries only what is specific to the tool session.
+        extra_capabilities=list(harness.build_capabilities()),
     )
-
-
-def _capabilities(harness: AgenticHarness, context_window: int | None) -> list[AbstractCapability[object]]:
-    """The harness capabilities plus the answer-budget guard.
-
-    The guard needs a window to size its reserve from; without one (a bare
-    test agent) it is omitted rather than guessed - the factory always passes
-    ``cw.max_input``.
-    """
-    capabilities: list[AbstractCapability[object]] = list(harness.build_capabilities())
-    if context_window is not None:
-        capabilities.append(AnswerBudgetWatchdog(answer_tokens=answer_reserve_tokens(context_window)))
-    return capabilities

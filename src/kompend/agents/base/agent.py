@@ -84,6 +84,7 @@ from kompend.agents.base.retries import (
     usage_limits_for,
 )
 from kompend.agents.base.spec import AgentSpec, install_hooks
+from kompend.agents.base.watchdog import AnswerBudgetWatchdog
 from kompend.agents.instrument import configure_observability
 from kompend.agents.rlm import (
     RLMCapability,
@@ -101,6 +102,7 @@ from kompend.core.templates import TemplateLoader, get_template_loader
 from kompend.core.utils.exceptions import (
     LLMOutputError,
 )
+from kompend.llm.context_window import answer_reserve_tokens
 from kompend.llm.models import requires_output_ceiling
 from kompend.llm.throughput import timeout_for
 from kompend.llm.usage import UsageTracker
@@ -641,6 +643,17 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                 # retries can double a turn. Derive from max_tool_calls.
                 request_limit=rlm_capability.max_tool_calls * 2 + 5,
             )
+        if self.context_window is not None:
+            # Every agent, not just the summarizer: a response that outgrows
+            # the answer reserve cannot be delivered whole, and letting it
+            # finish puts a 90k-token part into the session's history, where no
+            # compaction tier can trim it and every later request of that
+            # session overflows (run 8c05bd11: a 40-minute reference window
+            # produced a 212 183-char part, the next request ran at 124% of the
+            # window). The abort is the reserve the planner already promised;
+            # the classified failure (``output_limit``) tells the caller to
+            # split rather than re-ask.
+            capabilities.append(AnswerBudgetWatchdog(answer_tokens=answer_reserve_tokens(self.context_window)))
         capabilities.extend(self.extra_capabilities)
         # Every request's timeout is measured against what this model can
         # finish: the ceiling is the bound, the fit is the plan. Attached

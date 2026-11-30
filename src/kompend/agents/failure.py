@@ -24,14 +24,20 @@ utility module must stay importable without the LLM stack.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
-from pydantic_ai.exceptions import ModelRetry, ToolRetryError, UnexpectedModelBehavior, UsageLimitExceeded
+from pydantic_ai.exceptions import (
+    ModelRetry,
+    OutputTokenLimitExceeded,
+    ToolRetryError,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+)
 
-from kompend.core.utils.exceptions import LLMOutputError, LLMTransientError
+from kompend.core.utils.exceptions import LLMOutputError, LLMTransientError, OutputBudgetExceeded
 from kompend.llm.errors import is_transient_error
 from kompend.llm.overflow import is_context_overflow
 from kompend.logging import get_logger
@@ -78,6 +84,12 @@ class AgentFailureKind(StrEnum):
     #: The request did not fit the window. The caller re-plans with a smaller
     #: effective window; repeating it unchanged cannot succeed.
     CONTEXT_OVERFLOW = "context_overflow"
+    #: The answer did not fit: it ran past the answer reserve (the reply the
+    #: planner promised), or the provider cut it at its own output limit and
+    #: left incomplete JSON. A smaller request is the remedy - the payload
+    #: splits and retries smaller - while repeating the identical request
+    #: spends the same reserve again and produces the same overshoot.
+    OUTPUT_LIMIT = "output_limit"
     #: The session spent its own request budget without finishing. Nothing was
     #: refused and the model is not at fault: the remedy is a smaller session
     #: (fewer units, hence a fresh budget for each), never a re-ask of the
@@ -199,8 +211,9 @@ def classify_agent_failure(exc: BaseException) -> AgentFailureKind:
         # spent session budget be classified as ``other``, where the caller
         # retried the byte-identical payload it had just failed on.
         return AgentFailureKind.REQUEST_BUDGET
-    if any(_names_context_overflow(link) for link in chain):
-        return AgentFailureKind.CONTEXT_OVERFLOW
+    for matches, kind in _WINDOW_RULES:
+        if any(matches(link) for link in chain):
+            return kind
     errors = _validation_errors(chain)
     if errors:
         return AgentFailureKind.EMPTY_ANSWER if _is_empty_payload(errors) else AgentFailureKind.SCHEMA_MISMATCH
@@ -234,6 +247,16 @@ def _failure_cause_chain(exc: BaseException) -> Iterator[BaseException]:
 def _names_context_overflow(exc: BaseException) -> bool:
     """True when *exc* is (or wraps) a provider context-window rejection."""
     return is_context_overflow(exc)
+
+
+def _names_output_limit(exc: BaseException) -> bool:
+    """True when *exc* is a response that outgrew what could be delivered.
+
+    Two sources, one verdict: kompend's own watchdog (the answer crossed the
+    reserve) and pydantic-ai's provider report (the server cut the answer at
+    its own limit, leaving structured output unparseable).
+    """
+    return isinstance(exc, OutputBudgetExceeded | OutputTokenLimitExceeded)
 
 
 def _names_empty_answer(exc: BaseException) -> bool:
@@ -285,7 +308,21 @@ def _is_blank_entry(entry: dict[str, object]) -> bool:
 
 
 #: The kinds whose retry budget is pointless — see :func:`is_retry_pointless`.
-_POINTLESS_TO_RETRY: Final[frozenset[AgentFailureKind]] = frozenset({AgentFailureKind.EMPTY_ANSWER, AgentFailureKind.CONTEXT_OVERFLOW})
+#: Window-shaped failures, checked in order before the validation-errors
+#: branch: a response cut at the output limit parses as invalid JSON, and
+#: calling that a schema mismatch sent four identical retries at the same wall
+#: (run 8c05bd11: extraction and generation batches reported
+#: ``schema_mismatch`` while the cause line said "Model token limit ...
+#: resulting in incomplete JSON").
+_WINDOW_RULES: Final[tuple[tuple[Callable[[BaseException], bool], AgentFailureKind], ...]] = (
+    (_names_context_overflow, AgentFailureKind.CONTEXT_OVERFLOW),
+    (_names_output_limit, AgentFailureKind.OUTPUT_LIMIT),
+)
+
+#: The kinds whose retry budget is pointless - see :func:`is_retry_pointless`.
+_POINTLESS_TO_RETRY: Final[frozenset[AgentFailureKind]] = frozenset(
+    {AgentFailureKind.EMPTY_ANSWER, AgentFailureKind.CONTEXT_OVERFLOW, AgentFailureKind.OUTPUT_LIMIT}
+)
 
 #: How far down a wrapped chain to look before giving up.
 _CHAIN_DEPTH: Final[int] = 8

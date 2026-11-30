@@ -16,6 +16,7 @@ from pydantic_ai.agent.abstract import AgentRetries
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelRetry,
+    OutputTokenLimitExceeded,
     UnexpectedModelBehavior,
     UsageLimitExceeded,
 )
@@ -31,7 +32,12 @@ from kompend.agents.failure import (
     is_retry_pointless,
     record_unit_failure,
 )
-from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError
+from kompend.core.utils.exceptions import (
+    LLMContextOverflowError,
+    LLMOutputError,
+    LLMTransientError,
+    OutputBudgetExceeded,
+)
 
 
 class _Payload(BaseModel):
@@ -61,6 +67,30 @@ class TestClassifyAgentFailure:
         exc = LLMContextOverflowError("request (33145 tokens) exceeds the available context size (32768 tokens)")
 
         assert classify_agent_failure(exc) is AgentFailureKind.CONTEXT_OVERFLOW
+
+    def test_an_answer_past_the_reserve_is_an_output_limit(self) -> None:
+        # The watchdog stops a response that outgrew the reply the planner
+        # promised. The model answered - the answer just cannot be delivered
+        # whole, so repeating the same request would overshoot again.
+        exc = OutputBudgetExceeded("response exceeded the answer reserve of 8192 token(s) (~54904 generated)")
+
+        assert classify_agent_failure(exc) is AgentFailureKind.OUTPUT_LIMIT
+
+    def test_a_provider_truncated_answer_is_an_output_limit(self) -> None:
+        # ``OutputTokenLimitExceeded`` reaches a stage wrapped in the layer's
+        # own ``LLMOutputError``. Before this kind existed the cut JSON was
+        # called a schema mismatch and retried four times (run 8c05bd11).
+        try:
+            try:
+                raise OutputTokenLimitExceeded(
+                    "Model token limit (provider default) exceeded while generating structured output, resulting in incomplete JSON."
+                )
+            except OutputTokenLimitExceeded as exc:
+                raise LLMOutputError("Agent failed for model 'x': ...") from exc
+        except LLMOutputError as exc:
+            wrapped = exc
+
+        assert classify_agent_failure(wrapped) is AgentFailureKind.OUTPUT_LIMIT
 
     def test_an_empty_validator_payload_is_an_empty_answer(self) -> None:
         # ``json.loads('')`` — what a blank model answer turns into.
@@ -164,6 +194,7 @@ class TestIsRetryPointless:
     def test_empty_answers_and_overflow_are_not_worth_repeating(self) -> None:
         assert is_retry_pointless(AgentFailureKind.EMPTY_ANSWER)
         assert is_retry_pointless(AgentFailureKind.CONTEXT_OVERFLOW)
+        assert is_retry_pointless(AgentFailureKind.OUTPUT_LIMIT)
 
     def test_schema_transient_and_other_keep_their_budget(self) -> None:
         assert not is_retry_pointless(AgentFailureKind.SCHEMA_MISMATCH)

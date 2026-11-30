@@ -48,7 +48,7 @@ surface, so importers never name a submodule:
 | `base/retries.py` | transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
 | `base/protocols.py` | `ContextHost`, `ModelHost`, `RetryHost`, `DeltaRetryHost` — the agent surface each helper reads |
-| `base/watchdog.py` | `AnswerBudgetWatchdog`, `OutputBudgetExceeded` — one reserve per model *request* (`before_model_request` resets it, a resumed part never does), counting streamed deltas and non-streamed parts alike |
+| `base/watchdog.py` | `AnswerBudgetWatchdog`, `OutputBudgetExceeded` — one reserve per model *request* (`before_model_request` resets it, a resumed part never does), counting deltas and unstreamed parts; `base/agent.py` attaches it to every agent with a window (run 8c05bd11: an unguarded reference answer left a 91.6k-token part no tier could trim) |
 
 A helper takes its agent as one of those protocols, never `KompendAgentBase`:
 `base/agent.py` imports the helpers, so naming the class would close the cycle.
@@ -147,21 +147,21 @@ remaining)` - so a slow model stops at the estimate, not the full ceiling.
 ### Failure vocabulary (`failure.py`)
 
 `classify_agent_failure(exc)` maps any raised error onto an `AgentFailureKind`
-(`empty_answer`, `schema_mismatch`, `context_overflow`, `request_budget`,
-`transient`, `other`), walking the whole `__cause__` chain because the boundary
-wraps every failure as `LLMOutputError`. `request_budget` means the session spent
-its own turns: the remedy is a smaller session, never a re-ask, so `failure()`
-logs it at `INFO`. `is_retry_pointless(kind)` says when a repeat cannot help.
-What escapes `run()`/`run_with_messages()` is always an `LLMOutputError` (or
-`LLMTransientError`/`LLMContextOverflowError`) with `__cause__` set — callers
-catch that type, not `Exception`. The broad catches in `base/agent.py` and
-`base/retries.py` are THE mapping boundary, re-raising typed. An empty answer
-never spends the output budget: `KompendModel` resamples a blank response once,
-then raises `EmptyAnswerError` (every mode except `text`). Stages call
+(`empty_answer`, `schema_mismatch`, `context_overflow`, `output_limit`,
+`request_budget`, `transient`, `other`) through the whole `__cause__` chain;
+window-shaped kinds match first, since cut JSON was misread as a schema
+mismatch and re-sent four times (8c05bd11). `output_limit` covers the reserve
+abort and the provider's own limit; `request_budget` (the session spent its own
+turns) logs at `INFO` - a smaller session is the remedy, never a re-ask.
+`is_retry_pointless(kind)` says when a repeat cannot help. `run()` and
+`run_with_messages()` always raise `LLMOutputError` (or
+`LLMTransientError`/`LLMContextOverflowError`) with `__cause__` set; the broad
+catches in `base/agent.py` and `base/retries.py` are THE boundary. An empty
+answer never spends the budget: `KompendModel` resamples a blank response once,
+then raises `EmptyAnswerError` (all but `text`). Stages call
 `record_unit_failure(...)` per failed unit (one log line naming unit, kind and
 count) and `UnitFailureLog.check()` raises once more than
-`compile.llm.batch_failure_threshold_ratio` of the units failed; a stage never
-swallows a failure into a smaller result set.
+`compile.llm.batch_failure_threshold_ratio` of the units failed; a stage never swallows a failure into a smaller result set.
 
 `resolve_retry_budget(llm, retries=…, output_retries=…)` derives the
 tool/output retry split from the same config — the agentic factories use it so

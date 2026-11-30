@@ -30,7 +30,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestContext
 
 from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN
-from kompend.core.utils.exceptions import LLMOutputError
+from kompend.core.utils.exceptions import OutputBudgetExceeded
 
 __all__ = ["AnswerBudgetWatchdog", "OutputBudgetExceeded"]
 
@@ -97,10 +97,6 @@ class AnswerBudgetWatchdog(AbstractCapability[object]):
         raise OutputBudgetExceeded(
             f"response exceeded the answer reserve of {self.answer_tokens} token(s) (~{spent} generated); the request cannot deliver a complete answer"
         )
-
-
-class OutputBudgetExceeded(LLMOutputError):
-    """Raised when one response generates more than the answer reserve allows."""
 
 
 def _part_chars(part: object) -> int:

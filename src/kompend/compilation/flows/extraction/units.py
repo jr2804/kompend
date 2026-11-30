@@ -45,7 +45,7 @@ from kompend.logging import get_logger
 
 #: Failure kinds that say "this request was too much to answer", not "this
 #: model cannot do the task". Both are cured by sending less per request.
-_SIZE_REMEDIES: frozenset[AgentFailureKind] = frozenset({AgentFailureKind.TRANSIENT, AgentFailureKind.EMPTY_ANSWER})
+_SIZE_REMEDIES: frozenset[AgentFailureKind] = frozenset({AgentFailureKind.TRANSIENT, AgentFailureKind.EMPTY_ANSWER, AgentFailureKind.OUTPUT_LIMIT})
 
 
 #: Answer tokens assumed before the cost model has measured a call. Small on

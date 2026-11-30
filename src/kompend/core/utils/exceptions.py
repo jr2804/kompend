@@ -40,3 +40,14 @@ class LLMContextOverflowError(LLMOutputError):
     def __init__(self, message: str, *, stated_limit: int | None = None) -> None:
         super().__init__(message)
         self.stated_limit = stated_limit
+
+
+class OutputBudgetExceeded(LLMOutputError):
+    """Raised when one response generates more than the answer reserve allows.
+
+    The reserve is the reply the request planner promised the model (window
+    minus payload minus safety), so a response that crosses it can never be
+    delivered whole. It lives here rather than next to the watchdog that
+    raises it because the failure classifier must recognise it without
+    importing the agent stack.
+    """
