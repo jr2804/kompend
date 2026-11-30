@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
+from kompend.chunking.hierarchical import CHUNKER_RULE
 from kompend.core.models import (
     ChunkTree,
     DocumentElement,
@@ -191,4 +192,5 @@ def _chunk_cache_deps(pipeline: PipelineRuntime, content_hash: str) -> dict[str,
         "source": content_hash,
         "chunk_effective_max": str(getattr(pipeline.chunker, "_effective_max", 0)),
         "contextual": "1" if (pipeline.config.search.contextual.enabled and pipeline.enricher is not None) else "0",
+        "chunker_rule": CHUNKER_RULE,
     }

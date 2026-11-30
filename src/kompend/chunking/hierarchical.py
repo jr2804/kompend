@@ -5,6 +5,8 @@ Strategy:
 2. HEADING elements open/close internal ChunkNodes at the appropriate depth.
 3. ATOMIC_TYPES (TABLE, IMAGE, FORMULA, CODE) become leaf ChunkNodes with
    ``.structured`` populated (tables/equations/figures) or ``.chunk`` (code).
+   A single-line formula is an inline symbol, not a display equation: it
+   joins the surrounding text run (see ``_is_display_equation``).
 4. TEXT / LIST_ITEM runs are accumulated under the current heading and split
    via Chonkie's RecursiveChunker when they exceed the effective token budget.
 5. Token counts are computed bottom-up so each internal node knows its
@@ -35,6 +37,11 @@ from kompend.llm.context_window import ContextWindow
 # effective chunk size.  Replaces an earlier `reserve_ratio` (20%) that wasted
 # ~25K tokens on a 128K-context model and ~200K on a 1M-context model — even
 # though real LLM-call overhead (system prompt + output budget) is bounded.
+#: Chunking rule identity for the chunk cache. Bump it whenever the tree a
+#: given (source, chunk_effective_max) produces changes shape - a stale tree
+#: would otherwise be served against a rule that no longer exists.
+CHUNKER_RULE: Final[str] = "hierarchical/2-inline-markup"
+
 _DEFAULT_RESERVE_TOKENS: Final[int] = 8192
 
 
@@ -159,6 +166,15 @@ class _TreeBuilder:
         for idx, el in enumerate(self._doc.elements):
             if el.type == ElementType.HEADING:
                 self._handle_heading(idx, el)
+            elif el.type == ElementType.FORMULA and not _is_display_equation(el):
+                # Inline math belongs to the sentence around it. Docling-based
+                # parsers emit one formula element per inline symbol, so an
+                # atomic leaf per symbol plus the buffer flush around it turns
+                # a text page into symbol-sized chunks: run 8c05bd11's docx
+                # produced 11 926 formulas, 25 642 leaves across 26 886 nodes
+                # and a 28.7 MB chunk cache. Only a display equation keeps its
+                # own leaf (and its structured form).
+                self._text_buffer.append((idx, _element_to_text(el)))
             elif el.type.is_atomic:
                 self._handle_atomic(idx, el)
             elif el.type == ElementType.METADATA:
@@ -324,6 +340,19 @@ def _boundary_rules() -> Any:
 
 
 # ── module-level conversion helpers ─────────────────────────────────────
+
+
+def _is_display_equation(el: DocumentElement) -> bool:
+    r"""Whether a formula element is a display equation rather than inline math.
+
+    A display equation is set on its own lines - multi-line, or a LaTeX
+    environment (``\\begin{...}``). Everything else is an inline symbol that
+    belongs to the text flow: chunking it separately costs a leaf per symbol
+    and flushes the text buffer, which fragments a page into hundreds of
+    chunks.
+    """
+    text = _element_to_text(el).strip()
+    return "\n" in text or text.startswith("\\begin{")
 
 
 def _element_to_text(el: DocumentElement) -> str:

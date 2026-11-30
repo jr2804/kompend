@@ -55,7 +55,7 @@ All architectural, tooling, and design decisions for kompend. Each entry include
 
 **Date:** Jun 6, 2026  
 **Context:** Chonkie operates on text/markdown strings. kompend's parser produces typed `DocumentElement` objects. Feeding typed objects into Chonkie means serialization → lossy.  
-**Decision:** Custom structure-aware chunker for atomic elements (tables/figures/equations never split) + Chonkie for text-heavy sections.
+**Decision:** Custom structure-aware chunker for atomic elements (tables, figures, display equations and code never split) + Chonkie for text-heavy sections.
 **Consequences:** Two code paths. Must maintain consistency between custom chunker and Chonkie token counting.
 
 ### Decision: WiCER iterative compilation loop
@@ -145,7 +145,7 @@ All architectural, tooling, and design decisions for kompend. Each entry include
 
 **Date:** Jun 6, 2026  
 **Context:** Splitting a table or figure across chunks destroys queryability. "What was the performance requirement in Section 3.2?" requires the full table.  
-**Decision:** Tables, figures, equations, code blocks are atomic — never split. Only text sections get chunked.
+**Decision:** Tables, figures, display equations and code blocks are atomic - never split. Only text sections get chunked. A single-line formula is an inline symbol: it joins the text run rather than becoming a one-symbol chunk.
 **Consequences:** Some chunks may exceed token budget if a table is very large. Use `TableChunker` for row-wise splitting in that case.
 
 ### Decision: Model token limit auto-detection

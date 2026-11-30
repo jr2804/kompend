@@ -85,14 +85,37 @@ class TestHierarchicalChunker:
         imgs = [n for n in _structured_leaves(tree) if isinstance(n.structured, StructuredFigure)]
         assert len(imgs) == 1
 
-    def test_formula_is_atomic(self) -> None:
-        doc = _make_doc([DocumentElement(type=ElementType.FORMULA, content=r"E = mc^2")])
+    def test_display_equation_is_atomic(self) -> None:
+        doc = _make_doc([DocumentElement(type=ElementType.FORMULA, content=r"\begin{matrix} a & b \\ c & d \end{matrix}")])
         tree = HierarchicalChunker(max_tokens=512).chunk(doc)
         eqs = [n for n in _structured_leaves(tree) if isinstance(n.structured, StructuredEquation)]
         assert len(eqs) == 1
         structured = eqs[0].structured
         assert isinstance(structured, StructuredEquation)
-        assert structured.latex == r"E = mc^2"
+        assert structured.latex == r"\begin{matrix} a & b \\ c & d \end{matrix}"
+
+    def test_inline_formula_joins_the_text_flow(self) -> None:
+        """An inline symbol is not a chunk boundary and not a leaf of its own.
+
+        A docx page carries one formula element per inline symbol; a leaf per
+        symbol plus the text flush around it fragmented run 8c05bd11's
+        document into 25 642 chunks of ~28 characters.
+        """
+        doc = _make_doc(
+            [
+                DocumentElement(type=ElementType.TEXT, content="The energy is"),
+                DocumentElement(type=ElementType.FORMULA, content="E = mc^2"),
+                DocumentElement(type=ElementType.TEXT, content="for a rest mass m."),
+            ]
+        )
+        tree = HierarchicalChunker(max_tokens=512).chunk(doc)
+        leaves = [n for n in tree.leaves() if n.chunk is not None]
+        assert len(leaves) == 1
+        chunk = leaves[0].chunk
+        assert chunk is not None
+        assert "E = mc^2" in chunk.text
+        assert "rest mass" in chunk.text
+        assert not [n for n in _structured_leaves(tree) if isinstance(n.structured, StructuredEquation)]
 
     # ── heading hierarchy ───────────────────────────────────────────────
 

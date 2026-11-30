@@ -224,8 +224,8 @@ Inspired by [arXiv:2605.07068v1](https://arxiv.org/pdf/2605.07068v1). Blind comp
 
 ### 8. Hierarchical Chunk Tree
 
-Structure-aware first: tables/figures/equations never split. Heading hierarchy
-builds a `ChunkTree` with parent/child `ChunkNode` relationships — not a flat
+Structure-aware first: tables, figures and display equations are never split.
+Heading hierarchy builds a `ChunkTree` with parent/child `ChunkNode` relationships — not a flat
 list. Internal nodes carry LLM-generated summaries; leaf nodes carry prose
 chunks or typed structured data (StructuredTable, StructuredEquation,
 StructuredFigure). Adaptive strategy selects tree depth based on

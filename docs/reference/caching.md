@@ -33,6 +33,11 @@ if nothing changed, everything is skipped.
 
 ## Cache Layers (bottom-up)
 
+Every layer is a row in the vault database (`.kompend/kompend.db`): the chunk
+tree lives in `chunks`, everything else in `extractions`. A row is keyed by
+`make_cache_key(deps)` and stores its dependency block, so an entry is served
+only when every stored dependency still matches the caller's.
+
 ### Layer 1: Parse Cache (Tier 1, *existing*)
 
 - **Location**: `.kompend/cache/<sha256-prefix>.json`
@@ -43,10 +48,10 @@ if nothing changed, everything is skipped.
 
 ### Layer 2: Chunk Cache (Tier 1, *new*)
 
-- **Location**: `.kompend/cache/chunk/<sha256-key>.pkl`
-- **Key**: `sha256(source_file_bytes)` + `chunk_size`
-- **Deps**: `{"source": <sha256>, "chunk_size": "<n>"}`
-- **Value**: `list[Chunk]`
+- **Location**: `chunks` table of `.kompend/kompend.db`
+- **Key**: `make_cache_key(deps)` over the dependency block below
+- **Deps**: `{"source": <sha256 of the document>, "chunk_effective_max": "<n>", "contextual": "0|1", "chunker_rule": "<CHUNKER_RULE>"}`
+- **Value**: `ChunkTree` (type-tagged JSON)
 - **Hooks**: `Pipeline._process_one()` in `pipeline.py`
 - **On hit**: skips `chunker.chunk()` entirely
 

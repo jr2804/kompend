@@ -27,7 +27,18 @@ each model's auto-detected context window. Atomic elements are never split.
 
 - Import: ``from kompend.chunking.hierarchical import ChunkTreeBuilder``.
 - Chunk boundaries respect element types: heading-delimited sections and
-  ``ATOMIC_TYPES`` (tables, code blocks, equations) are never split.
+  ``ATOMIC_TYPES`` (tables, code blocks, display equations) are never split.
+  A single-line formula is an inline symbol, not a display equation: it joins
+  the text run instead of flushing the buffer into a one-symbol chunk (run
+  8c05bd11: 11 926 formula elements turned one docx into 26 886 nodes,
+  25 642 leaves at a median of 28 characters and a 28.7 MB chunk cache;
+  joining them gave 3 639 nodes, 2 395 leaves at a median of 461 characters
+  and 6.1 MB). Only a multi-line or ``\begin{...}`` formula keeps its atomic
+  leaf and its ``StructuredEquation``.
+- The chunk cache identity carries ``CHUNKER_RULE`` from
+  ``src/kompend/chunking/hierarchical.py`` next to the source hash and the
+  effective chunk size. Bump it whenever a change alters the tree a given
+  document produces, or the old trees are served against the new rule.
 - A section the splitter cannot split raises ``ChunkingError`` naming the
   tokenizer and chunk size, with the splitter's own error as ``__cause__``.
   It is never returned unsplit: an oversized section would then be embedded
