@@ -54,13 +54,13 @@ or `:` wins (never position 0); the model part may hold further separators (`oll
 token limits through a first-hit chain: `[providers.<name>]` override
 (from kompend.toml; per-model → provider-level → legacy `context_window_cap`)
 → Ollama runtime `/api/show` → `models.dev` catalog → `[compile.llm]`
-fallback → global cap. Explicit user config always beats auto-discovery,
-mirroring `build_model()`'s `[providers.<name>]` precedence. The result
-records its `ContextSource` (`user_provider`, `ollama`, `models_dev`,
-`fallback`) for doctor diagnostics. An override-only `[providers.<name>]` block
-(no `base_url`) is valid for any provider resolvable natively or via the
-catalog — `is_known_provider()` (exported from `models.py`) is the predicate
-`kompend doctor` uses to distinguish such blocks from typo'd provider ids.
+fallback → global cap. A `base_url` provider is also probed for the served
+`meta.n_ctx`: a smaller served window wins, a larger one never raises the
+config (run 191e31e6: 64 000 configured, 4 096 served). `ContextSource` names
+the tier (`user_provider`, `server`, `ollama`, `models_dev`, `fallback`).
+An override-only `[providers.<name>]` block (no `base_url`) is
+valid for any provider resolvable natively or via the catalog -
+`is_known_provider()` (exported from `models.py`) tells such blocks from typo'd ids.
 
 ### Answer room — `ContextWindow`
 

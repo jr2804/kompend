@@ -8,7 +8,7 @@ instances of 'str' and 'int'`` in the ``min()`` call.
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -19,6 +19,7 @@ from kompend.llm.context_window import (
     ContextSource,
     ContextWindow,
     _coerce_context_window_cap,
+    _query_served_num_ctx,
     _split_model,
     answer_reserve_tokens,
     discover_context_window,
@@ -297,3 +298,51 @@ class TestAnswerReserve:
     def test_history_budget_is_twice_the_reserve(self) -> None:
         cw = ContextWindow(max_input=32_768, max_output=32_768, source=ContextSource.OLLAMA)
         assert cw.history_budget == 2 * cw.answer_reserve
+
+
+class TestServedWindow:
+    """A server that declares its slot in ``/v1/models`` beats the configured window.
+
+    llama.cpp answers ``GET /v1/models`` with ``meta.n_ctx`` - the slot it
+    loaded - and rejects anything above it with 400 "prompt of N tokens fills
+    the context" (run 191e31e6: config 64 000, server 4 096, 36 656-token
+    prompts rejected one after another). The server enforces the window, so
+    its number wins downward and never upward.
+    """
+
+    def teardown_method(self) -> None:
+        set_user_providers({})
+        patch.stopall()
+
+    def test_the_served_window_lowers_the_configured_one(self, caplog: pytest.LogCaptureFixture) -> None:
+        set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1", "context_window": 64000}})
+        with patch("kompend.llm.context_window._query_served_num_ctx", return_value=4096):
+            cw = discover_context_window("served/tiel")
+
+        assert (cw.max_input, cw.max_output) == (4096, 4096)
+        assert cw.source == ContextSource.SERVER
+        assert "but the configuration says 64000" in caplog.text
+
+    def test_a_larger_served_window_never_raises_the_configured_one(self) -> None:
+        set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1", "context_window": 64000}})
+        with patch("kompend.llm.context_window._query_served_num_ctx", return_value=131072):
+            cw = discover_context_window("served/tiel")
+
+        assert cw.max_input == 64000
+        assert cw.source == ContextSource.USER_PROVIDER
+
+    def test_an_unreachable_server_keeps_the_configured_window(self) -> None:
+        set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1", "context_window": 64000}})
+        with patch("kompend.llm.context_window._query_served_num_ctx", return_value=None):
+            cw = discover_context_window("served/tiel")
+
+        assert cw.max_input == 64000
+        assert cw.source == ContextSource.USER_PROVIDER
+
+    def test_the_probe_reads_n_ctx_not_the_training_window(self) -> None:
+        response = MagicMock()
+        response.json.return_value = {"data": [{"id": "tiel", "meta": {"n_ctx": 4096, "n_ctx_train": 262144}}]}
+        with patch("kompend.llm.context_window.httpx.get", return_value=response):
+            served = _query_served_num_ctx("http://probe-n-ctx/v1", "tiel", None)
+
+        assert served == 4096

@@ -22,6 +22,7 @@ from kompend.chunking.summarizer import (
     PlanMode,
     SummarizerContentPolicy,
     SummarizerSessionPolicy,
+    _content_chars_for_window,
 )
 from kompend.core.config._configs import BudgetConfig
 from kompend.core.models import (
@@ -1026,6 +1027,70 @@ class TestSummarizerTurnBurn:
         with caplog.at_level("WARNING"):
             summarizer._report_fast_exhaustion([{"id": "a", "heading_chain": "H", "content": "c"}], {"next_node": 2}, 120.0)  # noqa: SLF001
         assert "turn budget" not in caplog.text
+
+
+class TestSummarizerLearnedFloor:
+    """A provider-stated window below the configured floor still shrinks the unit.
+
+    The floor is a fraction of the *configured* payload budget, so a server
+    that serves a much smaller slot can leave it above the real window. The
+    node must then shrink past that floor instead of being dropped (run
+    191e31e6: 64 000-token config against a 4 096-token server, "prompt of
+    36656 tokens fills the context").
+    """
+
+    def test_a_stated_window_below_the_configured_floor_still_shrinks(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        root = ChunkNode(id="r", depth=0)
+        section = ChunkNode(id="s", parent_id="r", depth=1, heading_chain=("Big",))
+        leaves = [
+            ChunkNode(
+                id=f"b{index}",
+                parent_id="s",
+                depth=2,
+                heading_chain=("Big",),
+                chunk=_make_chunk(f"b{index}", "y" * 15_000),
+                token_count=3_750,
+            )
+            for index in range(2)
+        ]
+        section.children_ids = [leaf.id for leaf in leaves]
+        root.children_ids = ["s"]
+        source = ChunkTree(
+            root_id="r",
+            nodes={"r": root, "s": section, **{leaf.id: leaf for leaf in leaves}},
+            source_file=Path("big.md"),
+            strategy=ChunkStrategy.TWO_LEVEL,
+        )
+
+        # What a 2 000-token server can carry: the answer reserve and the
+        # safety margin come off the top, so the ceiling is far below
+        # tokens_to_chars(2000).
+        ceiling = _content_chars_for_window(2_000)
+        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b")
+        payload_sizes: list[int] = []
+
+        def _run(deps: SummarizerDeps) -> str:
+            total = sum(len(entry["content"]) for entry in deps.nodes)
+            payload_sizes.append(total)
+            if total > ceiling:
+                raise LLMContextOverflowError("prompt of 2000 tokens fills the context")
+            return "ok"
+
+        monkeypatch.setattr(agent, "run", _run)
+        tree = NodeSummarizer(
+            agent=agent,
+            content_policy=_policy(window_chars=20_000),
+            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=100_000),
+        ).summarize(source)
+
+        assert payload_sizes[-1] <= ceiling
+        assert "leaving unsummarized" not in caplog.text
+        assert f"shrunk to ~{ceiling} chars" in caplog.text
+        assert tree.nodes["s"].summary
 
 
 def _session_llm(summary: str = "Summary.") -> MagicMock:

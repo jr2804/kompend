@@ -53,8 +53,9 @@ from kompend.core.reporting.progress import ProgressLog
 from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
 from kompend.core.types import ReasonCode, StageOutcome
+from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.overflow import stated_context_size
-from kompend.llm.request_budget import tokens_to_chars
+from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget
 from kompend.logging import get_logger
 
 _CACHE_LAYER = "summary"
@@ -840,7 +841,7 @@ class NodeSummarizer:
         if not exhausted:
             stated = stated_context_size(exc)
             if stated is not None:
-                clamped = tokens_to_chars(stated)
+                clamped = _content_chars_for_window(stated)
                 if split.learned_chars is None or clamped < split.learned_chars:
                     split.learned_chars = clamped
                     if not split.learned_announced:
@@ -852,6 +853,13 @@ class NodeSummarizer:
                             extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
                         )
         floor_chars = self._min_window_chars()
+        if split.learned_chars is not None:
+            # The floor is a fraction of the *configured* budget. A provider
+            # that states a smaller window must be able to pull the unit below
+            # that floor, or a node that would fit in a smaller window is
+            # dropped instead: 400 "prompt of 36656 tokens fills the context"
+            # against a server started with a 4096-token slot (run 191e31e6).
+            floor_chars = min(floor_chars, split.learned_chars)
         attempt_chars = sum(len(entry["content"]) for entry in payload)
         basis = min(split.payload_budget, attempt_chars) if split.payload_budget else attempt_chars
         new_limit = max(1, limit // 2)
@@ -1234,6 +1242,21 @@ class NodeSummarizer:
         if child.structured is not None:
             return structured_to_text(child.structured)
         return ""
+
+
+def _content_chars_for_window(tokens: int) -> int:
+    """Characters of content one request may carry when the server serves *tokens*.
+
+    A provider states its window, not its payload allowance: the answer
+    reserve and the safety margin come off the top before any content is
+    sized, exactly as they do for the configured window. Converting the
+    stated number straight to characters keeps the request that just failed
+    at the same size (a 4096-token window would be given a 10 240-character
+    payload with no room to answer), so the same arithmetic as
+    :class:`RequestBudget` is applied to the learned window instead.
+    """
+    window = ContextWindow(max_input=max(1, tokens), max_output=max(1, tokens), source=ContextSource.SERVER)
+    return RequestBudget(window=window).content_chars(DEFAULT_CHARS_PER_TOKEN)
 
 
 def _is_oversize_payload(exc: BaseException) -> bool:

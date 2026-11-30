@@ -26,6 +26,7 @@ from kompend.llm.request_budget import EffectiveWindow
         "This model's maximum context length is 4096 tokens",
         "context_length_exceeded",
         "Please reduce the length of the messages",
+        "status_code: 400, body: {'message': 'prompt of 36656 tokens fills the context', 'type': 'invalid_request_error'}",
     ],
 )
 def test_overflow_is_recognised_across_providers(message: str) -> None:
@@ -64,6 +65,18 @@ def test_the_stated_limit_is_read_from_the_message() -> None:
 def test_a_thousand_separator_does_not_break_the_limit() -> None:
     exc = RuntimeError("maximum context length is 131,072 tokens")
     assert stated_context_size(exc) == 131072
+
+
+def test_llama_cpp_names_the_prompt_that_fills_the_window() -> None:
+    """llama.cpp reports the prompt, not the slot: reading it as the window is safe.
+
+    "prompt of 36656 tokens fills the context" (run 191e31e6) does not say
+    which number the server enforces, but the prompt it refused can only be
+    at or above that number, so lowering the window to it never overestimates.
+    """
+    exc = RuntimeError("prompt of 36656 tokens fills the context")
+    assert is_context_overflow(exc)
+    assert stated_context_size(exc) == 36656
 
 
 def test_no_limit_in_the_message_means_no_limit() -> None:

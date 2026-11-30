@@ -21,7 +21,10 @@ capacity through the chain below — the first tier that answers wins:
 ```mermaid
 flowchart TD
     A[Model name] --> B{"[providers.*]<br/>context_window?"}
-    B -- yes --> C[Use as-is]
+    B -- yes --> S{"served /models<br/>meta.n_ctx smaller?"}
+    S -- yes --> C2["Use the served window<br/>(mismatch is logged)"]
+    S -- no --> C[Use as-is]
+    C2 --> H
     B -- no --> D{Ollama model?}
     D -- yes --> E["min of OLLAMA_CONTEXT_LENGTH,<br/>loaded slot (ollama.ps),<br/>Modelfile num_ctx,<br/>GGUF context_length"]
     E --> C
@@ -39,15 +42,20 @@ flowchart TD
 | Tier | Source | Typical models |
 |------|--------|----------------|
 | 1 — User config | `context_window` in `[providers.<name>]`, or finer-grained in `[providers.<name>.models."<model>"]` | Self-hosted OpenAI-compatible endpoints (llama.cpp, vLLM, TGI); any provider you want to pin explicitly |
+| 1b — Served window | `GET /models` → `meta.n_ctx` of a `[providers.<name>]` endpoint that has a `base_url`; a smaller served window wins, a larger one never raises the config | Self-hosted OpenAI-compatible servers (llama.cpp, vLLM) whose slot is smaller than the configured window |
 | 2 — Ollama | most restrictive of `OLLAMA_CONTEXT_LENGTH`, the context the server actually loaded the model with (`ollama.ps()`), Modelfile `parameters.num_ctx`, and GGUF metadata (`ollama.show()`) | Local Ollama models |
 | 3 — models.dev | [models.dev](https://models.dev) catalog via `kompend.llm.models.resolve_model_limits()` | Hosted models and custom-provider mirrors present in the catalog |
 | 4 — Fallback | `[compile.llm] fallback_max_input` / `fallback_max_output` | Models nothing else knows about |
 | — | none of the above | raises `LookupError` — an unresolved window usually means a wrong model name or an unreachable provider |
 
-Tiers 1–2 are used **as-is** — never clamped (except by the explicit cap).
-When several Ollama values exist the most restrictive wins: if GGUF metadata
-claims 128K but the server loaded the model with 65536 tokens, kompend sizes
-against 65536.
+Tiers 1–2 are used **as-is** — never clamped (except by the explicit cap) —
+with one correction: an endpoint with a `base_url` may serve a *smaller*
+window than the config declares, and the server wins because it enforces
+it — run 191e31e6 configured 64 000 tokens against a 4 096-token slot and
+every summarizer request died on `prompt of 36656 tokens fills the
+context`. When several Ollama values exist the most restrictive wins: if
+GGUF metadata claims 128K but the server loaded the model with 65536
+tokens, kompend sizes against 65536.
 
 You can enforce a hard ceiling with `compile.llm.context_window`:
 

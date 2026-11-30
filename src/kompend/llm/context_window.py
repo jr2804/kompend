@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
+import httpx
+
 from kompend.core.config import LLMConfig
 from kompend.llm.models import _query_ollama_num_ctx, _user_providers, resolve_model_limits
 from kompend.logging import get_logger
@@ -25,11 +27,22 @@ _ANSWER_RESERVE_MAX: Final[int] = 8192
 #: Floor for that reserve, so a tiny window still gets a usable answer.
 _ANSWER_RESERVE_MIN: Final[int] = 512
 
+
+#: Seconds a served-window probe may take. Discovery runs once per agent build
+#: and must not delay a compile when the endpoint is slow to answer.
+_PROBE_TIMEOUT_S: Final[float] = 1.5
+
+#: (base_url, model) -> the window the server declared, or ``None`` when it
+#: declared none. Discovery runs for every agent a process builds, so the
+#: answer is remembered instead of probed again.
+_SERVED_WINDOWS: dict[tuple[str, str], int | None] = {}
+
 logger = get_logger(__name__)
 
 
 class ContextSource(StrEnum):
     USER_PROVIDER = "user_provider"
+    SERVER = "server"
     OLLAMA = "ollama"
     MODELS_DEV = "models_dev"
     FALLBACK = "fallback"
@@ -156,6 +169,36 @@ def discover_context_window(  # noqa: PLR0915
             max_output = int(override)
             source = ContextSource.USER_PROVIDER
 
+    # 1b. Ask the server how much context it is actually serving. An endpoint
+    # declared in the config can still be a server started with a smaller
+    # slot: llama.cpp rejects anything above it with 400 "prompt of 36656
+    # tokens fills the context" (run 191e31e6: config said 64 000, the server
+    # served 4 096, the summarizer sized 36 656-token prompts). The server
+    # enforces the window, so its number wins *downward*; it never raises the
+    # configured value.
+    if cfg and cfg.get("base_url") and cfg.get("api_type", "openai-chat") != "anthropic":
+        served_ctx = _query_served_num_ctx(
+            str(cfg["base_url"]),
+            model_name,
+            cfg.get("api_key") if isinstance(cfg.get("api_key"), str) else None,
+        )
+        if served_ctx is not None and (max_input is None or served_ctx < max_input):
+            if max_input is not None and served_ctx < max_input:
+                logger.warning(
+                    "The server at %s serves %s with a %d-token context window, but the configuration says %d. "
+                    "Sizing requests to the server's window - it is what the server enforces, and anything above it "
+                    "is rejected ('prompt of N tokens fills the context'). Restart the server with a larger slot "
+                    "(-c/--context-length) or lower [providers.%s].context_window.",
+                    cfg["base_url"],
+                    model_name,
+                    served_ctx,
+                    max_input,
+                    provider_id,
+                )
+            max_input = served_ctx
+            max_output = served_ctx
+            source = ContextSource.SERVER
+
     # 2. Integrated provider auto-discovery: live Ollama probe, then catalog.
     if max_input is None and model.startswith("ollama/"):
         ollama_ctx = _query_ollama_num_ctx(model.removeprefix("ollama/"))
@@ -239,6 +282,45 @@ def _coerce_context_window_cap(value: int | str | None) -> int | None:
     except ValueError:
         logger.warning("context_window %r is not a valid integer; ignoring", value)
         return None
+
+
+def _query_served_num_ctx(base_url: str, model_name: str, api_key: str | None) -> int | None:
+    """The context window an OpenAI-compatible server says it is serving.
+
+    llama.cpp (and servers built on it) answer ``GET /v1/models`` with the slot
+    they actually loaded: ``{"id": "...", "meta": {"n_ctx": 4096,
+    "n_ctx_train": 262144}}``. ``n_ctx`` is the number that decides whether a
+    prompt fits; ``n_ctx_train`` is only what the weights could handle in
+    principle. A server that publishes no ``meta``, or cannot be reached,
+    returns ``None`` and discovery keeps the configured value.
+
+    Never raises: a probe failure is not a configuration error.
+    """
+    key = (base_url.rstrip("/"), model_name)
+    if key in _SERVED_WINDOWS:
+        return _SERVED_WINDOWS[key]
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    served: int | None = None
+    try:
+        response = httpx.get(f"{key[0]}/models", headers=headers, timeout=_PROBE_TIMEOUT_S)
+        response.raise_for_status()
+        payload = response.json()
+        entries = payload.get("data") if isinstance(payload, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            declared_id = str(entry.get("id", ""))
+            if declared_id and declared_id != model_name:
+                continue
+            meta = entry.get("meta")
+            raw = meta.get("n_ctx") if isinstance(meta, dict) else None
+            served = int(raw) if raw is not None else None
+            break
+    except Exception as exc:  # any transport/parse failure degrades to "no served window"
+        logger.debug("Could not ask %s for its served context window: %s", base_url, exc)
+        served = None
+    _SERVED_WINDOWS[key] = served if served and served > 0 else None
+    return _SERVED_WINDOWS[key]
 
 
 def _split_model(model_string: str) -> tuple[str, str]:

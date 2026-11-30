@@ -29,6 +29,12 @@ OVERFLOW_MARKERS: Final[tuple[str, ...]] = (
     "maximum context length",
     "reduce the length of the messages",
     "reduce the length of your input",
+    # llama.cpp (and servers built on it) reject anything above the slot they
+    # loaded the model with: 'prompt of 36656 tokens fills the context', type
+    # invalid_request_error. The wording says nothing about "context length",
+    # so it went unrecognised and the stage re-sent a byte-identical prompt
+    # that could only fail again (run 191e31e6).
+    "fills the context",
 )
 
 #: Patterns that carry the provider's own context limit. The first group
@@ -39,6 +45,11 @@ _STATED_SIZE_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"exceeds the available context size[^0-9]{0,40}?(\d[\d_,]*)"),
     re.compile(r"maximum context length[^0-9]{0,40}?(\d[\d_,]*)"),
     re.compile(r"context (?:window|length)[^0-9]{0,20}?(?:is|of)[^0-9]{0,20}?(\d[\d_,]*)"),
+    # llama.cpp names the prompt that already fills the window, not the window
+    # itself. That prompt is at most the window (the server refused it for
+    # exactly that reason), so reading the number as the window never
+    # overestimates the limit - it only avoids a retry that cannot fit either.
+    re.compile(r"prompt of (\d[\d_,]*) tokens fills the context"),
 )
 
 
