@@ -1154,13 +1154,17 @@ def _clamp_oversized(
     # The request being answered is protected from the drop, and the caller
     # is told it was over the cap: the tighter per-message cap is the history
     # budget, so a request above it is the condition the caller must re-plan
-    # around. Whether it also exceeds the request-fit trigger — the one that
-    # cannot be answered at all — is decided by ``_reject_oversized_request``.
+    # around. ``pinned_over`` answers a different question - the warning says
+    # a pinned part alone exceeds the trigger and the request cannot be saved,
+    # so only the trigger counts. A 45k-token first turn under a 64k window is
+    # not unsavable just because the per-message cap is 16k (run 7f0c2b1b
+    # warned exactly that for a request the provider answered).
+    trigger_oversized = [index for index, count in enumerate(counts) if count > trigger]
     request_over = request_index is not None and request_index in oversized
     return _ClampOutcome(
         survivors,
         dropped,
-        bool(_pinned_indexes(messages).intersection(oversized)),
+        bool(_pinned_indexes(messages).intersection(trigger_oversized)),
         request_over=request_over,
     )
 

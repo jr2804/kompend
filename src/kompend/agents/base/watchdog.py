@@ -74,6 +74,11 @@ class AnswerBudgetWatchdog(AbstractCapability[object]):
     @on_event(PartStartEvent)
     async def _on_part_start(self, ctx: RunContext[object], event: PartStartEvent) -> None:
         del ctx
+        if self._aborted:
+            # The verdict is already in; a later part would only inflate the
+            # number in the message (run ced917d3 reported ~158 250 tokens for
+            # a response that had crossed the reserve long before).
+            return
         # A non-streaming server delivers the whole part here and never sends a
         # delta - that is the 97k-token text part of run d2aa99bf, so the
         # start event counts too.

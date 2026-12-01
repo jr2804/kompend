@@ -79,7 +79,9 @@ class AgentFailureKind(StrEnum):
     EMPTY_ANSWER = "empty_answer"
     #: The model answered, but not in the shape the schema demands (wrong
     #: types, missing fields, invalid JSON). The retry feedback *is* useful
-    #: here, so the agent's own output budget handles it.
+    #: here, so the agent's own output budget handles it first; once those
+    #: retries are exhausted the extraction flow treats it as a size signal
+    #: and halves the batch, because the alternative is dropping the content.
     SCHEMA_MISMATCH = "schema_mismatch"
     #: The request did not fit the window. The caller re-plans with a smaller
     #: effective window; repeating it unchanged cannot succeed.

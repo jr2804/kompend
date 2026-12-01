@@ -459,9 +459,10 @@ the request under the window. Trims therefore also **drop** a retained
 message whose estimate alone exceeds the trigger: it is an echo of an
 already-counted response, and keeping it makes the request unshippable. Two
 messages are never dropped that way — the pinned first user turn (the task
-assignment; if it alone is over budget the trim warns that the request
-cannot be saved) and either half of a tool call/return pair (a provider
-rejects a return without its call). One log line carries both facts: the
+assignment; if it alone exceeds the compaction trigger, not merely the
+tighter per-message cap, the trim warns that the request cannot be saved)
+and either half of a tool call/return pair (a provider rejects a return
+without its call). One log line carries both facts: the
 dropped part with its size, and the largest surviving message with its
 role and estimate, so a run log explains a ranking instead of merely
 complaining about it.

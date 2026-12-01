@@ -45,7 +45,16 @@ from kompend.logging import get_logger
 
 #: Failure kinds that say "this request was too much to answer", not "this
 #: model cannot do the task". Both are cured by sending less per request.
-_SIZE_REMEDIES: frozenset[AgentFailureKind] = frozenset({AgentFailureKind.TRANSIENT, AgentFailureKind.EMPTY_ANSWER, AgentFailureKind.OUTPUT_LIMIT})
+_SIZE_REMEDIES: frozenset[AgentFailureKind] = frozenset({AgentFailureKind.TRANSIENT, AgentFailureKind.EMPTY_ANSWER})
+
+#: Failure kinds where the answer itself misbehaved - it ran past the answer
+#: reserve, or it could not be shaped into the schema - while the payload was
+#: a size this model already answered at. Those are retried once at the same
+#: size instead of halved: run ced917d3 halved the cap from 45 238 chars to
+#: the 2 048 floor over four such failures and still failed ~17 % of batches
+#: at that size (1 452 batches instead of ~145, ETA 39 h), so the size was
+#: never the cause - that batch was simply a bad sample.
+_ANSWER_RETRIES: frozenset[AgentFailureKind] = frozenset({AgentFailureKind.OUTPUT_LIMIT, AgentFailureKind.SCHEMA_MISMATCH})
 
 
 #: Answer tokens assumed before the cost model has measured a call. Small on
@@ -190,6 +199,9 @@ def extract_incremental(
     # The unit of work is a text, not a batch: only a text list lets a re-plan
     # split the batch that overflowed without dropping or repeating content.
     pending: list[str] = list(texts) if texts is not None else list(batches_list)
+    #: Text hashes whose answer already misbehaved once; the second time the
+    #: batch is recorded as failed instead of retried.
+    retried_answers: set[str] = set()
     while pending:
         # Without the unbatched texts there is no text grouping to recover:
         # keep the batches the caller already packed.
@@ -268,15 +280,35 @@ def extract_incremental(
                     # the error carries the limit the provider named.
                     raise
                 except Exception as exc:  # classified into the failure vocabulary below
+                    kind = classify_agent_failure(exc)
                     # A timeout or an empty answer at this size says the request
                     # carried more than the model could answer in time. Halve
                     # the batch and retry the texts this batch and the later
                     # ones carried - nothing is dropped and nothing is
                     # recorded as failed until the cap reaches the floor.
-                    if classify_agent_failure(exc) in _SIZE_REMEDIES and _shrink_extract_budget(compiler) is not None:
+                    if kind in _SIZE_REMEDIES and _shrink_extract_budget(compiler, exc) is not None:
                         replan = pending[extracted:] if texts is not None else [combined, *(g[0] for g in groups[extracted + 1 :])]
                         break
-                    record_unit_failure(stage="extraction:incremental", unit=f"{source}:{batch_idx}", exc=exc)
+                    # An answer that ran past the reserve or missed the schema
+                    # is a bad sample, not a size signal: one identical retry
+                    # recovers it without shrinking every later batch.
+                    batch_hash = extract_deps[CacheDeps.SOURCE_TEXT]
+                    if kind in _ANSWER_RETRIES and batch_hash not in retried_answers:
+                        retried_answers.add(batch_hash)
+                        logger.info(
+                            "TwoPhase: retrying '%s' batch %d at the same size - the last answer %s",
+                            source,
+                            batch_idx,
+                            _size_cause(exc, compiler._timeout),
+                        )
+                        replan = pending[extracted:] if texts is not None else [combined, *(g[0] for g in groups[extracted + 1 :])]
+                        break
+                    record_unit_failure(
+                        stage="extraction:incremental",
+                        unit=f"{source}:{batch_idx}",
+                        exc=exc,
+                        attempts=2 if batch_hash in retried_answers else 1,
+                    )
                     compiler._batch_tracker.record(failed=True)
                     results.append(None)
                 extracted += len(group)
@@ -384,14 +416,16 @@ def _text_groups(texts: list[str], char_budget: int) -> list[list[str]]:
     return groups
 
 
-def _shrink_extract_budget(compiler: TwoPhaseRuntime) -> int | None:
+def _shrink_extract_budget(compiler: TwoPhaseRuntime, exc: BaseException | None = None) -> int | None:
     """Halve the extraction batch cap after a request the model could not answer.
 
-    A timeout is the only measurement that says how much this model can answer
-    inside ``compile.llm.request_ceiling_s``: the request carried more content than it
-    could turn into output in time. Halving is the response, and the cap is
-    kept for the rest of the run so the next batches start at a size that
-    works instead of re-measuring the same failure.
+    The model could not turn the batch into output inside
+    ``compile.llm.request_ceiling_s``, its answer ran past the answer
+    reserve, or it could not structure the batch at all. All three say the
+    same thing about size - the request carried more than this model answers
+    from - and all three are answered by halving. The cap is kept for the
+    rest of the run so the next batches start at a size that works instead
+    of re-measuring the same failure.
 
     Returns the new cap in characters, or ``None`` when the cap is already at
     the chunk floor (the request is as small as a unit of work can be, so the
@@ -404,11 +438,23 @@ def _shrink_extract_budget(compiler: TwoPhaseRuntime) -> int | None:
     new_cap = max(floor, current // 2)
     compiler._extract_char_cap = new_cap
     logger.info(
-        "TwoPhase: halving the extraction batch to %d chars - the last request exceeded what the model answers in %.0fs",
+        "TwoPhase: halving the extraction batch to %d chars - the last request %s",
         new_cap,
-        compiler._timeout,
+        _size_cause(exc, compiler._timeout),
     )
     return new_cap
+
+
+def _size_cause(exc: BaseException | None, timeout_s: float) -> str:
+    """Say which size signal produced the halving, not just that one did."""
+    if exc is None:
+        return f"exceeded what the model answers in {timeout_s:.0f}s"
+    kind = classify_agent_failure(exc)
+    if kind is AgentFailureKind.OUTPUT_LIMIT:
+        return "ran past the answer reserve or the provider's output limit"
+    if kind is AgentFailureKind.SCHEMA_MISMATCH:
+        return "could not be structured into the extraction schema"
+    return f"exceeded what the model answers in {timeout_s:.0f}s"
 
 
 def _append_digest(
@@ -461,25 +507,55 @@ def _extract_payload_budget(compiler: TwoPhaseRuntime, history: list[ModelMessag
     density machinery the budget is built from, and the payload shrinks so
     payload + history stays inside the usable budget. Content is never
     cropped: a smaller payload packs the source across more batches.
+
+    The thread is priced against the *window*, never against the learned
+    batch cap. Halving the cap means "send less in one batch"; subtracting
+    the thread from the halved cap as well counts it twice. Run 7f0c2b1b did
+    exactly that: a 14136-character cap against a 13322-character thread left
+    814 characters, the next halving left 1, and the remainder of the source
+    went out as single-character batches that still failed.
+
+    When the thread leaves less room than the chunk floor, the thread is
+    dropped rather than the batch: it is cross-batch context, the extraction
+    itself is already recorded, and a sub-floor batch cannot be answered.
     """
-    char_budget = _extract_char_budget(compiler)
+    window_chars = _extract_window_chars(compiler)
+    cap = compiler._extract_char_cap
+    batch_chars = window_chars if cap is None else min(window_chars, cap)
     if not history:
-        return char_budget
+        return batch_chars
     chars_per_token = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
     history_tokens = _estimate_history_tokens(history, chars_per_token=chars_per_token)
     history_chars = tokens_to_chars(history_tokens, chars_per_token=chars_per_token)
-    payload = char_budget - history_chars
+    payload = min(batch_chars, window_chars - history_chars)
+    floor = max(1, compiler._budget.chunk_size_min)
+    if payload < floor:
+        logger.info(
+            "TwoPhase: the %d-token digest thread leaves %d chars - dropping the thread, not the batch (floor %d)",
+            history_tokens,
+            max(0, payload),
+            floor,
+        )
+        history.clear()
+        return batch_chars
     logger.info(
         "TwoPhase: extract payload %d chars (%d history tokens priced in %d chars)",
-        max(1, payload),
+        payload,
         history_tokens,
         history_chars,
     )
-    return max(1, payload)
+    return payload
 
 
 def _extract_char_budget(compiler: TwoPhaseRuntime) -> int:
-    """Character budget for one extraction batch.
+    """Character budget for one extraction batch: the window, capped by the learned size."""
+    window_chars = _extract_window_chars(compiler)
+    cap = compiler._extract_char_cap
+    return window_chars if cap is None else min(window_chars, cap)
+
+
+def _extract_window_chars(compiler: TwoPhaseRuntime) -> int:
+    """Content characters the window allows for one request, before the learned cap.
 
     The per-request cost that is NOT source content: the system template, the
     reserved output, and the shared context safety margin.  Every term is
@@ -517,8 +593,7 @@ def _extract_char_budget(compiler: TwoPhaseRuntime) -> int:
     )
     if time_chars is not None:
         window_chars = min(window_chars, time_chars)
-    cap = compiler._extract_char_cap
-    return window_chars if cap is None else min(window_chars, cap)
+    return window_chars
 
 
 def _expected_answer_tokens(compiler: TwoPhaseRuntime) -> int:

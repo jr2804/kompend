@@ -15,6 +15,7 @@ from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 
 from kompend.agents.failure import EmptyAnswerError
@@ -44,7 +45,7 @@ from kompend.core.config._configs import (
 )
 from kompend.core.models.enums import CacheDeps
 from kompend.core.pipeline.config import PipelineConfig
-from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError
+from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError, OutputBudgetExceeded
 from kompend.core.utils.tokens import estimate_tokens
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
@@ -983,6 +984,122 @@ class TestAdaptiveBatchSize:
         assert sizes[0] >= 80_000  # the attempt that taught the size
         assert all(size <= compiler._extract_char_cap for size in sizes[1:])
 
+    def test_a_schema_mismatch_is_retried_once_at_the_same_size(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Run e43badac dropped batch 1 of 42 after two validation retries.
+
+        The model could not shape 31 500 tokens once; the same batch is asked
+        again unchanged before the texts are recorded as lost, because a bad
+        sample is not evidence that this size is too big (run ced917d3 halved
+        to the floor over such failures and still failed one batch in six).
+        """
+        compiler = _make_big_window_compiler()
+        compiler._timeout = 3600.0
+        texts: list[str] = ["a" * 40_000, "b" * 40_000]
+        batches = units_module.batch_texts(texts, units_module._extract_char_budget(compiler))
+        before = units_module._extract_char_budget(compiler)
+        attempts: list[int] = []
+
+        class _StubAgent:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(self, deps: object, message_history: object = None) -> tuple[ExtractionOutput, list[object]]:
+                text = str(getattr(deps, "text", ""))
+                attempts.append(len(text))
+                if len(attempts) == 1:
+                    raise _schema_failure()
+                return ExtractionOutput(summary=text, entities=[], concepts=[], tags=[]), []
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent)
+
+        with caplog.at_level("INFO", logger="kompend.compilation.flows.extraction.units"):
+            results, stopped = units_module.extract_incremental(compiler, "doc.md", batches, "sys", texts=texts)
+
+        assert stopped is False
+        # The cap did not move: one bad sample may not shrink the whole run.
+        assert units_module._extract_char_budget(compiler) == before
+        assert compiler._batch_tracker.failed == 0
+        assert attempts[0] == attempts[1]
+        expected = len("\n\n".join(texts))
+        assert sum(len(result.summary) for result in results if result is not None) == expected
+        assert "retrying 'doc.md' batch 0 at the same size" in caplog.text
+
+    def test_an_answer_limit_that_repeats_is_recorded_after_two_requests(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A batch that overruns twice is recorded, not retried forever."""
+        compiler = _make_big_window_compiler()
+        texts: list[str] = ["a" * 40_000]
+        batches = units_module.batch_texts(texts, units_module._extract_char_budget(compiler))
+        attempts: list[int] = []
+
+        class _StubAgent:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(self, deps: object, message_history: object = None) -> tuple[ExtractionOutput, list[object]]:
+                attempts.append(len(str(getattr(deps, "text", ""))))
+                raise OutputBudgetExceeded("response exceeded the answer reserve of 8192 token(s) (~8193 generated)")
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent)
+
+        with caplog.at_level("WARNING", logger="kompend.agents.failure"):
+            results, stopped = units_module.extract_incremental(compiler, "doc.md", batches, "sys", texts=texts)
+
+        assert stopped is False
+        assert len(attempts) == 2
+        assert results == [None]
+        assert compiler._batch_tracker.failed == 1
+        assert "output_limit after 2 request(s)" in caplog.text
+
+
+class TestThreadPricedPayload:
+    """The digest thread is priced against the window, never the learned cap.
+
+    Run 7f0c2b1b halved the cap to 14 136 characters while the thread already
+    cost 13 322 of them, so the payload fell to 814 characters and the next
+    halving left 1: the rest of the source went out as single-character
+    batches that still failed. Halving a cap means "send less in one batch";
+    subtracting the thread from the halved cap counts it twice.
+    """
+
+    def test_the_thread_does_not_shrink_the_learned_cap(self) -> None:
+        compiler = _make_big_window_compiler()
+        compiler._extract_char_cap = 8_000
+        history = _history_of("x" * 3_000)
+
+        budget = units_module._extract_payload_budget(compiler, history)
+
+        assert budget == 8_000, "the cap sizes the batch; the thread does not eat into it"
+        assert history, "a thread with room to spare is kept"
+
+    def test_a_thread_the_window_cannot_hold_still_shrinks_the_payload(self) -> None:
+        compiler = _make_big_window_compiler()
+        window_chars = units_module._extract_window_chars(compiler)
+        thread_chars = 10_000
+        history = _history_of("x" * thread_chars)
+
+        budget = units_module._extract_payload_budget(compiler, history)
+
+        assert budget == window_chars - thread_chars
+
+    def test_a_thread_that_leaves_no_room_is_dropped_not_the_batch(self) -> None:
+        compiler = _make_big_window_compiler()
+        compiler._extract_char_cap = 8_000
+        window_chars = units_module._extract_window_chars(compiler)
+        history = _history_of("x" * (window_chars + 1_000))
+
+        budget = units_module._extract_payload_budget(compiler, history)
+
+        assert budget == 8_000, "a sub-floor batch cannot be answered - the thread goes instead"
+        assert history == []
+
 
 class TestExtractionFailurePolicy:
     """The batch-retry loop stops when repeating the request cannot help."""
@@ -1065,7 +1182,9 @@ class TestHistoryAwarePayloadBudget:
     payload shrinks by the history estimate so payload + history stays inside
     usable, measured with the same calibrated density the budget is built
     from. Content is never cropped: a smaller payload packs the source
-    across more batches.
+    across more batches. The thread is priced against the window, not against
+    the learned batch cap: halving the cap already says "send less", and
+    subtracting the thread from the halved cap counts it twice.
     """
 
     def test_empty_history_keeps_the_window_budget(self) -> None:
@@ -1096,10 +1215,36 @@ class TestHistoryAwarePayloadBudget:
         )
         assert chars_to_tokens(payload, chars_per_token=cpt) + history_tokens <= budget.content_tokens
 
-    def test_a_thread_bigger_than_the_budget_still_makes_progress(self) -> None:
+    def test_a_thread_bigger_than_the_window_is_dropped_not_the_batch(self) -> None:
+        """A thread that leaves no room costs the thread, never the batch.
+
+        Returning 1 character made run 7f0c2b1b send single-character batches
+        for the rest of the source, each still too big for the answer it
+        provoked. The thread is cross-batch context and the extraction it
+        summarises is already recorded, so the batch keeps its size and the
+        thread goes.
+        """
         compiler = _make_big_window_compiler()
         history = _make_history(1_000_000)
-        assert units_module._extract_payload_budget(compiler, history) == 1
+
+        payload = units_module._extract_payload_budget(compiler, history)
+
+        assert payload == units_module._extract_char_budget(compiler)
+        assert history == []
+
+
+def _schema_failure() -> BaseException:
+    """The failure pydantic-ai raises once the model's JSON keeps missing."""
+    try:
+        ExtractionOutput.model_validate_json("not json at all")
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("the malformed payload validated")
+
+
+def _history_of(text: str) -> list[ModelMessage]:
+    """One threaded digest of *text* characters, the shape the thread carries."""
+    return [ModelResponse(parts=[TextPart(content=text)])]
 
 
 def _make_big_window_compiler() -> TwoPhaseCompiler:

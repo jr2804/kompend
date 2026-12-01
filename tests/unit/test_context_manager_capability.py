@@ -697,6 +697,29 @@ class TestOversizedPartClamp:
         assert pinned == [400_000]
         assert "this request cannot be saved" in caplog.text
 
+    async def test_a_pinned_part_under_the_trigger_is_not_called_unsavable(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Run 7f0c2b1b: pinned parts under the trigger, a tail over it.
+
+        The per-message cap (16 384 tokens at a 64 000 window) is the history
+        budget, not the line no trim can cross: two pinned parts of 30 000
+        and 15 000 tokens are both above the cap and both under the 40 550
+        trigger, so the tail is over budget while nothing is unsavable.
+        """
+        capability = _sliding()
+        task = ModelRequest(parts=[pin("w" * 75_000)])
+        follow = ModelRequest(parts=[pin("v" * 37_500)])
+        ctx = _ctx()
+        ctx.messages[:] = [task, follow]
+
+        with caplog.at_level("INFO", logger="kompend.agents.context_manager"):
+            await capability.before_model_request(ctx, _request_context(list(ctx.messages)))
+
+        assert "this request cannot be saved" not in caplog.text
+        assert "the retained tail cannot reclaim more" in caplog.text
+
     async def test_a_second_pinned_part_is_never_dropped(
         self,
         caplog: pytest.LogCaptureFixture,

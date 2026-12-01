@@ -20,7 +20,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from kompend.agents.base import KompendAgentBase
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.core.config._configs import LLMConfig
-from kompend.core.utils.exceptions import LLMTransientError
+from kompend.core.utils.exceptions import LLMOutputError, LLMTransientError, OutputBudgetExceeded
 from kompend.llm.breaker import BreakerOpenError, ModelBreaker, breaker_for_tracker
 from kompend.llm.errors import is_quota_refusal, is_transient_error, quota_cause
 from kompend.llm.usage import UsageTracker
@@ -201,6 +201,27 @@ def test_transient_blip_that_recovers_never_trips() -> None:
     assert agent.calls == 3
     agent.run(_DEPS, user_prompt="x")
     assert agent.calls == 4, "a recovered model keeps serving"
+
+
+def test_an_answer_limit_never_trips_the_model() -> None:
+    """A reserve abort is a size signal, not a dead model: it never counts.
+
+    Run 7f0c2b1b sent three extraction batches whose answers ran past the
+    8192-token reserve; the breaker saw one identical signature
+    (``OutputBudgetExceeded:None``) and tripped the model for the rest of the
+    run, so every later extraction and generation call was refused locally.
+    """
+    tracker = UsageTracker()
+    agent = _ScriptedAgent([_reserve_error()] * 6, llm=_llm(retries=0), usage_tracker=tracker)
+    for _ in range(6):
+        with pytest.raises(LLMOutputError):
+            agent.run(_DEPS, user_prompt="x")
+    assert agent.calls == 6, "every call reached the model; none was refused"
+
+
+def _reserve_error() -> OutputBudgetExceeded:
+    """The answer-budget watchdog's abort: the reply outgrew its reserve."""
+    return OutputBudgetExceeded("response exceeded the answer reserve of 8192 token(s) (~8193 generated); the request cannot deliver a complete answer")
 
 
 def test_throttle_keeps_retrying_without_tripping() -> None:
