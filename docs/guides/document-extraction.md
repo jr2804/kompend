@@ -23,8 +23,8 @@ parsecraft's files, never mirrored into `[ingest]`.
 - `parsecraft` — an external document-intelligence pipeline that routes each
   page across its own sub-backends (native text/markdown/HTML, LiteParse,
   docling, pandoc, OCR extras) and returns one document per source. It is a
-  **core dependency** of kompend, together with its `docling` and `web`
-  sub-backends, so installing kompend installs it.
+  **core dependency** of kompend, together with its `pymupdf`, `word`,
+  `docling` and `web` sub-backends, so installing kompend installs it.
 
 `kompend list-parsers` shows the backend and the formats it claims.
 
@@ -155,7 +155,8 @@ table above is the only place they are read from now.
 ## Sub-Backends: what parsecraft routes between
 
 There is one selectable backend; the comparison that matters is between
-parsecraft's sub-backends, and the extras decide which are present:
+parsecraft's sub-backends. The default set arrives with kompend; the extras
+decide which of the heavy backends are present:
 
 | Sub-backend | What it wins | Arrives via |
 |------------|--------------|-------------|
@@ -163,20 +164,20 @@ parsecraft's sub-backends, and the extras decide which are present:
 | LiteParse | Default PDF engine | core |
 | docling | Structure-heavy pages: equations, tables, complex layouts | core |
 | pandoc | Legacy containers (EPub, ODT, RTF) | core |
-| PyMuPDF | Light PDF text extraction (AGPL — see below) | `kompend[pymupdf]` |
+| word | Office documents (DOCX, XLSX, PPTX) | core |
+| PyMuPDF | Light PDF text extraction (AGPL — see below) | core |
 | OCR models | Scanned pages (per-page escalation) | `kompend[ocr]` |
 | mineru | Layout-aware PDF/Office with OCR | `kompend[mineru]` |
-| PyMuPDF + MinerU | Both PDF engines in one extra | `kompend[pdf-full]` |
 | marker | Highest reported benchmark accuracy | bring-your-own install |
 
 ### Choosing
 
-- **Default:** stock kompend covers text, office, PDF and container formats
-  with per-page routing.
+- **Default:** stock kompend covers text, office, PDF (LiteParse, PyMuPDF)
+  and container formats with per-page routing.
 - **Layout-heavy or scanned corpora:** add `kompend[mineru]`, or
   `kompend[ocr]` for the OCR model stack.
-- **An AGPL PDF engine:** `kompend[pymupdf]` adds PyMuPDF (AGPL-3.0 or
-  commercial); `kompend[pdf-full]` adds it alongside MinerU.
+- **An AGPL PDF engine:** PyMuPDF (AGPL-3.0 or commercial) ships with kompend —
+  it is part of the default backend set, not an extra.
 - **Maximum accuracy on hard layouts:** install `marker-pdf` yourself
   (GPU preferred) — kompend cannot pin it (see
   [Why `marker` cannot be a locked extra](#why-marker-cannot-be-a-locked-extra)).
@@ -214,7 +215,7 @@ and maps parsecraft's intermediate representation onto kompend's element model.
 It is a core dependency, so installing kompend is all that is required:
 
 ```bash
-uv add kompend    # pulls parsecraft[docling,web]>=2026.10.16
+uv add kompend    # pulls parsecraft[pymupdf,word,docling,web]>=2026.11.8
 ```
 
 The floor is load-bearing: 2026.10.5 moved `auto`, `liteparse`, `pandoc` and
@@ -238,10 +239,10 @@ never imports parsecraft internals, private modules, or test helpers — only th
 documented public surface (`parsecraft.pipeline` / `parsecraft.backends` / IR).
 
 !!! warning "A resolution failure moments after a release is usually a stale index cache"
-    `No solution found … because there is no version of kompend[pdf-full]==<version>`
+    `No solution found … because there is no version of kompend[mineru]==<version>`
     seconds after a release is almost always a stale index cache, not a missing
     artifact. Check the version on PyPI, then retry with the cache bypassed and
-    an explicit version — `UV_NO_CACHE=1 uv tool install --force --refresh "kompend[pdf-full]==2026.10.15"`.
+    an explicit version — `UV_NO_CACHE=1 uv tool install --force --refresh "kompend[mineru]==2026.11.22"`.
 
 The message is word-for-word what a genuinely empty release produces, so
 confirm it against PyPI's JSON before concluding the release itself broke. Note

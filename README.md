@@ -139,7 +139,7 @@ uv add kompend
 uv tool install kompend
 ```
 
-The published package is [`kompend`](https://pypi.org/project/kompend/) (released as a `YYYY.M.N` tag; [`uv tool install kompend`](https://pypi.org/project/kompend/) always gets the newest one). Optional extras for parser backends and LLM providers are declared in the repository's `pyproject.toml` and resolve as `uv tool install "kompend[<extras>]"` on a workstation or `uv add "kompend[<extras>]"` in a project.
+The published package is [`kompend`](https://pypi.org/project/kompend/) (released as a `YYYY.M.N` tag; [`uv tool install kompend`](https://pypi.org/project/kompend/) always gets the newest one). The parser backends (PyMuPDF, word, docling, web) ship with kompend; the optional extras — `mineru`, `ocr`, `rerank`, `otel` — are declared in the repository's `pyproject.toml` and resolve as `uv tool install "kompend[<extras>]"` on a workstation or `uv add "kompend[<extras>]"` in a project.
 
 ## License
 
