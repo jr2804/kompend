@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -23,6 +24,7 @@ from kompend.chunking.summarizer import (
     SummarizerContentPolicy,
     SummarizerSessionPolicy,
     _content_chars_for_window,
+    _SplitState,
 )
 from kompend.core.config._configs import BudgetConfig
 from kompend.core.models import (
@@ -33,6 +35,7 @@ from kompend.core.models import (
     ElementType,
     StructuredTable,
 )
+from kompend.core.types import ReasonCode, StageOutcome
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
 
 
@@ -882,10 +885,17 @@ class TestSummarizerOversizeSplit:
 class TestSummarizerWindowing:
     """Content longer than the per-call budget is split — never truncated."""
 
-    def test_default_window_uses_request_payload_budget(self) -> None:
+    def test_the_default_window_leaves_room_for_the_answer(self) -> None:
+        """A window that fills the whole request leaves the model no room.
+
+        Run 9df83a8a put ~74k tokens of content into a 90k window; the model
+        spent the rest on reasoning and returned nothing after 25-35 minutes.
+        The derived window is half the payload budget, so every request keeps
+        room for reasoning and for the answer.
+        """
         policy = SummarizerContentPolicy.from_config(BudgetConfig(), payload_chars=48_000)
 
-        assert policy.window_chars == 48_000
+        assert policy.window_chars == 24_000
 
     def test_configured_window_overrides_request_payload_budget(self) -> None:
         budget = BudgetConfig(summary_window_chars=12_000)
@@ -1093,6 +1103,162 @@ class TestSummarizerLearnedFloor:
         assert tree.nodes["s"].summary
 
 
+class TestSummarizerBatchRecovery:
+    """A halved batch limit is restored after the provider accepts work again.
+
+    A provider refusal halves the batch limit for the rest of the tree
+    (run 9df83a8a: 246 of 942 nodes in 5h 30m, one node per session). A
+    session that answered shows the model can carry that many nodes again.
+    """
+
+    def test_the_limit_climbs_back_after_two_successful_sessions(self) -> None:
+        split = _SplitState(batch_limit=2, payload_budget=100_000, window_chars=1_000, full_batch_limit=8)
+
+        split.note_success()
+        assert split.recover_batch_limit() is False
+        split.note_success()
+        assert split.recover_batch_limit() is True
+        assert split.batch_limit == 4
+
+    def test_the_limit_never_exceeds_the_configured_one(self) -> None:
+        split = _SplitState(batch_limit=8, payload_budget=100_000, window_chars=1_000, full_batch_limit=8)
+
+        split.note_success()
+        split.note_success()
+        assert split.recover_batch_limit() is False
+        assert split.batch_limit == 8
+
+    def test_one_refusal_does_not_cripple_the_rest_of_the_tree(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b")
+        rounds: list[int] = []
+        calls = 0
+
+        def _run(deps: SummarizerDeps) -> None:
+            nonlocal calls
+            rounds.append(len(deps.nodes))
+            calls += 1
+            if calls == 1:
+                raise LLMContextOverflowError("request (9000 tokens) exceeds the available context size (8192 tokens)")
+            for entry in deps.nodes:
+                deps.results[entry["id"]] = f"summary {entry['id']}"
+
+        monkeypatch.setattr(agent, "run", _run)
+        tree = _wide_tree(8)
+        policy = SummarizerSessionPolicy(batch_size=8, stall_retries=0, payload_chars=100_000)
+        result = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(tree)
+
+        # 8 refused, then the half-batches that answered, then the rest.
+        assert rounds[0] == 8
+        for node_id in ("r", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"):
+            assert result.nodes[node_id].summary == f"summary {node_id}"
+        assert "batch limit back up to" in caplog.text
+
+
+class TestSummarizerFallbackChain:
+    """The chain of fallback models is asked for a payload the primary refused.
+
+    The pydantic-ai failover covers a failed model call; a payload the
+    provider refuses is raised after the response (``finish_reason='length'``
+    with no content), so the chain never sees it (run 9df83a8a: 11 nodes
+    dropped at 25-35 minutes each).
+    """
+
+    def test_a_fallback_model_answers_a_payload_the_primary_refused(
+        self,
+        agentic_tree: ChunkTree,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        primary = make_summarizer_agent(model_string="ollama/primary")
+        fallback = make_summarizer_agent(model_string="ollama/fallback")
+        asked: list[str] = []
+
+        def _primary_run(deps: SummarizerDeps) -> None:
+            raise LLMContextOverflowError("request (9000 tokens) exceeds the available context size (8192 tokens)")
+
+        def _fallback_run(deps: SummarizerDeps) -> str:
+            asked.append(fallback.model_string)
+            for entry in deps.nodes:
+                deps.results[entry["id"]] = f"fallback {entry['id']}"
+            return "done"
+
+        monkeypatch.setattr(primary, "run", _primary_run)
+        monkeypatch.setattr(fallback, "run", _fallback_run)
+        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        tree = NodeSummarizer(
+            agent=primary,
+            content_policy=_policy(),
+            session_policy=policy,
+            fallback_agents=[fallback],
+        ).summarize(agentic_tree)
+
+        assert asked, "the chain was never asked"
+        for node_id in ("s0", "s1", "s2", "r"):
+            assert tree.nodes[node_id].summary.startswith("fallback")
+        assert "could not carry them" in caplog.text
+
+    def test_a_node_stays_unsummarized_when_no_model_answers(
+        self,
+        agentic_tree: ChunkTree,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        primary = make_summarizer_agent(model_string="ollama/primary")
+        fallback = make_summarizer_agent(model_string="ollama/fallback")
+
+        def _refuse(deps: SummarizerDeps) -> None:
+            raise LLMContextOverflowError("request (9000 tokens) exceeds the available context size (8192 tokens)")
+
+        monkeypatch.setattr(primary, "run", _refuse)
+        monkeypatch.setattr(fallback, "run", _refuse)
+        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        tree = NodeSummarizer(
+            agent=primary,
+            content_policy=_policy(),
+            session_policy=policy,
+            fallback_agents=[fallback],
+        ).summarize(agentic_tree)
+
+        for node_id in ("s0", "s1", "s2", "r"):
+            assert not tree.nodes[node_id].summary
+        assert "refused part of the payload" in caplog.text
+
+
+class TestSummarizerUnsummarizedRecord:
+    """The nodes without a summary are a ledger row, not a log line."""
+
+    def test_the_ledger_row_names_the_unsummarized_nodes(
+        self,
+        agentic_tree: ChunkTree,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b")
+        db = tmp_path / "led.db"
+
+        def _run(deps: SummarizerDeps) -> None:
+            pass  # records nothing: every payload id takes a stall strike
+
+        monkeypatch.setattr(agent, "run", _run)
+        policy = SummarizerSessionPolicy(batch_size=10, stall_retries=0, payload_chars=100_000)
+        NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy, ledger_db_path=db).summarize(agentic_tree)
+
+        rows = _ledger_rows(db)
+        assert rows, "the unsummarized nodes were not recorded"
+        source, stage, outcome, reason_code, detail = rows[-1]
+        assert source == "doc.md"
+        assert stage == "summarize"
+        assert outcome == StageOutcome.PARTIAL.value
+        assert reason_code == ReasonCode.UNSUMMARIZED_NODES.value
+        assert "unsummarized" in detail
+        for node_id in ("s0", "s1", "s2", "r"):
+            assert node_id in detail
+
+
 def _session_llm(summary: str = "Summary.") -> MagicMock:
     """A MagicMock agent obeying the session contract: records into deps.results."""
     mock = MagicMock()
@@ -1276,6 +1442,42 @@ def single_child_tree() -> ChunkTree:
         root_id="r",
         nodes={"r": root, "w": wrapper, "l": leaf},
         source_file=Path("d.md"),
+        strategy=ChunkStrategy.TWO_LEVEL,
+    )
+
+
+def _ledger_rows(db: Path) -> list[tuple[str, str, str, str, str]]:
+    conn = sqlite3.connect(db)
+    try:
+        return list(conn.execute("SELECT source, stage, outcome, reason_code, detail FROM stages ORDER BY id"))
+    finally:
+        conn.close()
+
+
+def _wide_tree(sections: int) -> ChunkTree:
+    """Root plus ``sections`` sections, each with two leaves."""
+    root = ChunkNode(id="r", depth=0)
+    nodes: dict[str, ChunkNode] = {"r": root}
+    for index in range(sections):
+        section_id = f"s{index}"
+        section = ChunkNode(id=section_id, parent_id="r", depth=1, heading_chain=(f"Section {index}",))
+        for leaf in range(2):
+            leaf_id = f"l{index}{leaf}"
+            nodes[leaf_id] = ChunkNode(
+                id=leaf_id,
+                parent_id=section_id,
+                depth=2,
+                heading_chain=(f"Section {index}",),
+                chunk=_make_chunk(leaf_id, f"body {leaf_id}"),
+                token_count=4,
+            )
+            section.children_ids.append(leaf_id)
+        nodes[section_id] = section
+        root.children_ids.append(section_id)
+    return ChunkTree(
+        root_id="r",
+        nodes=nodes,
+        source_file=Path("doc.md"),
         strategy=ChunkStrategy.TWO_LEVEL,
     )
 

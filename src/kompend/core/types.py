@@ -80,6 +80,11 @@ class ReasonCode(StrEnum):
     #: being overwritten with an empty graph, so lint and gap analysis keep
     #: working over the pages still on disk.
     EMPTY_WIKI = "empty_wiki"
+    #: Nodes of a chunk tree carry no summary: the provider refused the
+    #: payload and no model of ``compile.llm.fallback_chain`` answered it
+    #: either. The ledger detail names the node ids, so the gap is visible
+    #: and a later run can be pointed at exactly those nodes.
+    UNSUMMARIZED_NODES = "unsummarized_nodes"
 
 
 class StageOutcome(StrEnum):

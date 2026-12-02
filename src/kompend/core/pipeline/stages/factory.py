@@ -378,6 +378,32 @@ def build_pipeline(
             memory_dir=config.paths.agent_memory_dir,
             direct=True,
         )
+        # The chain of fallback models is asked for a payload the primary
+        # model refused. The pydantic-ai failover covers a failed model call
+        # only; a payload the provider refuses is raised after the response
+        # (finish_reason='length' with no content), so the chain never sees
+        # it and the node stays unsummarized (run 9df83a8a: 11 nodes dropped
+        # at 25-35 minutes each). Each fallback agent carries the models
+        # after it, so a chain of three tries three models in turn.
+        fallback_chain = [entry for entry in config.llm.fallback_chain if entry and entry != model]
+        fallback_agents = [
+            make_summarizer_agent(
+                model_string=fallback_model,
+                timeout=config.llm.request_ceiling_s,
+                skills=config.skills,
+                # The payload is the one the primary refused, so the primary's
+                # window is the yardstick: a fallback with a larger window
+                # gets room to answer, a fallback with a smaller one refuses
+                # quickly instead of being planned for a window it lacks.
+                context_window=cw.max_input,
+                requests_per_node=config.budget.summary_requests_per_node,
+                rlm=config.llm.rlm,
+                llm=config.llm.model_copy(update={"fallback_chain": fallback_chain[index + 1 :]}),
+                memory_dir=config.paths.agent_memory_dir,
+                direct=True,
+            )
+            for index, fallback_model in enumerate(fallback_chain)
+        ]
         if config.search.contextual.enabled:
             enricher_agent = make_context_chunk_agent(
                 model_string=model,
@@ -457,6 +483,7 @@ def build_pipeline(
             ),
             planner=planner,
             ledger_db_path=vault_db_path(config.paths.cache_dir),
+            fallback_agents=fallback_agents,
         ),
         enricher=ContextualEnricher(agent=enricher_agent) if enricher_agent is not None else None,
     )

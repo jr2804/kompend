@@ -64,6 +64,11 @@ each model's auto-detected context window. Atomic elements are never split.
   characters of node content (from ``ContextWindow.input_budget``). Windows that
   do not fit stay pending, so the next session asks them - the bound splits a
   request, it never drops a window.
+- A derived window (``compile.budget.summary_window_chars = 0``) is half the
+  payload budget, so a request keeps room for reasoning and for the answer.
+  A window that fills the whole request leaves the model nothing but the
+  prompt (run 9df83a8a: ~74k tokens of content in a 90k window, 25-35
+  minutes per request, nothing returned).
 - A session that runs out of turns while the batch is already one node shrinks
   the **window** instead of the batch (`policy.window_chars`, halving toward
   ``payload_chars // 8``). A node larger than what the model can usefully hold
@@ -76,6 +81,21 @@ each model's auto-detected context window. Atomic elements are never split.
   (run 47ecb878: 54 904 tokens against an 8 192 reserve, because a resumed
   reasoning part restarted the count until the watchdog reset moved to
   `before_model_request`).
+- A halved batch limit is restored after two consecutive successful
+  sessions: it climbs one step per recovery, up to the configured limit. The
+  payload budget stays where the provider pushed it - a refusal is about
+  bytes. A limit that only shrinks makes one oversized node the run's speed
+  for the rest of the tree (run 9df83a8a: 246 of 942 nodes in 5h 30m).
+- At the split floor the chain of ``compile.llm.fallback_chain`` is asked for
+  the payload once, in the configured order, before a node is given up on.
+  The agent's own failover does not cover this case: it fails over on a
+  failed model call, while a refused payload is raised after the response
+  (run 9df83a8a: 11 nodes dropped at 25-35 minutes each). A summary a
+  fallback model wrote is stored under that model, and the cache lookup
+  spans the whole chain, so the work is not asked twice.
+- The nodes without a summary are a ledger row, not a log line:
+  ``ReasonCode.UNSUMMARIZED_NODES`` with the node ids in the detail, so the
+  gap can be listed and a later run pointed at exactly those nodes.
 - The pipeline builds the **direct** summarizer
   (`make_summarizer_agent(direct=True)` -> `DirectSummarizerAgent`): every
   payload window is one request whose prompt already carries the section, and

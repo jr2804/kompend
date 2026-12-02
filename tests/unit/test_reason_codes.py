@@ -155,6 +155,7 @@ def test_every_member_has_a_stable_value() -> None:
         "PAYLOAD_TOO_LARGE",
         "SESSION_BUDGET",
         "EMPTY_WIKI",
+        "UNSUMMARIZED_NODES",
     }
     assert ReasonCode.MISLABELLED_BINARY == "mislabelled_binary"
     assert ReasonCode.TIMEOUT == "timeout"
@@ -171,6 +172,7 @@ def test_every_member_has_a_stable_value() -> None:
     assert ReasonCode.EMBEDDING_MERGE_DISABLED == "embedding_merge_disabled"
     assert ReasonCode.SESSION_BUDGET == "session_budget"
     assert ReasonCode.PAYLOAD_TOO_LARGE == "payload_too_large"
+    assert ReasonCode.UNSUMMARIZED_NODES == "unsummarized_nodes"
 
 
 def test_ingest_parse_failure_carries_the_classified_code(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

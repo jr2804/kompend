@@ -149,6 +149,36 @@ class TestSummarizerAgentWiring:
         assert pipeline.summarizer is not None
         assert isinstance(pipeline.summarizer._agent, SummarizerAgent)  # noqa: SLF001
 
+    def test_build_pipeline_wires_the_fallback_chain(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The chain of fallback models reaches the summarizer.
+
+        A payload the primary model refuses is raised after the response, so
+        the agent's own failover never sees it (run 9df83a8a: 11 nodes
+        dropped at 25-35 minutes each). The chain is asked explicitly, so
+        the pipeline has to hand it over.
+        """
+        monkeypatch.setattr(
+            "kompend.core.pipeline.stages.factory.discover_context_window",
+            lambda *a, **k: ContextWindow(max_input=8192, max_output=2048, source=ContextSource.FALLBACK),
+        )
+        config = PipelineConfig(
+            source_dir=make_tmp_vault(),
+            output_dir=make_tmp_vault(),
+            llm=LLMConfig(
+                default_model="ollama/gpt-oss:20b",
+                vlm_model="vlm",
+                fallback_chain=["ollama/second", "ollama/third"],
+            ),
+            embedding=EmbeddingConfig(model="hash"),
+            compiler=Compiler.GRAPH,
+        )
+        pipeline = build_pipeline(config)
+        assert pipeline.summarizer is not None
+        assert [agent.model_string for agent in pipeline.summarizer._fallback_agents] == [  # noqa: SLF001
+            "ollama/second",
+            "ollama/third",
+        ]
+
     def test_build_pipeline_passes_summary_requests_per_node(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             "kompend.core.pipeline.stages.factory.discover_context_window",

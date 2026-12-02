@@ -63,6 +63,15 @@ _CACHE_LAYER = "summary"
 #: payload budget divided by this. A fraction rather than an absolute, so the
 #: floor scales with the model's window.
 _MIN_WINDOW_DIVISOR: Final[int] = 8
+#: The derived window is this fraction of the payload budget. A window that
+#: fills the whole request leaves the model no room to reason or to answer:
+#: run 9df83a8a put ~74k tokens of content into a 90k window and the model
+#: spent the rest on reasoning, returning nothing after 25-35 minutes.
+_DEFAULT_WINDOW_DIVISOR: Final[int] = 2
+#: Consecutive successful sessions before the batch limit goes back up. A
+#: limit that only shrinks makes one oversized node the run's speed for the
+#: rest of the tree (run 9df83a8a: 246/942 nodes in 5h 30m at a limit of 1).
+_BATCH_RECOVERY_SESSIONS: Final[int] = 2
 
 #: One clean retry per session when the run dies on an agent/tool error.
 #: A mis-called tool is not a payload-size verdict; the second failure is.
@@ -219,8 +228,11 @@ class SummarizerContentPolicy:
 
         ``payload_chars`` is the window-derived character budget one session
         payload may carry (see ``factory.py``). ``summary_window_chars = 0``
-        means "derive it", and the window then equals that budget — one window
-        fills the request the model can actually take. Pinning a smaller
+        means "derive it", and the window then is a fraction of that budget
+        (``_DEFAULT_WINDOW_DIVISOR``): a window that fills the whole request
+        leaves the model no room to reason or to answer, which is how a
+        90k-token window turned into ~74k tokens of content and a 25-minute
+        request that returned nothing (run 9df83a8a). Pinning a smaller
         number keeps the old behaviour for a model that answers long prompts
         badly: more windows, more calls, the same content.
 
@@ -234,7 +246,7 @@ class SummarizerContentPolicy:
         window and the compactor could not shrink a single pinned part).
         """
         requested = budget.summary_window_chars
-        window = min(requested, payload_chars) if requested else payload_chars
+        window = min(requested, payload_chars) if requested else max(1, payload_chars // _DEFAULT_WINDOW_DIVISOR)
         if requested and requested > payload_chars:
             logger.warning(
                 "summary_window_chars=%d exceeds the model's %d-character input budget - using %d; one window has to fit one request",
@@ -296,6 +308,11 @@ class _SplitState:
     still shrink, and a smaller window is also a smaller history inside the
     session (a session that delivers more content than the compaction trigger
     spends its turns reclaiming it).
+
+    ``full_batch_limit`` is the limit the run started with and ``successes``
+    counts the sessions that recorded something since the last recovery: a
+    limit that only shrinks makes one oversized node the run's speed for the
+    rest of the tree.
     """
 
     batch_limit: int | None
@@ -303,6 +320,43 @@ class _SplitState:
     window_chars: int
     learned_chars: int | None = None
     learned_announced: bool = False
+    #: The batch limit the run started with — the ceiling the recovery climbs to.
+    full_batch_limit: int | None = None
+    #: Sessions that recorded something since the last recovery.
+    successes: int = 0
+
+    def note_success(self) -> None:
+        """Count a session that recorded summaries."""
+        self.successes += 1
+
+    def recover_batch_limit(self) -> bool:
+        """Put the batch limit back up after consecutive successful sessions.
+
+        A provider refusal halves the limit for the rest of the tree, so one
+        oversized node can leave the run at one node per session for hours
+        (run 9df83a8a: 246 of 942 nodes in 5h 30m). A session that answered
+        shows the model can carry that many nodes again, so the limit climbs
+        back — one step at a time, up to the configured limit.
+
+        The payload budget stays where the provider pushed it: a refusal is
+        about bytes, and bytes are what a smaller window is for.
+
+        Returns whether the limit moved.
+        """
+        if self.full_batch_limit is None:
+            return False
+        if self.successes < _BATCH_RECOVERY_SESSIONS:
+            return False
+        self.successes = 0
+        if self.batch_limit is None or self.batch_limit >= self.full_batch_limit:
+            return False
+        self.batch_limit = min(self.full_batch_limit, self.batch_limit * 2)
+        logger.info(
+            "Summarizer batch limit back up to %d after %d successful session(s)",
+            self.batch_limit,
+            _BATCH_RECOVERY_SESSIONS,
+        )
+        return True
 
 
 class TraversalPlanner(Protocol):
@@ -358,6 +412,11 @@ class NodeSummarizer:
         vault). When set, the planned path records one traversal row per
         tree (observer only — a ledger failure never affects the run).
         ``None`` (tests, off-path runs) records nothing.
+    fallback_agents:
+        The models of ``compile.llm.fallback_chain``, in order. They are
+        asked for a payload the primary model refused, because the chain the
+        agent base builds fails over only on a model-call error — a refused
+        payload is raised after the response and never reaches it.
     """
 
     def __init__(
@@ -370,10 +429,12 @@ class NodeSummarizer:
         cache_ignore_model: bool = False,
         planner: TraversalPlanner | None = None,
         ledger_db_path: Path | None = None,
+        fallback_agents: Sequence[SummarizerAgent] = (),
     ) -> None:
         if agent is None:
             raise ValueError("NodeSummarizer requires an agent - summaries are model output, not a heuristic")
         self._agent = agent
+        self._fallback_agents = list(fallback_agents)
         self._cache = cache_store
         self._policy = content_policy
         self._session_policy = session_policy
@@ -654,6 +715,7 @@ class NodeSummarizer:
             batch_limit=batch_size,
             payload_budget=self._payload_chars,
             window_chars=self._policy.window_chars,
+            full_batch_limit=batch_size,
         )
 
         while pending:
@@ -707,10 +769,14 @@ class NodeSummarizer:
                         # take. The base already logged the event once, so this
                         # path adds no second line.
                         self._report_fast_exhaustion(payload, deps.turns, monotonic() - session_started)
-                        self._handle_budget_exhaustion(window, payload, failure, limit, split, pending)
+                        recovered = self._handle_budget_exhaustion(window, payload, failure, limit, split, pending, tree=tree, state=state)
+                        pending.difference_update(recovered)
+                        progressed = progressed | recovered
                         break
                     if _is_oversize_payload(failure):
-                        self._handle_oversize(window, payload, failure, limit, split, pending)
+                        recovered = self._handle_oversize(window, payload, failure, limit, split, pending, tree=tree, state=state)
+                        pending.difference_update(recovered)
+                        progressed = progressed | recovered
                         break
                     if kind is not AgentFailureKind.REQUEST_BUDGET:
                         logger.warning("Agentic summarizer failed: %s", failure)
@@ -722,6 +788,8 @@ class NodeSummarizer:
                     # window keep their place. A session that recorded
                     # nothing is a stall — only then do the nodes lose a
                     # retry.
+                    split.note_success()
+                    split.recover_batch_limit()
                     continue
                 last_session_recorded = False
                 for node_id in payload_node_ids:
@@ -738,12 +806,38 @@ class NodeSummarizer:
                 ", ".join(node.id for node in missing),
                 " (last session recorded nothing for its payload)" if not last_session_recorded else "",
             )
+            self._record_unsummarized_row(tree, missing)
         incomplete = [node for node in eligible if node.summary and not state.is_complete(node.id)]
         if incomplete:
             logger.warning(
                 "Agentic summarizer summarised %d node(s) partially — some content windows are missing",
                 len(incomplete),
             )
+
+    def _record_unsummarized_row(self, tree: ChunkTree, missing: list[ChunkNode]) -> None:
+        """Write the ledger row that names the nodes without a summary.
+
+        A dropped node used to live in a log line only: the vault could not
+        say which nodes were left, and a later run could not be pointed at
+        them. The row carries the count and the node ids, so ``kompend
+        explain`` and the doctor show the gap (the ledger caps the detail at
+        240 characters).
+        """
+        if self._ledger_db_path is None:
+            return
+        source = tree.source_file.as_posix() if tree.source_file is not None else tree.root_id
+        detail = f"{len(missing)} node(s) unsummarized: " + ", ".join(node.id for node in missing)
+        try:
+            with stage_ledger(self._ledger_db_path) as ledger:
+                ledger.record(
+                    source,
+                    "summarize",
+                    outcome=StageOutcome.PARTIAL,
+                    reason_code=ReasonCode.UNSUMMARIZED_NODES,
+                    detail=detail,
+                )
+        except sqlite3.Error:
+            logger.debug("Unsummarized ledger row for %s not recorded", tree.root_id, exc_info=True)
 
     def _handle_oversize(
         self,
@@ -753,7 +847,10 @@ class NodeSummarizer:
         limit: int,
         split: _SplitState,
         pending: set[str],
-    ) -> None:
+        *,
+        tree: ChunkTree,
+        state: _WindowState,
+    ) -> set[str]:
         """Split the batch after a provider refusal instead of re-asking it.
 
         Halves the batch node limit and the payload character budget (floored
@@ -762,14 +859,18 @@ class NodeSummarizer:
         named and dropped from ``pending`` — the tail warning then counts it
         as unsummarized. No stall retry is spent: the failure is deterministic
         for a byte-identical payload.
+
+        Returns the node ids a fallback model answered, if any.
         """
-        self._halve_session(
+        return self._halve_session(
             window,
             payload,
             exc,
             limit,
             split,
             pending,
+            tree=tree,
+            state=state,
             reason=AgentFailureKind.CONTEXT_OVERFLOW,
             oversized="answer (answer reserve reached)" if isinstance(exc, OutputBudgetExceeded) else "payload",
         )
@@ -782,7 +883,10 @@ class NodeSummarizer:
         limit: int,
         split: _SplitState,
         pending: set[str],
-    ) -> None:
+        *,
+        tree: ChunkTree,
+        state: _WindowState,
+    ) -> set[str]:
         """Split the batch after a session spent its request budget.
 
         Nothing was refused: the session ran out of turns. The budget formula
@@ -790,14 +894,18 @@ class NodeSummarizer:
         the batch gives each half a fresh budget and pays the fixed overhead
         once per half instead of once for the whole batch. The payload budget
         stays: the material is not the problem, the session length is.
+
+        Returns the node ids a fallback model answered, if any.
         """
-        self._halve_session(
+        return self._halve_session(
             window,
             payload,
             exc,
             limit,
             split,
             pending,
+            tree=tree,
+            state=state,
             reason=AgentFailureKind.REQUEST_BUDGET,
         )
 
@@ -820,9 +928,11 @@ class NodeSummarizer:
         split: _SplitState,
         pending: set[str],
         *,
+        tree: ChunkTree,
+        state: _WindowState,
         reason: AgentFailureKind,
         oversized: str = "payload",
-    ) -> None:
+    ) -> set[str]:
         """Shrink the next session after a deterministic failure.
 
         One remedy, two causes - hence the ``reason``:
@@ -833,8 +943,12 @@ class NodeSummarizer:
         - ``REQUEST_BUDGET``: the session ran out of turns, so only the node
           count halves (a shorter session, the same content).
 
-        At the floor a session cannot shrink further and the nodes are left
-        unsummarized, which the tail warning counts.
+        At the floor a session cannot shrink further: the chain of fallback
+        models is asked for the payload once, and the nodes are left
+        unsummarized only when no model in the chain answers. The tail
+        warning counts what is left.
+
+        Returns the node ids a fallback model answered, if any.
         """
         node_ids = sorted(node.id for node in window)
         exhausted = reason is AgentFailureKind.REQUEST_BUDGET
@@ -882,7 +996,10 @@ class NodeSummarizer:
                     new_window,
                     reason.value,
                 )
-                return
+                return set()
+            recovered = self._try_fallback_agents(window, payload, state, tree)
+            if recovered:
+                return recovered
             if exhausted:
                 logger.warning(
                     "Agentic summarizer session for %s spent its request budget even as a single-node session at the ~%d-character window floor - "
@@ -901,7 +1018,7 @@ class NodeSummarizer:
                     extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
                 )
             pending.difference_update(node_ids)
-            return
+            return set()
         split.batch_limit = new_limit
         split.payload_budget = new_budget
         if exhausted:
@@ -912,7 +1029,7 @@ class NodeSummarizer:
                 self._agent.requests_per_node,
                 extra={"reason_code": ReasonCode.SESSION_BUDGET},
             )
-            return
+            return set()
         logger.warning(
             "Agentic summarizer %s for %s exceeds the provider limit — splitting without a stall retry (batch limit %d, payload budget ~%d chars)",
             oversized,
@@ -921,6 +1038,69 @@ class NodeSummarizer:
             new_budget,
             extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
         )
+        return set()
+
+    def _try_fallback_agents(
+        self,
+        window: list[ChunkNode],
+        payload: list[SummaryNode],
+        state: _WindowState,
+        tree: ChunkTree,
+    ) -> set[str]:
+        """Ask the chain of fallback models for a payload the primary refused.
+
+        ``compile.llm.fallback_chain`` is wired into every agent as a
+        pydantic-ai ``FallbackModel``, and that fails over only when the
+        model call itself fails. A payload the provider refuses is raised
+        after the response (``finish_reason='length'`` with no content), so
+        the chain never sees it and the node would simply stay unsummarized
+        (run 9df83a8a: 11 nodes dropped, 25-35 minutes each).
+
+        The chain is asked here instead: the same payload, the next model.
+        A summary a fallback model wrote is a summary of that node — it is
+        stored under the model that wrote it, so the cache stays honest about
+        which model answered.
+        """
+        recovered: set[str] = set()
+        if not self._fallback_agents:
+            return recovered
+        for agent in self._fallback_agents:
+            model = agent.model_string
+            results: dict[str, str] = {}
+            missing: list[SummaryNode] = []
+            for entry in payload:
+                cached = self._cache_lookup(entry["content"], entry["heading_chain"], model=model)
+                if cached is None:
+                    missing.append(entry)
+                else:
+                    results[entry["id"]] = cached
+            if missing:
+                result, deps, failure = self._run_session(agent, missing, tree.root_id)
+                results.update(deps.results)
+                if failure is not None:
+                    # The windows it did answer are summaries; only the
+                    # refusal is a problem. The next model in the chain gets
+                    # the rest.
+                    logger.warning(
+                        "Fallback model %s refused part of the payload: %s",
+                        model,
+                        failure,
+                    )
+                if not results and result and len(missing) == 1:
+                    results[missing[0]["id"]] = result
+            if not results:
+                continue
+            progressed = self._apply_agentic_results(window, payload, results, state, model=model)
+            if progressed:
+                logger.info(
+                    "Fallback model %s summarized the node(s) %s — the primary model could not carry them",
+                    model,
+                    ", ".join(sorted(progressed)),
+                )
+            answered = {node.id for node in window if state.is_complete(node.id)}
+            if answered:
+                return answered
+        return recovered
 
     def _agentic_payload(
         self,
@@ -978,7 +1158,7 @@ class NodeSummarizer:
             for entry_id, window in zip(entry_ids, windows, strict=True):
                 if entry_id in done:
                     continue
-                cached = self._cache_lookup(window, heading_chain)
+                cached = self._cached_summary(window, heading_chain)
                 if cached is not None:
                     done[entry_id] = cached
                     continue
@@ -1003,6 +1183,7 @@ class NodeSummarizer:
         state: _WindowState,
         *,
         single_answer: str | None = None,
+        model: str | None = None,
     ) -> set[str]:
         """Copy session summaries onto the batch's nodes and persist them in the cache.
 
@@ -1028,37 +1209,63 @@ class NodeSummarizer:
                 progressed.add(node.id)
                 content = content_by_id.get(entry_id, "")
                 if content:
-                    self._cache_store(content, heading_chain, summary)
+                    self._cache_store(content, heading_chain, summary, model=model)
             node.summary = self._merge_window_summaries(done, state.ids_for(node.id))
         return progressed
 
-    def _cache_lookup(self, content: str, heading_chain: str) -> str | None:
+    def _cache_lookup(self, content: str, heading_chain: str, *, model: str | None = None) -> str | None:
         if self._cache is None:
             return None
-        deps = self._cache_deps(content, heading_chain)
+        deps = self._cache_deps(content, heading_chain, model=model)
         result = self._cache.get(_CACHE_LAYER, deps)
         if isinstance(result, str):
             return result
         return None
 
-    def _cache_store(self, content: str, heading_chain: str, summary: str) -> None:
+    def _cache_store(self, content: str, heading_chain: str, summary: str, *, model: str | None = None) -> None:
         if self._cache is None:
             return
-        deps = self._cache_deps(content, heading_chain)
+        deps = self._cache_deps(content, heading_chain, model=model)
         self._cache.set(_CACHE_LAYER, deps, summary)
 
-    def _cache_deps(self, content: str, heading_chain: str) -> dict[str, str]:
-        model = ""
-        if self._agent is not None:
-            model = self._agent.model_string
+    def _cache_deps(self, content: str, heading_chain: str, *, model: str | None = None) -> dict[str, str]:
+        resolved = model
+        if resolved is None and self._agent is not None:
+            resolved = self._agent.model_string
         content_hash = hashlib.sha256(content.encode()).hexdigest()[:16]
         deps = {
             "content_hash": content_hash,
             "heading_chain": hashlib.sha256(heading_chain.encode()).hexdigest()[:16],
         }
         if not self._cache_ignore_model:
-            deps["model"] = model  # nocheck: summarizer cache deps, not wiki metadata
+            deps["model"] = resolved or ""  # nocheck: summarizer cache deps, not wiki metadata
         return deps
+
+    def _cache_models(self) -> tuple[str, ...]:
+        """The model identities a stored summary may carry.
+
+        The primary first, then the chain: a summary a fallback model wrote
+        is a summary of that node, so the payload builder has to find it
+        instead of asking the primary again for work that is done.
+        """
+        models = [self._agent.model_string]
+        models.extend(agent.model_string for agent in self._fallback_agents)
+        if self._cache_ignore_model:
+            # The key carries no model, so one lookup covers every identity.
+            return (models[0],)
+        unique: list[str] = []
+        for model in models:
+            if model not in unique:
+                unique.append(model)
+        return tuple(unique)
+
+    def _cached_summary(self, content: str, heading_chain: str) -> str | None:
+        """The stored summary for this content, whichever model wrote it."""
+        for model in self._cache_models():
+            summary = self._cache_lookup(content, heading_chain, model=model)
+            if summary:
+                return summary
+        return None
 
     def _planned_child_content(self, tree: ChunkTree, child: ChunkNode, plan_view: _PlanView) -> str:
         """Planned-path counterpart of ``_child_content``.
