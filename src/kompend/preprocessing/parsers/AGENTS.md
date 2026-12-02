@@ -83,6 +83,20 @@ unwritten. Two of them are load-bearing, not cosmetic:
 - `engines` gates every backend that requires an external tool. An empty set
   (the unwritten default) would silently disable `pandoc` and the tesseract OCR
   backend on a host that has them.
+- The probed engine set is narrowed to the engines parsecraft's registry accepts
+  (the `required_engine` of a registered backend). A tool no backend declares is
+  not a gate parsecraft can honour — it refuses such a name outright
+  (`routing.engines: unknown name 'libreoffice'`; parsecraft 2026.12.1 probes
+  `libreoffice` but declares only `pandoc` and `tesseract`). A *configured*
+  `routing.engines` is passed through as written, so a misconfiguration still
+  raises parsecraft's own error.
+- The probed engine set is narrowed to the engines parsecraft's registry accepts
+  (the `required_engine` of a registered backend). A tool no backend declares is
+  not a gate parsecraft can honour — it refuses such a name outright
+  (`routing.engines: unknown name 'libreoffice'`; parsecraft 2026.12.1 probes
+  `libreoffice` but declares only `pandoc` and `tesseract`). A *configured*
+  `routing.engines` is passed through as written, so a misconfiguration still
+  raises parsecraft's own error.
 - `allow_ocr` is `None` when unwritten, and `RoutingSettings.routing_constraints`
   omits the kwarg rather than deriving it, so `RoutingConstraints`' own `True`
   applies. The derivation the settings meant is `bool(environment.ocr_backends)`.

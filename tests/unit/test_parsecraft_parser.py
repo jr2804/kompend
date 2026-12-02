@@ -40,6 +40,7 @@ from parsecraft.backends import default_registry  # noqa: E402 — guarded by th
 from parsecraft.backends.protocol import BackendCapabilities  # noqa: E402 — guarded by the importorskip above
 from parsecraft.cli.config import JudgeSettings, ParsecraftConfig, RoutingSettings
 from parsecraft.config.errors import ConfigError
+from parsecraft.environment import EnvironmentInfo
 from parsecraft.ir.models import (
     AssetKind,
     ChunkKind,
@@ -1121,10 +1122,38 @@ class TestEnginesWiring:
 
         monkeypatch.setattr(adapter, "constraints_for", spy)
         parser.parse(markdown_file)
-        # No `[routing] engines` in the config, so kompend's probed set fills in.
-        assert seen[-1] == frozenset(parser._ensure_environment().engines)
+        # No `[routing] engines` in the config, so kompend's probed set fills in -
+        # narrowed to the engines parsecraft's registry accepts.
+        probed = parser._ensure_environment().engines
+        accepted = _routing_module()._accepted_engine_ids()
+        assert seen[-1] == frozenset(engine for engine in probed if engine in accepted)
         _routing_parser(engines=["tesseract"]).parse(markdown_file)
         assert seen[-1] == frozenset({"tesseract"})
+
+    def test_a_probed_engine_parsecraft_cannot_accept_is_not_forwarded(self) -> None:
+        """Parsecraft 2026.12.1 refuses an engine its registry does not declare.
+
+        The probe reports the tools the host has; forwarding one that no
+        backend declares would make every parse fail with a ConfigError
+        ("routing.engines: unknown name 'libreoffice'").
+        """
+        routing = _routing_module()
+        config = routing.load_parsecraft_config([])
+        environment = EnvironmentInfo(engines=frozenset({"libreoffice", "pandoc"}))
+        constraints = routing.constraints_for(config, environment, formats={"text/markdown"})
+        assert constraints.engines == frozenset({"pandoc"})
+
+    def test_a_written_engine_is_left_to_parsecraft(self) -> None:
+        """A configured engine keeps parsecraft's own error.
+
+        kompend must not swallow a misconfiguration: the written name reaches
+        parsecraft as written, so the ConfigError still names the key.
+        """
+        routing = _routing_module()
+        config = _routing(engines=["libreoffice"])
+        environment = EnvironmentInfo(engines=frozenset({"libreoffice"}))
+        with pytest.raises(ConfigError, match="engines"):
+            routing.constraints_for(config, environment, formats={"text/markdown"})
 
 
 class TestBackendOverride:
@@ -1942,6 +1971,11 @@ def _assets() -> Any:
 def _pages() -> Any:
     """The empty-page module (``DEGRADED_BLANK_PAGE`` and the warning block)."""
     return importlib.import_module("kompend.preprocessing.parsers.parsecraft.pages")
+
+
+def _routing_module() -> Any:
+    """The routing bridge module (``constraints_for`` and its seams)."""
+    return importlib.import_module("kompend.preprocessing.parsers.parsecraft_routing")
 
 
 def _routing(**routing: Any) -> ParsecraftRoutingConfig:
