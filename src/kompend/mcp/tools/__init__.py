@@ -8,6 +8,7 @@
 - :mod:`kompend.mcp.tools.references` — list, export, fetch
 - :mod:`kompend.mcp.tools.attachments` — add, remove (list/read/info in knowledge)
 - :mod:`kompend.mcp.tools.pipeline` — ingest, index, organize, write
+- :mod:`kompend.mcp.tools.purge` — purge (remove derived vault state)
 - :mod:`kompend.mcp.tools.quality` — lint*, doctor, review, provenance, log, explain, list-parsers
 - :mod:`kompend.mcp.tools.packs` — pack-list, pack-install
 """
@@ -43,6 +44,7 @@ from kompend.mcp.tools.knowledge import (
 from kompend.mcp.tools.memory import memory_add, memory_search, memory_synthesize
 from kompend.mcp.tools.packs import pack_install, pack_list
 from kompend.mcp.tools.pipeline import wiki_index, wiki_ingest, wiki_organize, wiki_write
+from kompend.mcp.tools.purge import wiki_purge
 from kompend.mcp.tools.quality import (
     doctor,
     explain,
@@ -130,6 +132,7 @@ __all__ = [
     "wiki_learn",
     "wiki_list_attachments",
     "wiki_organize",
+    "wiki_purge",
     "wiki_read_attachment",
     "wiki_status",
     "wiki_write",

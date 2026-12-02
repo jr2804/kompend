@@ -15,6 +15,7 @@ Standalone modules:
 - ``agent.py``    — agent REPL commands
 - ``agents.py``   — agent lifecycle management
 - ``init.py``     — project scaffolding
+- ``purge.py``    — derived-state removal
 - ``serve.py``    — local HTTP server and MCP server
 
 All commands register themselves with the app.Typer instance on import.
@@ -29,6 +30,7 @@ _MODULE_NAMES: frozenset[str] = frozenset(
     {
         "init",
         "pipeline",
+        "purge",
         "quality",
         "serve",
     }
@@ -38,6 +40,7 @@ _MODULE_NAMES: frozenset[str] = frozenset(
 __all__ = [
     "init",
     "pipeline",
+    "purge",
     "quality",
     "serve",
 ]

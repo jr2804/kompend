@@ -25,6 +25,7 @@ Use ``from fastmcp import FastMCP`` — never the SDK's renamed
 | ``tools/config.py`` | ``config_get``, ``config_set``, ``config_check`` — wiki config inspection/mutation/diff; ``init_wiki``; ``gitignore_wiki`` (mirrors ``kompend gitignore``) |
 | ``tools/knowledge.py`` | ``wiki_capture``, ``wiki_distill``, ``wiki_learn``, ``query_wiki`` |
 | ``tools/memory.py`` | ``memory_add``, ``memory_search``, ``memory_synthesize`` |
+| ``tools/purge.py`` | ``wiki_purge`` — removes derived vault state (mirrors ``kompend purge``) |
 | ``tools/query.py`` | ``query_wiki`` — markdown-first search (vector search optional, keyword fallback) |
 | ``tools/quality/`` | Quality & diagnostics family: ``lint_*`` (9 tools), ``doctor``, ``review``, ``provenance``, ``log``, ``list_parsers`` |
 | ``tools/_helpers.py`` | Shared tool utilities (wiki dir resolution, error formatting); ``ToolStatus`` — the two-value ``status`` envelope vocabulary every tool answers with |

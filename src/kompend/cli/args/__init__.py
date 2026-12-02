@@ -19,6 +19,7 @@ from .common import (
     OUTPUT_GROUP,
     PIPELINE_GROUP,
     PROJECT_GROUP,
+    PURGE_GROUP,
     SOURCES_GROUP,
     CliSet,
     CompletionShell,
@@ -126,6 +127,19 @@ from .pipeline import (
     Workers,
 )
 
+# Purge command
+from .purge import (
+    PurgeAll,
+    PurgeCache,
+    PurgeDryRun,
+    PurgeEmbeddings,
+    PurgeLogs,
+    PurgeMemory,
+    PurgePages,
+    PurgeSources,
+    PurgeYes,
+)
+
 # Quality commands (lint, review, provenance, doctor, status)
 from .quality import (
     BypassReview,
@@ -192,6 +206,7 @@ __all__ = [
     "OUTPUT_GROUP",
     "PIPELINE_GROUP",
     "PROJECT_GROUP",
+    "PURGE_GROUP",
     "SOURCES_GROUP",
     "WRITE_SOURCES_DEFAULT",
     "AgentMcpPort",
@@ -297,6 +312,16 @@ __all__ = [
     "Provenance",
     "ProvenanceSlugs",
     "ProvenanceWithContent",
+    # Purge
+    "PurgeAll",
+    "PurgeCache",
+    "PurgeDryRun",
+    "PurgeEmbeddings",
+    "PurgeLogs",
+    "PurgeMemory",
+    "PurgePages",
+    "PurgeSources",
+    "PurgeYes",
     # Query
     "QueryAdaptive",
     "QueryFormatOption",

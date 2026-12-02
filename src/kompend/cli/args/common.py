@@ -24,6 +24,8 @@ SOURCES_GROUP = "Sources"
 PIPELINE_GROUP = "Pipeline"
 OUTPUT_GROUP = "Output"
 LLM_GROUP = "LLM"
+PURGE_GROUP = "Purge"
+PURGE_GROUP = "Purge"
 
 
 #: Cyclopts' own parameter type for the shells in :class:`CompletionShell`.

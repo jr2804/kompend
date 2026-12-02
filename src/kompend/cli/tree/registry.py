@@ -57,6 +57,7 @@ class CommandModule(StrEnum):
     PACK = "kompend.cli.cmds.knowledge.pack"
     PARSE = "kompend.cli.cmds.pipeline.parse"
     PROVENANCE = "kompend.cli.cmds.quality.provenance_cmd"
+    PURGE = "kompend.cli.cmds.purge"
     QUERY = "kompend.cli.cmds.knowledge.query"
     REFERENCES = "kompend.cli.cmds.knowledge.references"
     REVIEW = "kompend.cli.cmds.quality.review"
@@ -94,6 +95,7 @@ class CommandName(StrEnum):
     PACK_LIST = "pack-list"
     PARSE = "parse"
     PROVENANCE = "provenance"
+    PURGE = "purge"
     QUERY = "query"
     REFERENCES = "references"
     REVIEW = "review"
@@ -324,6 +326,12 @@ COMMANDS: Final[dict[CommandName, CommandSpec]] = {
         "gitignore_cmd",
         HelpPanel.SETUP,
         "Write or check the vault's managed .gitignore block.",
+    ),
+    CommandName.PURGE: CommandSpec(
+        CommandModule.PURGE,
+        "purge_cmd",
+        HelpPanel.SETUP,
+        "Remove derived vault state so the vault can be rebuilt from its sources.",
     ),
     # Serving
     CommandName.MCP: CommandSpec(

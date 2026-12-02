@@ -66,6 +66,7 @@ from kompend.mcp.tools import (
     wiki_learn,
     wiki_list_attachments,
     wiki_organize,
+    wiki_purge,
     wiki_read_attachment,
     wiki_status,
     wiki_write,
@@ -86,6 +87,7 @@ def _register_all(srv: FastMCP) -> None:  # noqa: PLR0915 — one registration p
     srv.tool(name="wiki_ingest")(wiki_ingest)
     srv.tool(name="wiki_index")(wiki_index)
     srv.tool(name="wiki_organize")(wiki_organize)
+    srv.tool(name="wiki_purge")(wiki_purge)
     srv.tool(name="memory_add")(memory_add)
     srv.tool(name="memory_search")(memory_search)
     srv.tool(name="memory_synthesize")(memory_synthesize)

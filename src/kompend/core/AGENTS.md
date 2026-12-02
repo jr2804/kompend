@@ -56,6 +56,8 @@ other kompend subsystems build on.
 | `config/AGENTS.md` | Configuration system — resolution, precedence, TOML schema |
 | `models/AGENTS.md` | Data models — enums, elements, chunks, structured data, trees, wiki, citations |
 | `pipeline/AGENTS.md` | Pipeline orchestration — orchestrator, config, state, ingest |
+| `purge/AGENTS.md` | Derived-state removal — the targets a purge may remove, and what it keeps |
+| `purge/AGENTS.md` | Derived-state removal — the purge targets and what each one removes |
 | `resolution/AGENTS.md` | Programmatic Tier 3 resolution — entity registry, cross-reference checker |
 | `cache/AGENTS.md` | Content-addressed cache store |
 | `store/AGENTS.md` | Single non-vector SQLite store (`.kompend/kompend.db`) — schema, connection, clean-cut policy |

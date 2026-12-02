@@ -34,6 +34,7 @@ Arguments organized by domain/command group:
 | `init.py` | Init subcommand arguments | `/kompend init` sub-app |
 | `gitignore.py` | Vault `.gitignore` command arguments | `/kompend gitignore` |
 | `memory.py` | Memory command group arguments | `/kompend memory` sub-app |
+| `purge.py` | Derived-state removal selectors | `/kompend purge` |
 
 ### Naming conventions
 

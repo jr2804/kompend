@@ -129,6 +129,47 @@ nowhere else. See [Wiki Structure](./wiki-structure.md#version-control) for the
 commit/optional/never decision per artifact. The MCP equivalent is
 `wiki_gitignore`.
 
+## `kompend purge`
+
+Remove the derived state a vault accumulated, so the vault can be rebuilt
+from its sources.
+
+```text
+kompend purge [--sources] [--cache] [--pages] [--embeddings] [--memory] [--logs] [--all] [--dry-run] [--yes] [--json]
+```
+
+| Option | Effect |
+|--------|--------|
+| `--sources` | Parse cache, extracted figures, references, per-source tier state |
+| `--cache` | Cached model answers and chunks |
+| `--pages` | Compiled pages, wiki snapshot, provenance, review drafts |
+| `--embeddings` | Vector index over the compiled wiki (`kompend index` rebuilds it) |
+| `--memory` | Query memory: the log and its semantic index |
+| `--logs` | Run history, stage ledger, lint history |
+| `--all` | Every layer above |
+| `--dry-run` | Print the plan and remove nothing |
+| `--yes` | Confirm the removal |
+| `--json` | Machine-readable report |
+
+Without `--yes` the command refuses with a usage error — a removal is never
+implicit. Sources, attachments, configuration and the agent notebook are
+never removed, and the `attachment_manifest` rows stay: a tombstone there
+records a user removal, not derived state.
+
+What a target costs is stated before it runs: `--sources` discards the tags
+and attributes stored with the parsed documents, `--cache` makes the next
+compile ask the model again, `--pages` discards review drafts, and
+`--memory` discards the semantic index, which has no rebuild path.
+Removing the tier state makes every source look un-indexed, so the next
+compile starts over.
+
+The running command's own run log is held back — it is still being written —
+so `--logs` removes the other run logs and keeps that one. A path that
+another process holds open is reported as kept instead of aborting the purge;
+the command then exits 1 and names the paths it could not remove.
+
+The MCP equivalent is `wiki_purge`.
+
 ## `kompend config`
 
 Inspect and manage configuration files.
