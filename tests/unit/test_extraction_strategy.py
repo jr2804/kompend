@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -37,7 +38,7 @@ from kompend.compilation.two_phase import (
     context_safety_tokens,
     tokens_to_chars,
 )
-from kompend.core.cache.store import make_cache_key
+from kompend.core.cache.store import CacheStore, make_cache_key
 from kompend.core.config._configs import (
     EmbeddingConfig,
     ExtractionStrategy,
@@ -48,7 +49,7 @@ from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError, OutputBudgetExceeded
 from kompend.core.utils.tokens import estimate_tokens
 from kompend.llm.context_window import ContextSource, ContextWindow
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for
+from kompend.llm.request_budget import calibrated_density_for
 from tests.conftest import make_tmp_vault
 
 # ── _batch_texts ─────────────────────────────────────────────────────────
@@ -441,8 +442,8 @@ class TestExtractIncrementalHistoryCompaction:
         assert results[1] is not None
         assert results[1].summary == huge
 
-    def test_the_planner_subtracts_the_measured_digest_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The actual thread, not a fixed share, shrinks the next payload."""
+    def test_the_payload_budget_is_stable_regardless_of_digest_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The digest thread lives in planner slack; it never repacks batches."""
         compiler = _make_compiler()
         compiler._config.no_cache = True
 
@@ -460,17 +461,7 @@ class TestExtractIncrementalHistoryCompaction:
         monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent)
         units_module.extract_incremental(compiler, "doc.md", ["one", "two"], "sys")
         full = units_module._extract_char_budget(compiler)
-        with_history = units_module._extract_payload_budget(
-            compiler,
-            [ModelResponse(parts=[TextPart(content="x" * 2_000)])],
-        )
-        assert with_history < full
-        chars_per_token = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
-        tokens = units_module._estimate_history_tokens(
-            [ModelResponse(parts=[TextPart(content="x" * 2_000)])],
-            chars_per_token=chars_per_token,
-        )
-        assert with_history == max(1, full - tokens_to_chars(tokens, chars_per_token=chars_per_token))
+        assert units_module._extract_payload_budget(compiler) == full
 
     def test_progress_is_reported_for_every_batch(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A long document must move the bar inside, not jump at the end."""
@@ -1060,45 +1051,152 @@ class TestAdaptiveBatchSize:
 
 
 class TestThreadPricedPayload:
-    """The digest thread is priced against the window, never the learned cap.
+    """The digest thread lives in planner slack, never in the batch budget.
 
-    Run 7f0c2b1b halved the cap to 14 136 characters while the thread already
-    cost 13 322 of them, so the payload fell to 814 characters and the next
-    halving left 1: the rest of the source went out as single-character
-    batches that still failed. Halving a cap means "send less in one batch";
-    subtracting the thread from the halved cap counts it twice.
+    A learned cap is a size the model could not answer - halving it already
+    means "send less". The digest thread must not shrink that cap, and it must
+    not shrink the window budget either: batch packing is a function of source
+    and config, so the ``extract`` cache key stays stable across runs.
     """
 
     def test_the_thread_does_not_shrink_the_learned_cap(self) -> None:
         compiler = _make_big_window_compiler()
         compiler._extract_char_cap = 8_000
-        history = _history_of("x" * 3_000)
 
-        budget = units_module._extract_payload_budget(compiler, history)
+        budget = units_module._extract_payload_budget(compiler)
 
-        assert budget == 8_000, "the cap sizes the batch; the thread does not eat into it"
-        assert history, "a thread with room to spare is kept"
+        assert budget == 8_000
 
-    def test_a_thread_the_window_cannot_hold_still_shrinks_the_payload(self) -> None:
+    def test_the_window_budget_is_stable_across_thread_growth(self) -> None:
         compiler = _make_big_window_compiler()
-        window_chars = units_module._extract_window_chars(compiler)
-        thread_chars = 10_000
-        history = _history_of("x" * thread_chars)
+        before = units_module._extract_payload_budget(compiler)
+        history = _history_of("x" * 10_000)
+        units_module._compact_history_inplace(
+            history,
+            units_module._digest_thread_tokens(compiler),
+            chars_per_token=calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or ""),
+        )
+        after = units_module._extract_payload_budget(compiler)
+        assert after == before
 
-        budget = units_module._extract_payload_budget(compiler, history)
 
-        assert budget == window_chars - thread_chars
+class TestStableExtractionPacking:
+    """Extraction batch packing is stable, so cache keys stay reusable.
 
-    def test_a_thread_that_leaves_no_room_is_dropped_not_the_batch(self) -> None:
+    The ``extract`` cache is keyed by the batch text. If the payload budget
+    moves with the digest thread, measured density, or measured throughput,
+    the same source repacks into different batches on the next run and every
+    row misses (run 38e2b7b9: 339 cached rows, one hit). The digest thread
+    lives in the request planner's slack; the payload budget is therefore a
+    function of source/config windowing, not of thread growth.
+    """
+
+    def test_payload_budget_ignores_digest_thread_growth(self) -> None:
         compiler = _make_big_window_compiler()
-        compiler._extract_char_cap = 8_000
-        window_chars = units_module._extract_window_chars(compiler)
-        history = _history_of("x" * (window_chars + 1_000))
+        before = units_module._extract_payload_budget(compiler)
+        for size in (1_000, 10_000, 100_000, 1_000_000):
+            history = _make_history(size)
+            units_module._compact_history_inplace(
+                history,
+                units_module._digest_thread_tokens(compiler),
+                chars_per_token=calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or ""),
+            )
+            assert units_module._extract_payload_budget(compiler) == before
 
-        budget = units_module._extract_payload_budget(compiler, history)
+    def test_batch_packing_is_independent_of_digest_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _make_compiler()
+        compiler._config.no_cache = True
+        seen_batches: list[list[str]] = []
 
-        assert budget == 8_000, "a sub-floor batch cannot be answered - the thread goes instead"
-        assert history == []
+        class _StubAgent:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(
+                self,
+                deps: object,
+                message_history: list[ModelMessage] | None = None,
+            ) -> tuple[ExtractionOutput, list[ModelMessage]]:
+                seen_batches.append([str(getattr(deps, "text", ""))])
+                return ExtractionOutput(summary="s" * 3_000, entities=[], concepts=[], tags=[]), []
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent)
+        texts = [f"block-{i} " + ("x" * 200) for i in range(12)]
+        units_module.extract_incremental(compiler, "doc.md", ["\n".join(texts)], "sys", texts=texts)
+        assert seen_batches
+        compiler2 = _make_compiler()
+        compiler2._config.no_cache = True
+        seen2: list[list[str]] = []
+
+        class _StubAgent2:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(
+                self,
+                deps: object,
+                message_history: list[ModelMessage] | None = None,
+            ) -> tuple[ExtractionOutput, list[ModelMessage]]:
+                seen2.append([str(getattr(deps, "text", ""))])
+                return ExtractionOutput(summary="s" * 3_000, entities=[], concepts=[], tags=[]), []
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent2)
+        units_module.extract_incremental(compiler2, "doc.md", ["\n".join(texts)], "sys", texts=texts)
+        assert seen2 == seen_batches
+
+    def test_covered_texts_survive_repacking(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """A text extracted in one packing is reused when the next run repacks.
+
+        Batch boundaries move with calibration and learned caps, so the batch
+        cache key misses on a repack. The per-text coverage ledger
+        (`_EXTRACT_TEXT_LAYER`) points every extracted text at the `extract` row
+        that holds its result, so a later run loads the result instead of
+        re-sending the text.
+        """
+        cache = CacheStore(tmp_path / "cache")
+        compiler = _make_compiler()
+        compiler._cache_store = cache
+        compiler._config.no_cache = False
+        calls: list[str] = []
+
+        class _StubAgent:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(
+                self,
+                deps: object,
+                message_history: list[ModelMessage] | None = None,
+            ) -> tuple[ExtractionOutput, list[ModelMessage]]:
+                calls.append(str(getattr(deps, "text", "")))
+                return ExtractionOutput(summary="s" * 3_000, entities=[], concepts=[], tags=[]), []
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent)
+        texts = [f"block-{i} " + ("x" * 120) for i in range(6)]
+        units_module.extract_incremental(compiler, "doc.md", ["\n".join(texts)], "sys", texts=texts)
+        assert calls
+
+        compiler2 = _make_compiler()
+        compiler2._cache_store = cache
+        compiler2._config.no_cache = False
+        compiler2._extract_char_cap = max(200, (len(texts[0]) + 1) * 2)
+        calls2: list[str] = []
+
+        class _StubAgent2:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(
+                self,
+                deps: object,
+                message_history: list[ModelMessage] | None = None,
+            ) -> tuple[ExtractionOutput, list[ModelMessage]]:
+                calls2.append(str(getattr(deps, "text", "")))
+                return ExtractionOutput(summary="s" * 3_000, entities=[], concepts=[], tags=[]), []
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent2)
+        units_module.extract_incremental(compiler2, "doc.md", ["\n".join(texts)], "sys", texts=texts)
+        assert calls2 == []
 
 
 class TestExtractionFailurePolicy:
@@ -1171,66 +1269,6 @@ class TestExtractionFailurePolicy:
                 raise exc
 
         monkeypatch.setattr(units_module, "ExtractionAgent", _FailingAgent)
-
-
-class TestHistoryAwarePayloadBudget:
-    """The incremental batch budget prices the threaded history (knox-egxf).
-
-    Every request carries the new payload AND the threaded conversation, but
-    the window budget sizes only the payload — a long document's thread grew
-    past the window (101849 tokens) even though every batch "fit". The
-    payload shrinks by the history estimate so payload + history stays inside
-    usable, measured with the same calibrated density the budget is built
-    from. Content is never cropped: a smaller payload packs the source
-    across more batches. The thread is priced against the window, not against
-    the learned batch cap: halving the cap already says "send less", and
-    subtracting the thread from the halved cap counts it twice.
-    """
-
-    def test_empty_history_keeps_the_window_budget(self) -> None:
-        compiler = _make_big_window_compiler()
-        assert units_module._extract_payload_budget(compiler, []) == units_module._extract_char_budget(compiler)
-
-    def test_history_shrinks_the_payload_by_its_own_estimate(self) -> None:
-        compiler = _make_big_window_compiler()
-        history = _make_history(20_000)
-        cpt = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
-        history_tokens = _estimate_history_tokens(history, chars_per_token=cpt)
-        assert history_tokens > 0
-        window_budget = units_module._extract_char_budget(compiler)
-        payload = units_module._extract_payload_budget(compiler, history)
-        assert payload == window_budget - tokens_to_chars(history_tokens, chars_per_token=cpt)
-
-    def test_payload_plus_history_stays_inside_usable(self) -> None:
-        compiler = _make_big_window_compiler()
-        llm = compiler._config.llm
-        cpt = calibrated_density_for(llm, compiler._usage_tracker, compiler._model or "")
-        history = _make_history(20_000)
-        payload = units_module._extract_payload_budget(compiler, history)
-        history_tokens = _estimate_history_tokens(history, chars_per_token=cpt)
-        budget = RequestBudget(
-            window=compiler._context_window,
-            reserved={"system": compiler._extract_system_tokens},
-            utilization=llm.request_utilization,
-        )
-        assert chars_to_tokens(payload, chars_per_token=cpt) + history_tokens <= budget.content_tokens
-
-    def test_a_thread_bigger_than_the_window_is_dropped_not_the_batch(self) -> None:
-        """A thread that leaves no room costs the thread, never the batch.
-
-        Returning 1 character made run 7f0c2b1b send single-character batches
-        for the rest of the source, each still too big for the answer it
-        provoked. The thread is cross-batch context and the extraction it
-        summarises is already recorded, so the batch keeps its size and the
-        thread goes.
-        """
-        compiler = _make_big_window_compiler()
-        history = _make_history(1_000_000)
-
-        payload = units_module._extract_payload_budget(compiler, history)
-
-        assert payload == units_module._extract_char_budget(compiler)
-        assert history == []
 
 
 def _schema_failure() -> BaseException:

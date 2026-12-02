@@ -8,6 +8,7 @@ orchestration in :mod:`flow` stays readable.
 from __future__ import annotations
 
 import hashlib
+from typing import Final
 
 from pydantic_ai.messages import ModelMessage
 
@@ -40,7 +41,7 @@ from kompend.core.models.enums import CacheDeps
 from kompend.core.text.windows import split_text_windows
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
 from kompend.llm.format import encode_payload
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for, time_bounded_chars, tokens_to_chars
+from kompend.llm.request_budget import RequestBudget, calibrated_density_for, sizing_density
 from kompend.logging import get_logger
 
 #: Failure kinds that say "this request was too much to answer", not "this
@@ -59,7 +60,13 @@ _ANSWER_RETRIES: frozenset[AgentFailureKind] = frozenset({AgentFailureKind.OUTPU
 
 #: Answer tokens assumed before the cost model has measured a call. Small on
 #: purpose: it is a placeholder for "leave room for an answer", not a target.
-_DEFAULT_ANSWER_TOKENS: int = 512
+#: Cache layer mapping one extracted text to the `extract` row that holds
+#: its result. Batches are packed under a budget that calibration and the
+#: learned cap may move, so the batch key of a text is not stable across
+#: runs; the text itself is (run 38e2b7b9: 339 `extract` rows, one hit).
+_EXTRACT_TEXT_LAYER: Final[str] = "extract_text"
+#: Dependency names a pointer row may carry — the batch dependency set, no more.
+_BATCH_DEP_NAMES: Final[frozenset[str]] = frozenset({CacheDeps.SOURCE_TEXT, CacheDeps.CHUNK_SIZE_MIN, CacheDeps.CHUNK_SIZE_MAX, CacheDeps.MODEL})
 
 logger = get_logger(__name__)
 
@@ -167,45 +174,47 @@ def extract_incremental(
 ) -> tuple[list[Extraction | None], bool]:
     """Run extraction with message_history threading between batches.
 
-    Per-batch cache is checked first — cached batches skip the LLM call
-    entirely. Only uncached batches are sent to the model, and the
-    message history threads between consecutive uncached batches.
+    Texts an earlier run already extracted are never sent again. Each
+    finished batch records, per text it covered, the `extract` row that
+    holds the result (`_EXTRACT_TEXT_LAYER`); a later run loads those
+    results and packs only the uncovered texts. The batch cache stays the
+    fast path for a run that packs exactly as the last one did. Only
+    uncovered batches are sent to the model, and the message history
+    threads between them.
 
     History threading: consecutive batches share a digest of the results
-    already extracted, never the previous batch's raw prompt. Cache hits and
-    misses append the same one-line response, so the thread shape does not
-    depend on which batches were cached. The digest is compacted against the
-    shared request planner's history allowance, and
-    :func:`_extract_payload_budget` prices the actual thread before packing
-    the next batch. Without this, long documents fill the window with echoes
-    and the model returns empty (``finish_reason: stop``, no content).
+    already extracted, never the previous batch's raw prompt. Cache hits,
+    covered texts and misses append the same one-line digest, so the thread
+    shape does not depend on which batches were cached. The digest lives in
+    the request planner's own slack (:func:`_digest_thread_tokens`), so the
+    batch budget never depends on it. Without this, long documents fill the
+    window with echoes and the model returns empty (``finish_reason:
+    stop``, no content).
 
     *texts*, when given, are the source's text blocks the batches were packed
     from. A provider overflow then re-plans only the texts not yet extracted
     against the lowered window: the results and the threaded history so far
     are kept, and no text is sent twice.
 
-    *progress* is called after every finished batch (cached ones
-    included) so the bar moves with the work.
+    *progress* is called after every finished batch (covered and cached
+    ones included) so the bar moves with the work.
     """
     compaction_threshold = _digest_thread_tokens(compiler)
     chars_per_token = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
     # A size correction is evidence about one source, relearned per document:
     # a single transient timeout must not halve every later request in the run.
     compiler._extract_char_cap = None
-    results: list[Extraction | None] = []
-    history: list[ModelMessage] = []
     agent: ExtractionAgent | None = None
-    # The unit of work is a text, not a batch: only a text list lets a re-plan
-    # split the batch that overflowed without dropping or repeating content.
-    pending: list[str] = list(texts) if texts is not None else list(batches_list)
+    pending, results, history = _seed_incremental_state(compiler, source, batches_list, texts, compaction_threshold, chars_per_token)
     #: Text hashes whose answer already misbehaved once; the second time the
     #: batch is recorded as failed instead of retried.
     retried_answers: set[str] = set()
     while pending:
         # Without the unbatched texts there is no text grouping to recover:
         # keep the batches the caller already packed.
-        groups = _text_groups(pending, _extract_payload_budget(compiler, history)) if texts is not None else [[batch] for batch in pending]
+        groups = _text_groups(pending, _extract_payload_budget(compiler)) if texts is not None else [[batch] for batch in pending]
+        #: Results that stand before this pass; the pass reports its batches on top of them.
+        settled = len(results)
         extracted = 0
         #: Texts still to extract after the batch cap was halved. ``None``
         #: means this pass finished normally.
@@ -222,6 +231,7 @@ def extract_incremental(
                         logger.info("TwoPhase: extraction cache hit for '%s' batch %d", source, batch_idx)
                         extraction = Extraction.from_dict(cached)
                         results.append(extraction)
+                        _record_covered_texts(compiler, group, extract_deps)
                         # Inject a synthetic summary of the cached result so the
                         # next uncached batch sees coherent cross-batch context
                         # (otherwise the agent loses the document thread).
@@ -229,7 +239,7 @@ def extract_incremental(
                         _compact_history_inplace(history, compaction_threshold, chars_per_token=chars_per_token)
                         extracted += len(group)
                         if progress is not None:
-                            progress(len(results), len(groups), "")
+                            progress(len(results), settled + len(groups), "")
                         continue
                     logger.info(
                         "TwoPhase: extraction cache miss for '%s' batch %d (text_hash=%.16s)",
@@ -273,6 +283,7 @@ def extract_incremental(
                     _compact_history_inplace(history, compaction_threshold, chars_per_token=chars_per_token)
                     if not compiler._config.no_cache:
                         compiler._cache_store.set("extract", extract_deps, result.to_dict())
+                        _record_covered_texts(compiler, group, extract_deps)
                     results.append(result)
                 except LLMContextOverflowError:
                     # The batch did not fit the provider's window. The re-plan
@@ -313,7 +324,7 @@ def extract_incremental(
                     results.append(None)
                 extracted += len(group)
                 if progress is not None:
-                    progress(len(results), len(groups), "")
+                    progress(len(results), settled + len(groups), "")
                 if compiler._batch_tracker.should_stop():
                     return results, True
         except LLMContextOverflowError as exc:
@@ -328,10 +339,38 @@ def extract_incremental(
             # is still bigger than the new cap is windowed instead of re-sent.
             # The history it threads with is priced in, or the re-split text
             # still overflows once the thread is attached.
-            pending = _fit_texts(replan, _extract_payload_budget(compiler, history))
+            pending = _fit_texts(replan, _extract_payload_budget(compiler))
             continue
         pending = []
     return results, False
+
+
+def _seed_incremental_state(
+    compiler: TwoPhaseRuntime,
+    source: str,
+    batches_list: list[str],
+    texts: list[str] | None,
+    compaction_threshold: int,
+    chars_per_token: float,
+) -> tuple[list[str], list[Extraction | None], list[ModelMessage]]:
+    """Load covered texts and seed the digest history for an incremental run."""
+    results: list[Extraction | None] = []
+    history: list[ModelMessage] = []
+    pending: list[str] = list(texts) if texts is not None else list(batches_list)
+    if texts is not None and not compiler._config.no_cache:
+        pending, covered = _covered_texts(compiler, pending)
+        results.extend(covered)
+        for extraction in covered:
+            _append_digest(history, extraction, compiler, chars_per_token)
+        _compact_history_inplace(history, compaction_threshold, chars_per_token=chars_per_token)
+        if len(covered) != len(texts):
+            logger.info(
+                "TwoPhase: %d text(s) of '%s' were extracted by an earlier run — %d left",
+                len(texts) - len(pending),
+                source,
+                len(pending),
+            )
+    return pending, results, history
 
 
 def _replan_after_overflow(
@@ -364,7 +403,7 @@ def _replan_after_overflow(
     # The history the re-planned texts thread with travels on every request,
     # so the windowed texts are fit to the payload that leaves room for it.
     # The batch path threads nothing and passes no history.
-    char_budget = _extract_payload_budget(compiler, history or [])
+    char_budget = _extract_payload_budget(compiler)
     fitted = _fit_texts(texts, char_budget)
     logger.info(
         "TwoPhase: re-planned '%s' into %d text window(s) for the %d-token window",
@@ -483,68 +522,37 @@ def _append_digest(
 
 
 def _digest_thread_tokens(compiler: TwoPhaseRuntime) -> int:
-    """Tokens the digest thread may occupy, from the shared request planner.
+    """Tokens the digest thread may occupy: the planner's own slack.
 
-    The thread is retained history, so its share is the window's history
-    allowance (derived from the measured answer reserve) capped by the
-    content the same :class:`RequestBudget` gives the extraction payload.
-    No absolute token count decides it: a larger window gets a larger thread.
+    ``compile.llm.request_utilization`` leaves a share of the usable window
+    unused on purpose; the retained thread lives exactly there, capped by the
+    window's history allowance. The payload is therefore never reduced by the
+    thread, which keeps batch boundaries a function of the source and the
+    config alone — the cache key of a batch is its text, and a budget that
+    moves with the thread re-packs every run (run 38e2b7b9: 339 cached
+    extraction rows, one cache hit; payload 113 095 -> 111 553 -> 106 523 ->
+    105 745 chars as the thread grew). No absolute token count decides it: a
+    larger window gets a larger thread.
     """
     budget = RequestBudget(
         window=compiler._context_window,
         reserved={"system": compiler._extract_system_tokens},
         utilization=compiler._config.llm.request_utilization,
     )
-    return min(compiler._context_window.history_budget, budget.content_tokens)
+    return min(compiler._context_window.history_budget, max(0, budget.available_tokens - budget.content_tokens))
 
 
-def _extract_payload_budget(compiler: TwoPhaseRuntime, history: list[ModelMessage]) -> int:
-    """Character budget for one extraction batch with the thread priced in.
+def _extract_payload_budget(compiler: TwoPhaseRuntime) -> int:
+    """Character budget for one extraction batch, with the thread's room reserved.
 
-    The batch budget sizes only the new payload, but the threaded history
-    travels on every request: a long document's thread grows past the window
-    even though each batch "fits". The history estimate comes from the same
-    density machinery the budget is built from, and the payload shrinks so
-    payload + history stays inside the usable budget. Content is never
-    cropped: a smaller payload packs the source across more batches.
-
-    The thread is priced against the *window*, never against the learned
-    batch cap. Halving the cap means "send less in one batch"; subtracting
-    the thread from the halved cap as well counts it twice. Run 7f0c2b1b did
-    exactly that: a 14136-character cap against a 13322-character thread left
-    814 characters, the next halving left 1, and the remainder of the source
-    went out as single-character batches that still failed.
-
-    When the thread leaves less room than the chunk floor, the thread is
-    dropped rather than the batch: it is cross-batch context, the extraction
-    itself is already recorded, and a sub-floor batch cannot be answered.
+    The digest thread is bounded by :func:`_digest_thread_tokens` to the slack
+    the request planner already leaves unused, so the payload is the full
+    content budget (capped by the learned size) whatever the thread holds.
+    The budget must not depend on the live thread or on a measurement: the
+    ``extract`` cache is keyed by the batch text, and any change to the budget
+    re-packs the source into different batches whose keys match nothing.
     """
-    window_chars = _extract_window_chars(compiler)
-    cap = compiler._extract_char_cap
-    batch_chars = window_chars if cap is None else min(window_chars, cap)
-    if not history:
-        return batch_chars
-    chars_per_token = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
-    history_tokens = _estimate_history_tokens(history, chars_per_token=chars_per_token)
-    history_chars = tokens_to_chars(history_tokens, chars_per_token=chars_per_token)
-    payload = min(batch_chars, window_chars - history_chars)
-    floor = max(1, compiler._budget.chunk_size_min)
-    if payload < floor:
-        logger.info(
-            "TwoPhase: the %d-token digest thread leaves %d chars - dropping the thread, not the batch (floor %d)",
-            history_tokens,
-            max(0, payload),
-            floor,
-        )
-        history.clear()
-        return batch_chars
-    logger.info(
-        "TwoPhase: extract payload %d chars (%d history tokens priced in %d chars)",
-        payload,
-        history_tokens,
-        history_chars,
-    )
-    return payload
+    return _extract_char_budget(compiler)
 
 
 def _extract_char_budget(compiler: TwoPhaseRuntime) -> int:
@@ -570,9 +578,12 @@ def _extract_window_chars(compiler: TwoPhaseRuntime) -> int:
     Content is never cropped: a smaller budget splits the source across more
     batches.
 
-    The window budget is only the *starting* size. A batch that the model
-    cannot answer inside ``compile.llm.request_ceiling_s`` is a size signal too, so
-    :func:`_shrink_extract_budget` lowers this cap for the rest of the run.
+    Packing is deterministic by design: batch boundaries are the extract
+    cache key, so they must not depend on run-measured density or throughput.
+    We size with the configured sizing floor, never a tighter measured fit or
+    a time bound; batches that a model cannot answer in time still shrink
+    through the existing timeout/shrink path, but that learned cap is kept
+    out of stable packing so cache reuse stays sound.
     """
     budget = RequestBudget(
         window=compiler._context_window,
@@ -580,26 +591,52 @@ def _extract_window_chars(compiler: TwoPhaseRuntime) -> int:
         utilization=compiler._config.llm.request_utilization,
     )
     logger.info("TwoPhase: extract budget (%s)", budget.report())
-    chars_per_token = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
-    window_chars = budget.content_chars(chars_per_token)
-    # The window says how much *may* travel; the fit says how much this model
-    # can answer before the ceiling. Both bound the batch, and the time bound is
-    # the one that was missing when every 49k-token batch timed out at 120 s.
-    time_chars = time_bounded_chars(
-        compiler._usage_tracker.throughput(compiler._model),
-        ceiling_s=compiler._timeout,
-        completion_tokens=_expected_answer_tokens(compiler),
-        chars_per_token=chars_per_token,
-    )
-    if time_chars is not None:
-        window_chars = min(window_chars, time_chars)
-    return window_chars
+    chars_per_token = sizing_density(compiler._config.llm.default_chars_per_token)
+    return budget.content_chars(chars_per_token)
 
 
-def _expected_answer_tokens(compiler: TwoPhaseRuntime) -> int:
-    """Typical answer size for this model, or a conservative placeholder."""
-    measured = compiler._usage_tracker.average_completion_tokens(compiler._model)
-    return measured or _DEFAULT_ANSWER_TOKENS
+def _covered_texts(compiler: TwoPhaseRuntime, texts: list[str]) -> tuple[list[str], list[Extraction]]:
+    """Split *texts* into the ones still to extract and the results covering the rest.
+
+    A text is covered when an earlier run recorded the batch that extracted
+    it and that batch's row still resolves — same model unless
+    `cache_ignore_model`, same chunk sizing. The covered results are
+    returned once per batch, in text order; a pointer whose batch is gone
+    leaves its text pending.
+    """
+    pending: list[str] = []
+    covered: list[Extraction] = []
+    seen: set[tuple[tuple[str, str], ...]] = set()
+    for text in texts:
+        pointer = _as_batch_deps(compiler._cache_store.get_dict(_EXTRACT_TEXT_LAYER, _extract_cache_deps(compiler, text)))
+        if pointer is None:
+            pending.append(text)
+            continue
+        key = tuple(sorted(pointer.items()))
+        if key in seen:
+            continue
+        cached = compiler._cache_store.get_dict("extract", pointer)
+        if cached is None:
+            pending.append(text)
+            continue
+        seen.add(key)
+        covered.append(Extraction.from_dict(cached))
+    return pending, covered
+
+
+def _as_batch_deps(value: object) -> dict[str, str] | None:
+    """The batch dependencies a pointer row names, or `None` if it names none."""
+    if not isinstance(value, dict) or CacheDeps.SOURCE_TEXT not in value:
+        return None
+    if not all(name in _BATCH_DEP_NAMES and isinstance(dep, str) for name, dep in value.items()):
+        return None
+    return {str(name): dep for name, dep in value.items()}
+
+
+def _record_covered_texts(compiler: TwoPhaseRuntime, texts: list[str], batch_deps: dict[str, str]) -> None:
+    """Point every text of a finished batch at the row that holds its result."""
+    for text in texts:
+        compiler._cache_store.set(_EXTRACT_TEXT_LAYER, _extract_cache_deps(compiler, text), dict(batch_deps))
 
 
 def _extract_cache_deps(compiler: TwoPhaseRuntime, text: str) -> dict[str, str]:
