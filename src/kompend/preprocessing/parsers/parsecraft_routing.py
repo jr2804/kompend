@@ -16,9 +16,12 @@ Two rules shape it:
   themselves stay exactly what the files say, which is what the parse-cache
   identity is derived from: a probe result must not look like a configured
   routing change, or every vault would re-parse whenever the local machine
-  happens to gain a tool. The probed engine set is narrowed to the engines
-  parsecraft's registry accepts, because a tool no backend declares is a name
-  parsecraft refuses by name.
+  happens to gain a tool. The probed engine set joins the constraints
+  unvalidated, the way parsecraft's own CLI puts it in: the
+  ``routing.engines`` key only knows the backend-level ``required_engine``
+  ids, while a backend may also need an engine per format (liteparse reads
+  an office file through LibreOffice). A written engine list still reaches
+  parsecraft as written, so a name it does not know stays a config error.
 * **kompend's one policy value stays a default, not a fork.** A wiki build is
   best-effort extraction, so the fallback depth is 3 (``max_passes``) rather
   than parsecraft's fail-loud 1. It is injected at the default layer, so a user
@@ -53,11 +56,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Final
 
-from parsecraft.backends import default_registry
 from parsecraft.cli.config import ParsecraftConfig, RoutingSettings, build_engine, config_scope
 from parsecraft.config import ConfigLayer
 from parsecraft.environment import EnvironmentInfo
@@ -170,21 +171,24 @@ def constraints_for(
     read from the settings. The host-fact keys are resolved one by one, because
     two of them change eligibility in ways silence would hide:
 
-    * ``engines`` gates every backend that requires an external tool
-      (``pandoc``, ``tesseract``), so an unwritten key must carry the probe's
-      set; an explicitly empty list stays empty. The probe's set is narrowed
-      to the engines parsecraft's registry accepts — a tool no backend
-      declares is a name parsecraft refuses outright.
+    * ``engines`` gates every backend that needs an external tool, so an
+      unwritten key must carry the probe's set; a written list stays exactly
+      as written. The written list is what parsecraft validates, so a name it
+      does not know stays a config error. The probed set is a host fact and
+      joins the constraints unvalidated — the way parsecraft's own CLI puts it
+      in (``constraints_from_environment``). A format-scoped engine has to
+      arrive this way: the liteparse backend needs LibreOffice to read an
+      office file, and ``libreoffice`` is not in the vocabulary of the
+      ``routing.engines`` key, whose accepted names are the backend-level
+      ``required_engine`` ids alone.
     * ``allow_ocr`` is ``None`` when unwritten and ``routing_constraints``
       omits it rather than deriving it, leaving ``RoutingConstraints``' own
       ``True``.
     """
     routing = config.routing
-    engines = list(routing.engines) if config.was_written("engines") else _probe_engines(environment)
     allow_ocr = routing.allow_ocr if config.was_written("allow_ocr") else bool(environment.ocr_backends)
-    return routing.model_copy(
+    constraints = routing.model_copy(
         update={
-            "engines": engines,
             "allow_ocr": allow_ocr,
             "vram_budget_gb": routing.vram_budget_gb if config.was_written("vram_budget_gb") else environment.vram_budget_gb,
             "gpu_usable": routing.gpu_usable if config.was_written("gpu_usable") else environment.gpu_usable,
@@ -195,30 +199,6 @@ def constraints_for(
         cached_assets=cached_assets,
         offline=config.offline,
     )
-
-
-def _probe_engines(environment: EnvironmentInfo) -> list[str]:
-    """The probed engines parsecraft's registry can accept.
-
-    A tool no backend declares is not a gate parsecraft can honour — it is a
-    name parsecraft refuses. The probe keeps what the host has; this keeps
-    what parsecraft can use.
-    """
-    accepted = _accepted_engine_ids()
-    return sorted(engine for engine in environment.engines if engine in accepted)
-
-
-@lru_cache(maxsize=1)
-def _accepted_engine_ids() -> frozenset[str]:
-    """The engine ids parsecraft's own registry accepts.
-
-    The host probe reports the external tools a machine has; parsecraft's
-    validator accepts only the engines a backend declares it needs. The two
-    disagree in parsecraft 2026.12.1: the probe reports ``libreoffice``
-    (the liteparse backend lists it as a format engine) while the registry
-    declares only ``pandoc`` and ``tesseract``, so forwarding the probe
-    verbatim raises ``ConfigError`` on every parse.
-    """
-    return frozenset(
-        descriptor.capabilities.required_engine for descriptor in default_registry.list_backends() if descriptor.capabilities.required_engine is not None
-    )
+    if not config.was_written("engines"):
+        constraints = constraints.model_copy(update={"engines": constraints.engines | frozenset(environment.engines)})
+    return constraints

@@ -70,7 +70,7 @@ def test_backend_options_are_merged_over_the_derived_ones() -> None:
     settings = ParsecraftConfig(routing=RoutingSettings(backend_options={"liteparse": {"extract_images": False, "extra": 1}}))
     parser = ParsecraftParser(parsecraft_config=ParsecraftRoutingConfig.from_settings(settings))
 
-    options = parser._backend_options()  # noqa: SLF001 — the merged options are the contract
+    options = parser._backend_options("application/pdf")  # noqa: SLF001 — the merged options are the contract
 
     assert options["liteparse"]["extract_images"] is False
     assert options["liteparse"]["extra"] == 1

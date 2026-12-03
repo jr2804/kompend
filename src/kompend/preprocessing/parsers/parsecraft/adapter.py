@@ -146,6 +146,10 @@ class ParsecraftParser:
             formats={media_type},
             cached_assets=environment.cached_assets,
         )
+        # The per-backend options are the constraints' own field; a dict built
+        # here and never copied in would stop at this method instead of
+        # reaching the backend constructors.
+        constraints = constraints.model_copy(update={"backend_options": self._backend_options(media_type)})
 
         source = SourceDocument(uri=source_file.resolve().as_uri())
         with config_scope(self.parsecraft_settings().settings):
@@ -305,8 +309,12 @@ class ParsecraftParser:
             DOCLING_THREADS_ENV,
         )
 
-    def _backend_options(self) -> dict[str, dict[str, str | int | float | bool]]:
+    def _backend_options(self, media_type: str) -> dict[str, dict[str, str | int | float | bool]]:
         """Per-backend constructor options for parsecraft, or ``{}`` when all default.
+
+        The dict is handed to ``RoutingConstraints.backend_options`` - that field
+        is what the pipeline forwards to the backend constructors, so an option
+        that only lives in this method would never leave kompend.
 
         Only non-default values are injected: parsecraft hashes this dict verbatim
         into the conversion-cache key, so passing ``effort="flash"`` would key
@@ -314,20 +322,22 @@ class ParsecraftParser:
         conversion cache on upgrade. The same reasoning covers
         ``extract_vector_graphics``, whose backend default is unset.
 
-        ``liteparse.extract_images`` is DERIVED from the image mode, not a knob
-        of its own: a run that stores figures needs the backend to emit them,
-        and the default backend for a text PDF is liteparse, so leaving the
-        option unset is what made the whole figure pipeline look broken for a
-        document that routes natively (issue pc-65e fixed it upstream; this is
-        the consumer side). Asking for figures while storing none would pay the
-        engine's crop cost for nothing, hence the mode is the only input.
+        ``liteparse.extract_images`` is DERIVED from the image mode and the source
+        format, never a knob of its own: a run that stores figures needs the
+        backend to emit them, and liteparse crops nothing unless asked. The
+        format gate is what keeps the option honest — a Markdown or text source,
+        which liteparse never reads, carries no dead option into the cache key,
+        and no warning about an option nobody could have applied. It is
+        deliberately *not* narrowed to the backend that wins this page:
+        liteparse may still take over on a fallback pass, and that pass needs
+        the crops just as much.
 
         The user's ``[routing] backend_options`` (parsecraft's config) are merged
         over the derived ones — an explicit user option wins over the derived
         default for the same key.
         """
         options: dict[str, dict[str, str | int | float | bool]] = {}
-        if self._images.enabled:
+        if self._images.enabled and _serves_format("liteparse", media_type):
             options.setdefault("liteparse", {})["extract_images"] = True
         for backend, backend_options in self.parsecraft_settings().routing.backend_options.items():
             merged = options.setdefault(backend, {})
@@ -349,8 +359,13 @@ class ParsecraftParser:
         misconfiguration, and warning on it would bury the case that matters in
         per-file noise. A backend that *can* read the format but did not run is
         the signal.
+
+        Only options the user wrote are reported. A kompend-derived option
+        (``liteparse.extract_images``) losing to a preferred reader is the
+        routing working, not a misconfiguration, so it must not raise a warning
+        on every office document read in process.
         """
-        requested = self._backend_options()
+        requested = self.parsecraft_settings().routing.backend_options
         if not requested:
             return
         executed = {name.strip() for name in winners.split(",") if name.strip()}
@@ -515,8 +530,10 @@ class ParsecraftParser:
 def _serves_format(backend_name: str, media_type: str) -> bool:
     """Whether a registered backend declares support for this media type.
 
-    Used to keep the ignored-option warning actionable: a backend that cannot
-    read the format was never going to run, so its silence is expected.
+    Used for two decisions: whether a derived backend option belongs on this
+    source at all (a format liteparse cannot read needs no crop flag), and
+    whether the ignored-option warning is actionable (a backend that cannot read
+    the format was never going to run, so its silence is expected).
     """
     for descriptor in default_registry.list_backends():
         if descriptor.name == backend_name:

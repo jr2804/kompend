@@ -882,7 +882,7 @@ class TestEffortIsABackendOption:
     def test_effort_reaches_backend_options_verbatim(self) -> None:
         _adapter()
         parser = _routing_parser(backend_options={"mineru": {"effort": "high"}})
-        assert parser._backend_options() == {"mineru": {"effort": "high"}}
+        assert parser._backend_options("application/pdf") == {"mineru": {"effort": "high"}}
 
     def test_effort_changes_the_cache_identity(self) -> None:
         """The option dict is part of the fingerprint, so a vault that raised
@@ -904,7 +904,7 @@ class TestEffortIsABackendOption:
         """
         _adapter()
         parser = _routing_parser(backend_options={"mineru": {"effort": "ULTRA"}})
-        assert parser._backend_options() == {"mineru": {"effort": "ULTRA"}}
+        assert parser._backend_options("application/pdf") == {"mineru": {"effort": "ULTRA"}}
 
 
 class TestOcrWiring:
@@ -1025,12 +1025,12 @@ class TestBackendOptions:
 
     def test_no_options_when_everything_is_default(self) -> None:
         adapter = _adapter()
-        assert adapter.ParsecraftParser()._backend_options() == {}
+        assert adapter.ParsecraftParser()._backend_options("application/pdf") == {}
 
     def test_a_user_option_passes_through_verbatim(self) -> None:
         """Parsecraft owns the option names, so kompend forwards them unchanged."""
         parser = _routing_parser(backend_options={"mineru": {"effort": "high"}})
-        assert parser._backend_options() == {"mineru": {"effort": "high"}}
+        assert parser._backend_options("application/pdf") == {"mineru": {"effort": "high"}}
 
     def test_two_backends_land_in_one_dict(self) -> None:
         parser = _routing_parser(
@@ -1039,7 +1039,7 @@ class TestBackendOptions:
                 "liteparse": {"extract_vector_graphics": True},
             }
         )
-        assert parser._backend_options() == {
+        assert parser._backend_options("application/pdf") == {
             "mineru": {"effort": "xhigh"},
             "liteparse": {"extract_vector_graphics": True},
         }
@@ -1053,13 +1053,16 @@ class TestBackendOptions:
         while storing none would pay the crop cost for nothing.
         """
         adapter = _adapter()
+        pdf = "application/pdf"
         file_mode = adapter.ParsecraftParser(images_dir=tmp_path, image_mode=ImageMode.FILE)
-        assert file_mode._backend_options() == {"liteparse": {"extract_images": True}}
+        assert file_mode._backend_options(pdf) == {"liteparse": {"extract_images": True}}
         base64_mode = adapter.ParsecraftParser(images_dir=tmp_path, image_mode=ImageMode.BASE64)
-        assert base64_mode._backend_options() == {"liteparse": {"extract_images": True}}
-        assert adapter.ParsecraftParser(images_dir=tmp_path, image_mode=ImageMode.NONE)._backend_options() == {}
+        assert base64_mode._backend_options(pdf) == {"liteparse": {"extract_images": True}}
+        assert adapter.ParsecraftParser(images_dir=tmp_path, image_mode=ImageMode.NONE)._backend_options(pdf) == {}
         # No cache directory means no place to put a crop, so none is requested.
-        assert adapter.ParsecraftParser(images_dir=None, image_mode=ImageMode.FILE)._backend_options() == {}
+        assert adapter.ParsecraftParser(images_dir=None, image_mode=ImageMode.FILE)._backend_options(pdf) == {}
+        # A format liteparse never reads gets no option: it would never run.
+        assert file_mode._backend_options("text/markdown") == {}
 
     def test_a_user_option_wins_over_the_derived_image_flag(self, tmp_path: Path) -> None:
         """``[routing.backend_options]`` is the escape hatch, not a casualty."""
@@ -1069,24 +1072,48 @@ class TestBackendOptions:
             image_mode=ImageMode.FILE,
             parsecraft_config=_routing(backend_options={"liteparse": {"extract_images": False}}),
         )
-        assert parser._backend_options() == {"liteparse": {"extract_images": False}}
+        assert parser._backend_options("application/pdf") == {"liteparse": {"extract_images": False}}
 
     def test_options_reach_the_constraints(self, parser: Any, markdown_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """End-to-end: the built dict must be handed to ``constraints_for``."""
+        """End-to-end: the built dict must reach the constraints ``execute`` runs.
+
+        ``constraints.backend_options`` is the field the pipeline forwards to the
+        backend constructors, so a dict that only reaches this module would stop
+        one step before the backend that consumes it.
+        """
         adapter = _adapter()
         seen: list[object] = []
-        real = adapter.constraints_for
+        real = adapter.conversion.execute_with_judge
 
-        def spy(config: object, environment: object, **kwargs: Any) -> Any:
-            constraints = real(config, environment, **kwargs)
-            seen.append(constraints.backend_options)
-            return constraints
+        def spy(analysis: object, registry: object, constraints: Any, source: object, **kwargs: Any) -> Any:
+            seen.append(dict(constraints.backend_options))
+            return real(analysis, registry, constraints, source, **kwargs)
 
-        monkeypatch.setattr(adapter, "constraints_for", spy)
+        monkeypatch.setattr(adapter.conversion, "execute_with_judge", spy)
         parser.parse(markdown_file)
         assert seen[-1] == {}
         _routing_parser(backend_options={"mineru": {"effort": "high"}}).parse(markdown_file)
         assert seen[-1] == {"mineru": {"effort": "high"}}
+
+    def test_the_derived_image_option_reaches_the_constraints(
+        self,
+        tmp_path: Path,
+        markdown_file: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The derived option is applied for real, not just used for a warning."""
+        adapter = _adapter()
+        seen: list[object] = []
+        real = adapter.conversion.execute_with_judge
+
+        def spy(analysis: object, registry: object, constraints: Any, source: object, **kwargs: Any) -> Any:
+            seen.append(dict(constraints.backend_options))
+            return real(analysis, registry, constraints, source, **kwargs)
+
+        monkeypatch.setattr(adapter, "_serves_format", lambda name, media_type: True)
+        monkeypatch.setattr(adapter.conversion, "execute_with_judge", spy)
+        adapter.ParsecraftParser(images_dir=tmp_path, image_mode=ImageMode.FILE).parse(markdown_file)
+        assert seen[-1] == {"liteparse": {"extract_images": True}}
 
 
 class TestEnginesWiring:
@@ -1122,26 +1149,38 @@ class TestEnginesWiring:
 
         monkeypatch.setattr(adapter, "constraints_for", spy)
         parser.parse(markdown_file)
-        # No `[routing] engines` in the config, so kompend's probed set fills in -
-        # narrowed to the engines parsecraft's registry accepts.
+        # No `[routing] engines` in the config, so kompend's probed set fills in.
         probed = parser._ensure_environment().engines
-        accepted = _routing_module()._accepted_engine_ids()
-        assert seen[-1] == frozenset(engine for engine in probed if engine in accepted)
+        assert seen[-1] == frozenset(probed)
         _routing_parser(engines=["tesseract"]).parse(markdown_file)
         assert seen[-1] == frozenset({"tesseract"})
 
-    def test_a_probed_engine_parsecraft_cannot_accept_is_not_forwarded(self) -> None:
-        """Parsecraft 2026.12.1 refuses an engine its registry does not declare.
+    def test_a_probed_engine_reaches_the_constraints_unvalidated(self) -> None:
+        """A format-scoped engine is a host fact, not a config name.
 
-        The probe reports the tools the host has; forwarding one that no
-        backend declares would make every parse fail with a ConfigError
-        ("routing.engines: unknown name 'libreoffice'").
+        parsecraft's ``routing.engines`` key only knows the backend-level
+        ``required_engine`` ids, so a name like ``libreoffice`` cannot be
+        written there - but the liteparse backend needs it to read an office
+        file. The probed set joins the constraints without that validation,
+        the way parsecraft's own CLI puts it in.
         """
         routing = _routing_module()
         config = routing.load_parsecraft_config([])
         environment = EnvironmentInfo(engines=frozenset({"libreoffice", "pandoc"}))
         constraints = routing.constraints_for(config, environment, formats={"text/markdown"})
-        assert constraints.engines == frozenset({"pandoc"})
+        assert constraints.engines == frozenset({"libreoffice", "pandoc"})
+
+    def test_a_written_engine_list_replaces_the_probed_one(self) -> None:
+        """A written engine list is the whole truth about engines.
+
+        The user pinned the set, so the host fact does not widen it - and the
+        written names still go through parsecraft's own validation.
+        """
+        routing = _routing_module()
+        config = _routing(engines=["tesseract"])
+        environment = EnvironmentInfo(engines=frozenset({"libreoffice", "pandoc"}))
+        constraints = routing.constraints_for(config, environment, formats={"text/markdown"})
+        assert constraints.engines == frozenset({"tesseract"})
 
     def test_a_written_engine_is_left_to_parsecraft(self) -> None:
         """A configured engine keeps parsecraft's own error.
@@ -1295,6 +1334,26 @@ class TestIgnoredBackendOptions:
         monkeypatch.setattr(adapter, "_winning_backends", lambda groups: "native-markdown")
         with caplog.at_level("WARNING", logger="kompend.preprocessing.parsers.parsecraft.adapter"):
             _routing_parser(backend_options={"liteparse": {"extract_vector_graphics": True}}).parse(markdown_file)
+        assert not [r for r in caplog.records if "ignored the configured backend option" in r.getMessage()]
+
+    def test_a_derived_option_never_warns(
+        self,
+        tmp_path: Path,
+        markdown_file: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A preferred reader winning is routing working, not a lost option.
+
+        The derived image flag belongs to a backend that may legitimately lose
+        to the configured lead (``preferred_backend = "word"`` on office files),
+        so reporting it as ignored would fire on every document of the vault.
+        """
+        adapter = _adapter()
+        monkeypatch.setattr(adapter, "_serves_format", lambda name, media_type: True)
+        monkeypatch.setattr(adapter, "_winning_backends", lambda groups: "native-markdown")
+        with caplog.at_level("WARNING", logger="kompend.preprocessing.parsers.parsecraft.adapter"):
+            adapter.ParsecraftParser(images_dir=tmp_path, image_mode=ImageMode.FILE).parse(markdown_file)
         assert not [r for r in caplog.records if "ignored the configured backend option" in r.getMessage()]
 
     def test_silent_for_a_default_run(

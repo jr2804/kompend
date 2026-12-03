@@ -83,20 +83,12 @@ unwritten. Two of them are load-bearing, not cosmetic:
 - `engines` gates every backend that requires an external tool. An empty set
   (the unwritten default) would silently disable `pandoc` and the tesseract OCR
   backend on a host that has them.
-- The probed engine set is narrowed to the engines parsecraft's registry accepts
-  (the `required_engine` of a registered backend). A tool no backend declares is
-  not a gate parsecraft can honour — it refuses such a name outright
-  (`routing.engines: unknown name 'libreoffice'`; parsecraft 2026.12.1 probes
-  `libreoffice` but declares only `pandoc` and `tesseract`). A *configured*
-  `routing.engines` is passed through as written, so a misconfiguration still
-  raises parsecraft's own error.
-- The probed engine set is narrowed to the engines parsecraft's registry accepts
-  (the `required_engine` of a registered backend). A tool no backend declares is
-  not a gate parsecraft can honour — it refuses such a name outright
-  (`routing.engines: unknown name 'libreoffice'`; parsecraft 2026.12.1 probes
-  `libreoffice` but declares only `pandoc` and `tesseract`). A *configured*
-  `routing.engines` is passed through as written, so a misconfiguration still
-  raises parsecraft's own error.
+- The probed engine set joins the constraints unvalidated, the way parsecraft's
+  own CLI puts it in (`constraints_from_environment`). The `routing.engines` key
+  only knows the backend-level `required_engine` ids, while a backend may need
+  an engine per format: liteparse reads an office file through LibreOffice.
+  A *configured* `routing.engines` still reaches parsecraft as written, so a
+  name it does not know keeps raising parsecraft's own error.
 - `allow_ocr` is `None` when unwritten, and `RoutingSettings.routing_constraints`
   omits the kwarg rather than deriving it, so `RoutingConstraints`' own `True`
   applies. The derivation the settings meant is `bool(environment.ocr_backends)`.
@@ -204,11 +196,18 @@ with no image to point at stays what it is: its text becomes a text element,
 never an image element without a reference.
 
 The mode also decides whether the backend is asked for crops at all: when the
-run stores figures, `liteparse.extract_images` is derived as `true` (liteparse is
-the backend behind the default route for a text PDF, and crops nothing unless
-asked). No kompend key exists for it — `[routing.backend_options]` in
-parsecraft's config is the escape hatch, and a written value wins over the
-derived one.
+run stores figures, `liteparse.extract_images` is derived as `true` for a source
+liteparse can read (it is the backend behind the default route for a text PDF,
+and crops nothing unless asked). The option rides on
+`RoutingConstraints.backend_options` — the only path parsecraft forwards to the
+backend constructors — and is scoped to the source's media type, so a format
+liteparse never reads carries no dead option into the conversion cache. It is
+not narrowed to the backend that wins the page: liteparse may take over on a
+fallback pass, which needs the crops just as much. No kompend key exists for it
+— `[routing.backend_options]` in parsecraft's config is the escape hatch, and a
+written value wins over the derived one. Only written options are reported when
+their backend never ran; a derived option losing to a preferred reader is the
+routing working, not a misconfiguration.
 
 The image mode is part of the parse-cache identity (`images:file`), because a run
 that extracts images produces a different document than one that does not. The
