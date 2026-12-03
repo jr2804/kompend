@@ -1,14 +1,16 @@
 """Tests for the ExtractionAgent (knox-pyda Phase 1).
 
 The agent wraps a PydanticAI Agent around the existing extraction
-prompt templates. We mock the underlying PydanticAI ``run_sync`` so the
-test never actually contacts an LLM — we only verify that the kompend
+prompt templates. We mock the underlying PydanticAI ``run_stream_sync``
+(the extraction agent streams so a runaway answer can be cut mid-flight)
+so the test never actually contacts an LLM — we only verify that the kompend
 side of the wiring (template rendering, result handling, error
 mapping) is correct.
 """
 
 from __future__ import annotations
 
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -56,10 +58,26 @@ class TestExtractionAgentRun:
         # Deps are passed as keyword argument.
         assert mock_sync.call_args.kwargs.get("deps") is deps
 
+    def test_run_applies_instructions_through_the_override(self) -> None:
+        """``run_stream_sync`` has no ``instructions`` kwarg; it must not be leaked.
+
+        The system prompt is applied with ``Agent.override`` around the stream
+        read instead. Passing it as a kwarg raised TypeError on the first real
+        extraction request, which a mocked runner cannot catch.
+        """
+        agent, mock_stream = self._make_agent_and_mock()
+        deps = PipelineAgentDeps(text="x", source_id="doc1")
+
+        agent.run(deps)
+
+        assert "instructions" not in mock_stream.call_args.kwargs
+        mock_agent = cast("MagicMock", agent._agent)
+        assert mock_agent.override.call_args.kwargs["instructions"]
+
     def test_run_wraps_pydantic_ai_exception_as_llm_output_error(self) -> None:
         agent = ExtractionAgent(model_string="ollama/gpt-oss:20b")
         agent._agent = MagicMock()
-        agent._agent.run_sync = MagicMock(side_effect=RuntimeError("boom"))
+        agent._agent.run_stream_sync = MagicMock(side_effect=RuntimeError("boom"))
         deps = PipelineAgentDeps(text="x", source_id="doc1")
         with pytest.raises(LLMOutputError) as exc_info:
             agent.run(deps)
@@ -70,7 +88,7 @@ class TestExtractionAgentRun:
         assert isinstance(exc_info.value.__cause__, RuntimeError)
 
     def _make_agent_and_mock(self) -> tuple[ExtractionAgent, MagicMock]:
-        """Build an agent with a mocked pydantic_ai.Agent.run_sync.
+        """Build an agent with a mocked pydantic_ai.Agent.run_stream_sync.
 
         The underlying PydanticAI Agent is replaced with a MagicMock to
         avoid provider-resolution at construction time. This means the
@@ -79,7 +97,7 @@ class TestExtractionAgentRun:
         handling, error mapping).
         """
         agent = ExtractionAgent(model_string="ollama/gpt-oss:20b")
-        mock_sync = MagicMock()
+        mock_stream = MagicMock()
         mock_output = ExtractionOutput(
             summary="A summary.",
             entities=[Entity(name="Foo", type="Author")],
@@ -87,11 +105,16 @@ class TestExtractionAgentRun:
             findings=[Finding(claim="X", evidence="Y")],
             tags=["a", "b"],
         )
-        mock_sync.return_value = MagicMock(output=mock_output)
+        mock_result = MagicMock()
+        mock_result.get_output.return_value = mock_output
+        mock_result.new_messages.return_value = []
+        manager = MagicMock()
+        manager.__enter__.return_value = mock_result
+        mock_stream.return_value = manager
         # Replace the lazily-created PydanticAI Agent with a mock.
         agent._agent = MagicMock()
-        agent._agent.run_sync = mock_sync
-        return agent, mock_sync
+        agent._agent.run_stream_sync = mock_stream
+        return agent, mock_stream
 
 
 class TestPipelineAgentDeps:

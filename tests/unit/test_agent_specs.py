@@ -55,6 +55,18 @@ def test_prompt_hooks_are_installed_on_the_materialised_class() -> None:
             assert cls.validate_output is not KompendAgentBase.validate_output
 
 
+def test_only_the_extraction_agents_stream_by_default() -> None:
+    """A runaway answer is cut mid-flight where the answer is long and free-form.
+
+    The extraction agents emit whole-document extractions that a local model
+    can overrun; every other agent's answer is bounded by its schema, so it
+    keeps the cheaper non-streaming run. QueryAgent covers that branch.
+    """
+    streaming = {name for name, spec in all_specs().items() if spec.stream_output}
+
+    assert streaming == {"extraction", "reference_extraction"}
+
+
 def test_union_result_type_is_supported() -> None:
     spec = get_spec("lint_rule")
     assert len(typing.get_args(spec.result_type)) == 2

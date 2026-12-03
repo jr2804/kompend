@@ -872,7 +872,7 @@ class NodeSummarizer:
             tree=tree,
             state=state,
             reason=AgentFailureKind.CONTEXT_OVERFLOW,
-            oversized="answer (answer reserve reached)" if isinstance(exc, OutputBudgetExceeded) else "payload",
+            oversized="answer (window bound reached)" if isinstance(exc, OutputBudgetExceeded) else "payload",
         )
 
     def _handle_budget_exhaustion(
@@ -1474,9 +1474,9 @@ def _is_oversize_payload(exc: BaseException) -> bool:
     :class:`OutputTokenLimitExceeded` (``finish_reason == 'length'`` — the
     provider's default output ceiling, raised with no usable output) and
     :class:`OutputBudgetExceeded` (the answer-budget watchdog ended the
-    response at the reserve). All
-    are deterministic for a byte-identical payload, so the caller splits
-    the batch instead of spending a stall retry on the same request.
+    response at the window bound, thinking share included). All are
+    deterministic for a byte-identical payload, so the caller splits the
+    batch instead of spending a stall retry on the same request.
     """
     if classify_agent_failure(exc) is AgentFailureKind.CONTEXT_OVERFLOW:
         return True

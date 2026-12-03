@@ -51,7 +51,7 @@ from kompend.core.models import Chunk, ChunkNode, ChunkTree, DocumentElement, El
 from kompend.core.pipeline.config import Compiler, EmbeddingConfig, LLMConfig, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.lint.gap_broker import GapBroker
-from kompend.llm.context_window import ContextSource, ContextWindow, answer_reserve_tokens
+from kompend.llm.context_window import ContextSource, ContextWindow
 from tests.conftest import make_tmp_vault
 
 # NOTE: system-prompt-tools == registered-tools is guarded centrally for every
@@ -128,7 +128,9 @@ class TestSummarizerAgentWiring:
         built = agent._build_agent()  # noqa: SLF001
         watchdogs = [cap for cap in built._root_capability.capabilities if isinstance(cap, AnswerBudgetWatchdog)]  # noqa: SLF001
 
-        assert [dog.answer_tokens for dog in watchdogs] == [answer_reserve_tokens(8192)]
+        # The bound is computed per request from the window and the prompt;
+        # the built capability carries the window and the thinking share.
+        assert [(dog.window_tokens, dog.thinking_tokens) for dog in watchdogs] == [(8192, None)]
 
     def test_build_pipeline_wires_the_summarizer_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Regression: NodeSummarizer was built without `agent=`, so every

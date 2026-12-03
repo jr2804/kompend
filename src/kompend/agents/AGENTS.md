@@ -24,8 +24,8 @@ Every agent is a registered `AgentSpec`; the typed class is its facade and
 extends `KompendAgentBase[ResultT, DepsT]`. The 32 specs cover every pipeline
 stage from extraction to write. Each concrete agent declares one
 `SPEC: AgentSpec` (name, `result_type`, `deps_type`, templates, delta-retry
-flag, prompt hooks); `build_agent("name", ...)` materialises it. Add a `SPEC`
-or a registry entry in `agents/specs.py` instead of hand-wiring a class.
+and streaming flags, prompt hooks); `build_agent("name", ...)` materialises
+it. Add a `SPEC` or a registry entry in `agents/specs.py` instead of hand-wiring a class.
 
 Prompt or validation behaviour a template cannot express belongs on the spec as
 `user_prompt` / `system_prompt` / `validate_output`. The hook receives `(agent,
@@ -45,10 +45,10 @@ surface, so importers never name a submodule:
 | `base/deps.py` | `AgentDeps` protocol, `ResultT`/`DepsT` typevars, `resolve_retry_budget()`, the `UNSET_*` sentinels |
 | `base/models.py` | top-level model assembly (failover chain) and output-ceiling arithmetic |
 | `base/context.py` | context-manager and RLM capability assembly, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
-| `base/retries.py` | transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
+| `base/retries.py` | transient-retry loop, failure mapping, cache-rejection sniffing, session limits; an agent with `stream_output` runs through `run_stream_sync`, so the answer-budget watchdog can cut a runaway answer mid-generation (only the extraction agents set it) |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
 | `base/protocols.py` | `ContextHost`, `ModelHost`, `RetryHost`, `DeltaRetryHost` — the agent surface each helper reads |
-| `base/watchdog.py` | `AnswerBudgetWatchdog`, `OutputBudgetExceeded` — one reserve per model *request* (`before_model_request` resets it, a resumed part never does), counting deltas and unstreamed parts; `base/agent.py` attaches it to every agent with a window (run 8c05bd11: an unguarded reference answer left a 91.6k-token part no tier could trim) |
+| `base/watchdog.py` | `AnswerBudgetWatchdog`, `OutputBudgetExceeded` — per model *request* (`before_model_request` sets the budget from the actual prompt, a resumed part never restarts it): bounds the answer at `window − prompt − safety`, meters thinking separately against its reasoning rung's share of the reserve, and logs the abort's thinking/text/tool composition; `base/agent.py` attaches it to every agent with a window (run 8c05bd11: an unguarded reference answer left a 91.6k-token part no tier could trim) |
 
 A helper takes its agent as one of those protocols, never `KompendAgentBase`:
 `base/agent.py` imports the helpers, so naming the class would close the cycle.

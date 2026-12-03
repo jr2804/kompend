@@ -57,6 +57,10 @@ class AgentSpec:
     system_template_name: str = ""
     template_prefix: str = "compilation/"
     supports_delta_retry: bool = False
+    #: Run the agent's model requests in streaming mode (``run_stream_sync``)
+    #: so a capability can abort a runaway response while it is being
+    #: generated instead of after the whole answer has arrived.
+    stream_output: bool = False
     temperature: float | None = None
     use_native_output: bool = False
     retries: int | AgentRetries | None = None

@@ -86,11 +86,11 @@ class AgentFailureKind(StrEnum):
     #: The request did not fit the window. The caller re-plans with a smaller
     #: effective window; repeating it unchanged cannot succeed.
     CONTEXT_OVERFLOW = "context_overflow"
-    #: The answer did not fit: it ran past the answer reserve (the reply the
-    #: planner promised), or the provider cut it at its own output limit and
-    #: left incomplete JSON. A smaller request is the remedy - the payload
-    #: splits and retries smaller - while repeating the identical request
-    #: spends the same reserve again and produces the same overshoot.
+    #: The answer did not fit: it outgrew what the window had left beside its
+    #: own prompt (kompend's watchdog), or the provider cut it at its own
+    #: output limit and left incomplete JSON. A smaller request is the remedy -
+    #: the payload splits and retries smaller - while repeating the identical
+    #: request spends the same room again and produces the same overshoot.
     OUTPUT_LIMIT = "output_limit"
     #: The session spent its own request budget without finishing. Nothing was
     #: refused and the model is not at fault: the remedy is a smaller session
@@ -254,9 +254,10 @@ def _names_context_overflow(exc: BaseException) -> bool:
 def _names_output_limit(exc: BaseException) -> bool:
     """True when *exc* is a response that outgrew what could be delivered.
 
-    Two sources, one verdict: kompend's own watchdog (the answer crossed the
-    reserve) and pydantic-ai's provider report (the server cut the answer at
-    its own limit, leaving structured output unparseable).
+    Two sources, one verdict: kompend's own watchdog (the answer crossed what
+    the window had left beside its prompt) and pydantic-ai's provider report
+    (the server cut the answer at its own limit, leaving structured output
+    unparseable).
     """
     return isinstance(exc, OutputBudgetExceeded | OutputTokenLimitExceeded)
 

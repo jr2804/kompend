@@ -91,13 +91,10 @@ class RetryHost(Protocol):
     usage_tracker: UsageTracker | None
     #: Ceiling for one model request, in seconds.
     timeout: float
-    #: The built pydantic-ai agent; ``None`` until the first run.
-    _agent: Any
-    #: Whether this agent still asks the provider for prompt caching.
-    _prompt_cache: bool
-    _last_debug_file: Path | None
-    #: RLM preset limits, when the agent configured them.
-    _rlm_usage_limits: UsageLimits | None
+
+    @property
+    def stream_output(self) -> bool:
+        """Whether requests stream, so a capability can cut a runaway answer."""
 
     def _build_agent(self) -> Any:
         """Build (or rebuild) the pydantic-ai agent."""
@@ -110,6 +107,14 @@ class RetryHost(Protocol):
 
     def _usage_limits_for(self, deps: Any) -> UsageLimits | None:
         """Per-run request budget for ``deps``."""
+
+    #: The built pydantic-ai agent; ``None`` until the first run.
+    _agent: Any
+    #: Whether this agent still asks the provider for prompt caching.
+    _prompt_cache: bool
+    _last_debug_file: Path | None
+    #: RLM preset limits, when the agent configured them.
+    _rlm_usage_limits: UsageLimits | None
 
 
 class DeltaRetryHost(Protocol):

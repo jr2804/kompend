@@ -57,8 +57,11 @@ The base class owns the cross-cutting policy so no agent re-implements it:
   format and its template self-describes the notation. Model output stays JSON.
 - **The output ceiling is derived, not capped.** `max_tokens` is never sent
   wholesale; the answer reserve is planned from the context window, and
-  Anthropic-protocol models — whose field is mandatory — get a per-request
-  ceiling computed as window − prompt − safety margin, catalog-clamped.
+  Anthropic-protocol models - whose field is mandatory - get a per-request
+  ceiling computed as window - prompt - safety margin, catalog-clamped. A
+  response that outgrows that remainder is aborted mid-stream
+  (`AnswerBudgetWatchdog`): thinking is metered against its reasoning rung's
+  share, and the abort logs how much of each channel was spent.
 
 On top of the base class, long-running agents opt into pydantic-ai harness
 capabilities: SQLite step persistence (so an interrupted segment resumes from

@@ -31,6 +31,7 @@ SPEC: Final[AgentSpec] = AgentSpec(
     template_name="reference_extraction_prompt.md.j2",
     system_template_name="reference_extraction_system.md.j2",
     supports_delta_retry=True,
+    stream_output=True,
 )
 
 

@@ -332,6 +332,7 @@ class TestBoundaryLogging:
 
         model_string: str = "test/model"
         timeout: float = 120.0
+        stream_output: bool = False
         llm = None
         retries: int | AgentRetries = 0
         usage_tracker = None

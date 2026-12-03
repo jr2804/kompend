@@ -104,6 +104,8 @@ from kompend.core.utils.exceptions import (
 )
 from kompend.llm.context_window import answer_reserve_tokens
 from kompend.llm.models import requires_output_ceiling
+from kompend.llm.reasoning import thinking_budget_fraction
+from kompend.llm.request_budget import context_safety_tokens
 from kompend.llm.throughput import timeout_for
 from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
@@ -202,6 +204,11 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     #: natural break is worth more than a fold at a token threshold. The tool
     #: delegates to the same growth-gated stack the automatic path uses.
     compact_on_request: ClassVar[bool] = False
+    #: Opt-in streaming: the agent's requests use ``run_stream_sync`` so a
+    #: capability can cut a runaway response while it is being generated.
+    #: Extraction and reference extraction set it; the stream is still
+    #: collected into one typed result before the caller sees it.
+    stream_output: ClassVar[bool] = False
     #: Optional model factory for agents whose model is not a chat model
     #: (the decision sidecar speaks the SystemOne protocol). ``None`` uses
     #: :func:`kompend.llm.models.build_model`.
@@ -241,6 +248,7 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         cls.system_template_name = spec.system_template_name
         cls.template_prefix = spec.template_prefix
         cls.supports_delta_retry = spec.supports_delta_retry
+        cls.stream_output = spec.stream_output
         # Assign through ``staticmethod``: a plain function on the class would
         # bind as a method and receive ``self`` as the model string.
         builder = spec.model_builder
@@ -645,15 +653,29 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             )
         if self.context_window is not None:
             # Every agent, not just the summarizer: a response that outgrows
-            # the answer reserve cannot be delivered whole, and letting it
-            # finish puts a 90k-token part into the session's history, where no
-            # compaction tier can trim it and every later request of that
-            # session overflows (run 8c05bd11: a 40-minute reference window
-            # produced a 212 183-char part, the next request ran at 124% of the
-            # window). The abort is the reserve the planner already promised;
-            # the classified failure (``output_limit``) tells the caller to
-            # split rather than re-ask.
-            capabilities.append(AnswerBudgetWatchdog(answer_tokens=answer_reserve_tokens(self.context_window)))
+            # what the prompt leaves of the window cannot be delivered whole,
+            # and letting it finish puts a 90k-token part into the session's
+            # history, where no compaction tier can trim it and every later
+            # request of that session overflows (run 8c05bd11: a 40-minute
+            # reference window produced a 212 183-char part, the next request
+            # ran at 124% of the window). The bound is the window remainder,
+            # not the reserve: a small prompt may legitimately buy a long
+            # answer, and the classified failure (``output_limit``) tells the
+            # caller to split rather than re-ask. Thinking is metered apart,
+            # by the share of the reserve its reasoning rung carries; "off"
+            # means a server that thinks anyway is cut at once.
+            reserve = answer_reserve_tokens(self.context_window)
+            rung = self.reasoning_effort
+            thinking_budget: int | None = None
+            if rung not in (None, ReasoningEffort.DEFAULT):
+                thinking_budget = int(thinking_budget_fraction(rung) * reserve)
+            capabilities.append(
+                AnswerBudgetWatchdog(
+                    window_tokens=self.context_window,
+                    thinking_tokens=thinking_budget,
+                    safety_tokens=context_safety_tokens(self.context_window),
+                )
+            )
         capabilities.extend(self.extra_capabilities)
         # Every request's timeout is measured against what this model can
         # finish: the ceiling is the bound, the fit is the plan. Attached
