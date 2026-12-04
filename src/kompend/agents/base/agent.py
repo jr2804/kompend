@@ -99,6 +99,7 @@ from kompend.core.config._configs import (
     RlmConfig,
 )
 from kompend.core.templates import TemplateLoader, get_template_loader
+from kompend.core.text.density import BOUND_CHARS_PER_TOKEN
 from kompend.core.utils.exceptions import (
     LLMOutputError,
 )
@@ -674,6 +675,7 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                     window_tokens=self.context_window,
                     thinking_tokens=thinking_budget,
                     safety_tokens=context_safety_tokens(self.context_window),
+                    prompt_chars_per_token=self._measured_prompt_density(),
                 )
             )
         capabilities.extend(self.extra_capabilities)
@@ -745,6 +747,26 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     def _on_usage_update(self, usage: ContextUsageMeasuredEvent) -> None:
         """Delegate to :func:`kompend.agents.base.context.on_usage_update`."""
         on_usage_update(self, usage)
+
+    def _measured_prompt_density(self) -> float:
+        """Characters per token this model's prompts actually show.
+
+        The planner's floor is the worst case and sizes payloads safely, but
+        as a prompt estimate it over-counts a sparser model's text: 21 262
+        real tokens read as 25 449 and the answer bound lost 4 187 tokens -
+        enough to abort a complete extraction answer (run 0c881fc1, batch 34
+        of ``26253-j30``). The run's own measurement is the better estimate
+        once it exists; without enough samples the corpus default stands and
+        the provider's window remains the hard limit.
+        """
+        tracker = self.usage_tracker
+        if tracker is None:
+            return BOUND_CHARS_PER_TOKEN
+        measured = tracker.measured_chars_per_token(
+            self.model_string,
+            min_samples=self.llm.density_min_samples if self.llm is not None else 3,
+        )
+        return measured if measured is not None else BOUND_CHARS_PER_TOKEN
 
     @staticmethod
     def _deps_to_template_vars(deps: DepsT) -> dict[str, object]:

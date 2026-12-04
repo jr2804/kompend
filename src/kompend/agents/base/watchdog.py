@@ -19,7 +19,15 @@ they are the answer.
 
 The watchdog decides from the *stream*, not from the provider: kompend still
 sends no ``max_tokens`` (see ``kompend.llm.AGENTS.md``), and a server that has
-no ceiling of its own is bounded here instead.
+no ceiling of its own is bounded here instead. Both sides of the window are
+counted at :data:`~kompend.core.text.density.BOUND_CHARS_PER_TOKEN` - the
+corpus median, not the planner's pessimistic floor - because a bound that
+fires on valid work is a lost result: at the floor a complete 55 234-character
+extraction answer read as "22 093 tokens" and was discarded (run 0c881fc1),
+and generation paid an abort on every segment (run 0c881fc1). The planner
+still sizes requests at the floor, so the payload is planned conservatively;
+when a prompt really is too large for the provider, its rejection is the
+backstop and the stage that sent it splits.
 """
 
 from __future__ import annotations
@@ -43,7 +51,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import InstructionPart, ModelRequestContext
 
-from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN
+from kompend.core.text.density import BOUND_CHARS_PER_TOKEN
 from kompend.core.utils.exceptions import OutputBudgetExceeded
 from kompend.llm.context_window import answer_reserve_tokens
 
@@ -78,7 +86,18 @@ class AnswerBudgetWatchdog(AbstractCapability[object]):
     window_tokens: int
     thinking_tokens: int | None = None
     safety_tokens: int = 0
-    chars_per_token: float = CONSERVATIVE_CHARS_PER_TOKEN
+    #: The bound counts both the prompt and the answer at the corpus median,
+    #: not the planner's floor: at the floor a complete 55 234-character answer
+    #: was discarded as "22 093 tokens" against 22 091 available (run
+    #: 0c881fc1), and every generation segment aborted once on a prompt the
+    #: provider would have accepted. A provider that does reject an oversized
+    #: prompt is the backstop - the stage that sent it halves the payload.
+    chars_per_token: float = BOUND_CHARS_PER_TOKEN
+    #: The prompt is measured where the run can: once this model's own prompt
+    #: density is known, that is a better estimate of what the window holds
+    #: than any constant. The median over-counted a 21 262-token prompt as
+    #: ~25 449 and the bound lost 4 187 tokens of answer room (run 0c881fc1).
+    prompt_chars_per_token: float = BOUND_CHARS_PER_TOKEN
     _prompt_tokens: int = field(default=0, init=False)
     _answer_tokens: int = field(default=0, init=False)
     _spent: dict[str, int] = field(default_factory=dict, init=False)
@@ -103,7 +122,7 @@ class AnswerBudgetWatchdog(AbstractCapability[object]):
         self._begin_request(
             _prompt_tokens(
                 request_context.messages,
-                self.chars_per_token,
+                self.prompt_chars_per_token,
                 request_context.model_request_parameters.instruction_parts,
             )
         )

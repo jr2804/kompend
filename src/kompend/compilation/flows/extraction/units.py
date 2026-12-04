@@ -300,20 +300,28 @@ def extract_incremental(
                     if kind in _SIZE_REMEDIES and _shrink_extract_budget(compiler, exc) is not None:
                         replan = pending[extracted:] if texts is not None else [combined, *(g[0] for g in groups[extracted + 1 :])]
                         break
-                    # An answer that ran past the reserve or missed the schema
+                    # An answer that ran past the bound or missed the schema
                     # is a bad sample, not a size signal: one identical retry
-                    # recovers it without shrinking every later batch.
+                    # recovers it without shrinking every later batch. A second
+                    # identical overrun is evidence about the batch, so the cap
+                    # halves and the text is still extracted (run 0c881fc1).
                     batch_hash = extract_deps[CacheDeps.SOURCE_TEXT]
-                    if kind in _ANSWER_RETRIES and batch_hash not in retried_answers:
-                        retried_answers.add(batch_hash)
-                        logger.info(
-                            "TwoPhase: retrying '%s' batch %d at the same size - the last answer %s",
-                            source,
-                            batch_idx,
-                            _size_cause(exc, compiler._timeout),
+                    if kind in _ANSWER_RETRIES:
+                        replan = _answer_retry_plan(
+                            compiler,
+                            source=source,
+                            batch_idx=batch_idx,
+                            exc=exc,
+                            batch_hash=batch_hash,
+                            retried=retried_answers,
+                            texts=texts,
+                            pending=pending,
+                            extracted=extracted,
+                            combined=combined,
+                            groups=groups,
                         )
-                        replan = pending[extracted:] if texts is not None else [combined, *(g[0] for g in groups[extracted + 1 :])]
-                        break
+                        if replan is not None:
+                            break
                     record_unit_failure(
                         stage="extraction:incremental",
                         unit=f"{source}:{batch_idx}",
@@ -343,6 +351,51 @@ def extract_incremental(
             continue
         pending = []
     return results, False
+
+
+def _answer_retry_plan(
+    compiler: TwoPhaseRuntime,
+    *,
+    source: str,
+    batch_idx: int,
+    exc: BaseException,
+    batch_hash: str,
+    retried: set[str],
+    texts: list[str] | None,
+    pending: list[str],
+    extracted: int,
+    combined: str,
+    groups: list[list[str]],
+) -> list[str] | None:
+    """Re-run texts after an answer-limit or schema failure; ``None`` = give up.
+
+    The first identical overrun is retried at the same size: a bad sample is
+    cheaper to re-ask than to shrink every later batch (run ced917d3). A second
+    identical overrun is evidence about the batch, not the sample, so the cap
+    halves and the text is extracted at the smaller size instead of being
+    recorded lost (run 0c881fc1: batch 34 of 26253-j30 answered 55 234
+    characters twice and was dropped, losing that text from the wiki).
+    ``None`` means the cap is already at the chunk floor and the failure is
+    real.
+    """
+    remainder = pending[extracted:] if texts is not None else [combined, *(g[0] for g in groups[extracted + 1 :])]
+    if batch_hash not in retried:
+        retried.add(batch_hash)
+        logger.info(
+            "TwoPhase: retrying '%s' batch %d at the same size - the last answer %s",
+            source,
+            batch_idx,
+            _size_cause(exc, compiler._timeout),
+        )
+        return remainder
+    if _shrink_extract_budget(compiler, exc) is None:
+        return None
+    logger.info(
+        "TwoPhase: '%s' batch %d overran twice at the same size - halving",
+        source,
+        batch_idx,
+    )
+    return remainder
 
 
 def _seed_incremental_state(

@@ -42,8 +42,8 @@ class TestAnswerBudgetWatchdog:
 
     @pytest.mark.asyncio
     async def test_a_response_past_the_window_remainder_is_aborted(self) -> None:
-        """10 tokens = 25 chars at the conservative density."""
-        watchdog = AnswerBudgetWatchdog(window_tokens=100, safety_tokens=0)
+        """10 tokens = 25 chars at the conservative 2.5 floor used here."""
+        watchdog = AnswerBudgetWatchdog(window_tokens=100, safety_tokens=0, chars_per_token=2.5)
         watchdog._begin_request(0)
 
         with pytest.raises(OutputBudgetExceeded, match="the 100 token"):
@@ -64,6 +64,23 @@ class TestAnswerBudgetWatchdog:
         assert watchdog._spent["text"] == 22_500
 
     @pytest.mark.asyncio
+    async def test_a_complete_answer_at_the_corpus_density_is_not_cut(self) -> None:
+        """Run 0c881fc1 cut a valid 55 234-character extraction answer.
+
+        Counted at the planner's 2.5 floor, the answer was 22 093 "tokens"
+        against 22 091 available, so a complete result was discarded. The
+        bound counts at the corpus density (3.5): the same answer is ~15 800
+        tokens and fits; a prompt that truly does not fit is rejected by the
+        provider, and the stage that sent it splits the payload.
+        """
+        watchdog = AnswerBudgetWatchdog(window_tokens=64_000, safety_tokens=5_120)
+        watchdog._begin_request(26_265)  # ~92 000 prompt characters
+
+        await watchdog._on_part_delta(_CTX, _delta("x" * 55_234))
+
+        assert watchdog._spent["text"] == 55_234
+
+    @pytest.mark.asyncio
     async def test_an_unsized_prompt_falls_back_to_the_reserve(self) -> None:
         watchdog = AnswerBudgetWatchdog(window_tokens=64_000)
         watchdog._begin_request(None)
@@ -82,10 +99,24 @@ class TestAnswerBudgetWatchdog:
 
         await watchdog.before_model_request(_CTX, request_context)
 
-        # 15 000 characters at the conservative 2.5 chars/token: the 5 000
-        # characters of instructions are part of the prompt too.
-        assert watchdog._prompt_tokens > 4_000
+        # 15 000 characters at the 3.5 corpus median: the 5 000 characters of
+        # instructions are part of the prompt too.
+        assert watchdog._prompt_tokens > 3_500
         assert watchdog._answer_tokens == 64_000 - watchdog._prompt_tokens - 5_120
+
+    @pytest.mark.asyncio
+    async def test_a_measured_prompt_density_leaves_the_real_answer_room(self) -> None:
+        """The provider counted 21 262 tokens where the median said 25 449."""
+        watchdog = AnswerBudgetWatchdog(window_tokens=64_000, safety_tokens=5_120, prompt_chars_per_token=4.19)
+        messages = [ModelRequest(parts=[UserPromptPart(content="x" * 89_000)])]
+        request_context = cast(
+            "ModelRequestContext",
+            SimpleNamespace(messages=messages, model_request_parameters=ModelRequestParameters()),
+        )
+
+        await watchdog.before_model_request(_CTX, request_context)
+
+        assert watchdog._answer_tokens > 37_000
 
     @pytest.mark.asyncio
     async def test_thinking_is_metered_apart_from_the_answer(self) -> None:
@@ -99,7 +130,7 @@ class TestAnswerBudgetWatchdog:
     @pytest.mark.asyncio
     async def test_a_thinking_budget_of_zero_stops_the_first_thinking_token(self) -> None:
         """Reasoning is configured off; a server that thinks anyway is cut."""
-        watchdog = AnswerBudgetWatchdog(window_tokens=1_000, thinking_tokens=0)
+        watchdog = AnswerBudgetWatchdog(window_tokens=1_000, thinking_tokens=0, chars_per_token=2.5)
         watchdog._begin_request(0)
         await watchdog._on_part_start(_CTX, _start("thinking"))
 
@@ -109,7 +140,7 @@ class TestAnswerBudgetWatchdog:
     @pytest.mark.asyncio
     async def test_no_thinking_budget_leaves_thinking_to_the_window(self) -> None:
         """The provider default stands; only the window bounds the response."""
-        watchdog = AnswerBudgetWatchdog(window_tokens=100, thinking_tokens=None)
+        watchdog = AnswerBudgetWatchdog(window_tokens=100, thinking_tokens=None, chars_per_token=2.5)
         watchdog._begin_request(0)
         await watchdog._on_part_delta(_CTX, _delta("t" * 200, thinking=True))
 
@@ -150,7 +181,7 @@ class TestAnswerBudgetWatchdog:
     @pytest.mark.asyncio
     async def test_the_abort_logs_what_the_response_contained(self, caplog: pytest.LogCaptureFixture) -> None:
         """An abort that does not say which channel ran away leaves guessing."""
-        watchdog = AnswerBudgetWatchdog(window_tokens=100)
+        watchdog = AnswerBudgetWatchdog(window_tokens=100, chars_per_token=2.5)
         watchdog._begin_request(0)
         caplog.set_level(logging.INFO, logger="kompend.agents.base.watchdog")
 

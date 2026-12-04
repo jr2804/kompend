@@ -1019,15 +1019,23 @@ class TestAdaptiveBatchSize:
         assert sum(len(result.summary) for result in results if result is not None) == expected
         assert "retrying 'doc.md' batch 0 at the same size" in caplog.text
 
-    def test_an_answer_limit_that_repeats_is_recorded_after_two_requests(
+    def test_an_answer_limit_that_repeats_halves_instead_of_dropping(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A batch that overruns twice is recorded, not retried forever."""
+        """Run 0c881fc1: a batch overran twice and its text vanished.
+
+        One identical retry stays the rule for a bad sample - run ced917d3
+        halved on the first overrun and still failed one batch in six. The
+        second identical overrun is evidence about the size, so the cap halves
+        and the texts are extracted at the smaller size instead of being
+        recorded lost.
+        """
         compiler = _make_big_window_compiler()
-        texts: list[str] = ["a" * 40_000]
+        texts: list[str] = ["a" * 40_000, "b" * 40_000]
         batches = units_module.batch_texts(texts, units_module._extract_char_budget(compiler))
+        before = units_module._extract_char_budget(compiler)
         attempts: list[int] = []
 
         class _StubAgent:
@@ -1035,19 +1043,23 @@ class TestAdaptiveBatchSize:
                 pass
 
             def run_with_messages(self, deps: object, message_history: object = None) -> tuple[ExtractionOutput, list[object]]:
-                attempts.append(len(str(getattr(deps, "text", ""))))
-                raise OutputBudgetExceeded("response exceeded the answer reserve of 8192 token(s) (~8193 generated)")
+                text = str(getattr(deps, "text", ""))
+                attempts.append(len(text))
+                if len(text) > before // 2:
+                    raise OutputBudgetExceeded("response exceeded the 22091 token(s) the context window had left")
+                return ExtractionOutput(summary=text, entities=[], concepts=[], tags=[]), []
 
         monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent)
 
-        with caplog.at_level("WARNING", logger="kompend.agents.failure"):
+        with caplog.at_level("INFO", logger="kompend.compilation.flows.extraction.units"):
             results, stopped = units_module.extract_incremental(compiler, "doc.md", batches, "sys", texts=texts)
 
         assert stopped is False
-        assert len(attempts) == 2
-        assert results == [None]
-        assert compiler._batch_tracker.failed == 1
-        assert "output_limit after 2 request(s)" in caplog.text
+        assert attempts[0] == attempts[1], "the first overrun is retried at the same size"
+        assert units_module._extract_char_budget(compiler) == before // 2
+        assert sum(len(result.summary) for result in results if result is not None) == sum(len(text) for text in texts)
+        assert compiler._batch_tracker.failed == 0
+        assert "overran twice at the same size - halving" in caplog.text
 
 
 class TestThreadPricedPayload:

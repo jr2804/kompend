@@ -39,6 +39,17 @@ from typing import Final
 #: and optimistic for everything else a run puts in a request.
 CONSERVATIVE_CHARS_PER_TOKEN: Final[float] = 2.5
 
+#: Characters per token for the *hard bound* on one response, as opposed to a
+#: planning figure. A planner must never under-count, but the watchdog's bound
+#: must never fire on a valid answer: measured on the p863 corpus, prose sits
+#: at ~3.86 chars per token and only JSON/table tails reach the 2.5 floor. Run
+#: 0c881fc1 aborted a complete 55 234-character extraction answer (22 093
+#: "tokens" by the floor count, ~13 800 real ones) while the request held
+#: 64 000 tokens; the provider enforces the real window, so the bound can sit
+#: closer to the corpus median and the provider's rejection remains the
+#: backstop that splits the payload.
+BOUND_CHARS_PER_TOKEN: Final[float] = 3.5
+
 
 def conservative_tokens(text: str) -> int:
     """Count *text* at kompend's measured density floor, never the harness's 4.
