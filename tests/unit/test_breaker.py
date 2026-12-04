@@ -220,7 +220,7 @@ def test_an_answer_limit_never_trips_the_model() -> None:
 
 
 def _reserve_error() -> OutputBudgetExceeded:
-    """The answer-budget watchdog's abort: the reply outgrew its reserve."""
+    """An output-limit abort: the reply outgrew the room the request had."""
     return OutputBudgetExceeded("response exceeded the answer reserve of 8192 token(s) (~8193 generated); the request cannot deliver a complete answer")
 
 

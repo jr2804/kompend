@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 import math
 import time
-from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pydantic_ai import UsageLimits
@@ -48,22 +47,6 @@ _DEFAULT_TRANSIENT_RETRIES: int = 2
 _DEFAULT_TRANSIENT_BACKOFF_SECONDS: float = 5.0
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class _StreamedOutcome:
-    """What the two entry points read from a streamed run.
-
-    ``run_stream_sync`` yields a context-managed result; both callers need only
-    the output and the new messages, so these are copied out while the stream
-    is still open instead of handing the closed manager around.
-    """
-
-    output: Any
-    messages: list[ModelMessage]
-
-    def new_messages(self) -> list[ModelMessage]:
-        return list(self.messages)
 
 
 class _DeadlineHost(Protocol):
@@ -122,23 +105,7 @@ def invoke_agent(
                 "conversation_id": conversation_id,
                 "run_id": run_id,
             }
-            if agent.stream_output:
-                # Stream the request so a capability can abort a runaway
-                # response while it is generated; the typed output still
-                # arrives whole, and both entry points only read output and
-                # new messages. ``run_stream_sync`` has no ``instructions``
-                # parameter (unlike ``run_sync``), so the system prompt is
-                # applied through the agent override around the read.
-                with (
-                    agent._agent.override(instructions=system_prompt),
-                    agent._agent.run_stream_sync(user_prompt, **settings) as stream,
-                ):
-                    result = _StreamedOutcome(
-                        output=stream.get_output(),
-                        messages=stream.new_messages(),
-                    )
-            else:
-                result = agent._agent.run_sync(user_prompt, instructions=system_prompt, **settings)
+            result = agent._agent.run_sync(user_prompt, instructions=system_prompt, **settings)
             if breaker is not None:
                 breaker.record_success(model_id)
             return result

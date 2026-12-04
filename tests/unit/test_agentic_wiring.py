@@ -20,7 +20,6 @@ import pytest
 from pydantic_ai import RunContext, UsageLimits
 from pydantic_ai_harness.memory import MemoryStore
 
-from kompend.agents.base.watchdog import AnswerBudgetWatchdog
 from kompend.agents.context_chunk import ContextChunkAgent, make_context_chunk_agent
 from kompend.agents.distill import make_distill_agent
 from kompend.agents.generation import make_agentic_generation_agent
@@ -115,22 +114,6 @@ class TestSummarizerAgentWiring:
     def test_factory_injects_harness_capabilities(self) -> None:
         agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b", context_window=8192)
         assert agent.extra_capabilities
-
-    def test_every_agent_carries_the_answer_watchdog(self) -> None:
-        """The reserve guard is built in, not a summarizer privilege.
-
-        Run 8c05bd11: a reference window answered for 40 minutes and produced a
-        212 183-character part (~91.6k tokens against a 64 000 window); no
-        compaction tier could trim it, so every later request of that session
-        overflowed. Only the summarizer had the watchdog then.
-        """
-        agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b", context_window=8192, direct=True)
-        built = agent._build_agent()  # noqa: SLF001
-        watchdogs = [cap for cap in built._root_capability.capabilities if isinstance(cap, AnswerBudgetWatchdog)]  # noqa: SLF001
-
-        # The bound is computed per request from the window and the prompt;
-        # the built capability carries the window and the thinking share.
-        assert [(dog.window_tokens, dog.thinking_tokens) for dog in watchdogs] == [(8192, None)]
 
     def test_build_pipeline_wires_the_summarizer_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Regression: NodeSummarizer was built without `agent=`, so every

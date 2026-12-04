@@ -75,12 +75,9 @@ each model's auto-detected context window. Atomic elements are never split.
   makes every request fight its own history - run da2070aa spent 16 turns in
   17 s per node with no summary. The shrink is skipped when the payload cannot
   be re-split (it would be re-asked byte for byte); at the floor the node is
-  left unsummarized and the tail warning names it. A response the answer
-  budget watchdog ends counts as oversize, so it takes the same shrink path
-  and the log names the window bound, thinking share included, not the
-  payload (run 47ecb878: 54 904 tokens against an 8 192 reserve, because a
-  resumed reasoning part restarted the count until the watchdog reset moved
-  to `before_model_request`).
+  left unsummarized and the tail warning names it. A provider rejection for
+  the answer's length counts as oversize, so it takes the same shrink path
+  and the log names the payload, not a guessed output ceiling.
 - A halved batch limit is restored after two consecutive successful
   sessions: it climbs one step per recovery, up to the configured limit. The
   payload budget stays where the provider pushed it - a refusal is about

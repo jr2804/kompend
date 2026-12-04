@@ -84,7 +84,6 @@ from kompend.agents.base.retries import (
     usage_limits_for,
 )
 from kompend.agents.base.spec import AgentSpec, install_hooks
-from kompend.agents.base.watchdog import AnswerBudgetWatchdog
 from kompend.agents.instrument import configure_observability
 from kompend.agents.rlm import (
     RLMCapability,
@@ -99,14 +98,10 @@ from kompend.core.config._configs import (
     RlmConfig,
 )
 from kompend.core.templates import TemplateLoader, get_template_loader
-from kompend.core.text.density import BOUND_CHARS_PER_TOKEN
 from kompend.core.utils.exceptions import (
     LLMOutputError,
 )
-from kompend.llm.context_window import answer_reserve_tokens
 from kompend.llm.models import requires_output_ceiling
-from kompend.llm.reasoning import thinking_budget_fraction
-from kompend.llm.request_budget import context_safety_tokens
 from kompend.llm.throughput import timeout_for
 from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
@@ -205,11 +200,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     #: natural break is worth more than a fold at a token threshold. The tool
     #: delegates to the same growth-gated stack the automatic path uses.
     compact_on_request: ClassVar[bool] = False
-    #: Opt-in streaming: the agent's requests use ``run_stream_sync`` so a
-    #: capability can cut a runaway response while it is being generated.
-    #: Extraction and reference extraction set it; the stream is still
-    #: collected into one typed result before the caller sees it.
-    stream_output: ClassVar[bool] = False
     #: Optional model factory for agents whose model is not a chat model
     #: (the decision sidecar speaks the SystemOne protocol). ``None`` uses
     #: :func:`kompend.llm.models.build_model`.
@@ -249,7 +239,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         cls.system_template_name = spec.system_template_name
         cls.template_prefix = spec.template_prefix
         cls.supports_delta_retry = spec.supports_delta_retry
-        cls.stream_output = spec.stream_output
         # Assign through ``staticmethod``: a plain function on the class would
         # bind as a method and receive ``self`` as the model string.
         builder = spec.model_builder
@@ -652,32 +641,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                 # retries can double a turn. Derive from max_tool_calls.
                 request_limit=rlm_capability.max_tool_calls * 2 + 5,
             )
-        if self.context_window is not None:
-            # Every agent, not just the summarizer: a response that outgrows
-            # what the prompt leaves of the window cannot be delivered whole,
-            # and letting it finish puts a 90k-token part into the session's
-            # history, where no compaction tier can trim it and every later
-            # request of that session overflows (run 8c05bd11: a 40-minute
-            # reference window produced a 212 183-char part, the next request
-            # ran at 124% of the window). The bound is the window remainder,
-            # not the reserve: a small prompt may legitimately buy a long
-            # answer, and the classified failure (``output_limit``) tells the
-            # caller to split rather than re-ask. Thinking is metered apart,
-            # by the share of the reserve its reasoning rung carries; "off"
-            # means a server that thinks anyway is cut at once.
-            reserve = answer_reserve_tokens(self.context_window)
-            rung = self.reasoning_effort
-            thinking_budget: int | None = None
-            if rung not in (None, ReasoningEffort.DEFAULT):
-                thinking_budget = int(thinking_budget_fraction(rung) * reserve)
-            capabilities.append(
-                AnswerBudgetWatchdog(
-                    window_tokens=self.context_window,
-                    thinking_tokens=thinking_budget,
-                    safety_tokens=context_safety_tokens(self.context_window),
-                    prompt_chars_per_token=self._measured_prompt_density(),
-                )
-            )
         capabilities.extend(self.extra_capabilities)
         # Every request's timeout is measured against what this model can
         # finish: the ceiling is the bound, the fit is the plan. Attached
@@ -747,26 +710,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     def _on_usage_update(self, usage: ContextUsageMeasuredEvent) -> None:
         """Delegate to :func:`kompend.agents.base.context.on_usage_update`."""
         on_usage_update(self, usage)
-
-    def _measured_prompt_density(self) -> float:
-        """Characters per token this model's prompts actually show.
-
-        The planner's floor is the worst case and sizes payloads safely, but
-        as a prompt estimate it over-counts a sparser model's text: 21 262
-        real tokens read as 25 449 and the answer bound lost 4 187 tokens -
-        enough to abort a complete extraction answer (run 0c881fc1, batch 34
-        of ``26253-j30``). The run's own measurement is the better estimate
-        once it exists; without enough samples the corpus default stands and
-        the provider's window remains the hard limit.
-        """
-        tracker = self.usage_tracker
-        if tracker is None:
-            return BOUND_CHARS_PER_TOKEN
-        measured = tracker.measured_chars_per_token(
-            self.model_string,
-            min_samples=self.llm.density_min_samples if self.llm is not None else 3,
-        )
-        return measured if measured is not None else BOUND_CHARS_PER_TOKEN
 
     @staticmethod
     def _deps_to_template_vars(deps: DepsT) -> dict[str, object]:

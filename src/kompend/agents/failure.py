@@ -87,7 +87,7 @@ class AgentFailureKind(StrEnum):
     #: effective window; repeating it unchanged cannot succeed.
     CONTEXT_OVERFLOW = "context_overflow"
     #: The answer did not fit: it outgrew what the window had left beside its
-    #: own prompt (kompend's watchdog), or the provider cut it at its own
+    #: own prompt, or the provider cut it at its own
     #: output limit and left incomplete JSON. A smaller request is the remedy -
     #: the payload splits and retries smaller - while repeating the identical
     #: request spends the same room again and produces the same overshoot.
@@ -254,7 +254,7 @@ def _names_context_overflow(exc: BaseException) -> bool:
 def _names_output_limit(exc: BaseException) -> bool:
     """True when *exc* is a response that outgrew what could be delivered.
 
-    Two sources, one verdict: kompend's own watchdog (the answer crossed what
+    One verdict for both sources: the answer crossed what
     the window had left beside its prompt) and pydantic-ai's provider report
     (the server cut the answer at its own limit, leaving structured output
     unparseable).

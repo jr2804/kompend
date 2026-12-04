@@ -98,7 +98,7 @@ def plan_adaptation(signal: AdaptationSignal, *, max_adaptations: int, pressure_
     """Decide whether *signal* earns another, smaller attempt.
 
     Overflow is arithmetic, not judgment: a provider rejection, the
-    watchdog's answer bound (the window left after the prompt), a provider
+    provider's window rejection, a provider
     output cap, or a failure whose measured utilization shows the window was
     the ceiling, re-runs as two halves. *pressure_ratio* is the pipeline's own
     sizing ratio (``compile.llm.request_utilization``) — the line lives in

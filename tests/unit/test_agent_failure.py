@@ -69,9 +69,9 @@ class TestClassifyAgentFailure:
         assert classify_agent_failure(exc) is AgentFailureKind.CONTEXT_OVERFLOW
 
     def test_an_answer_past_the_reserve_is_an_output_limit(self) -> None:
-        # The watchdog stops a response that outgrew the reply the planner
-        # promised. The model answered - the answer just cannot be delivered
-        # whole, so repeating the same request would overshoot again.
+        # The response outgrew the room the request had left. The model
+        # answered - the answer just cannot be delivered whole, so repeating
+        # the same request would overshoot again.
         exc = OutputBudgetExceeded("response exceeded the answer reserve of 8192 token(s) (~54904 generated)")
 
         assert classify_agent_failure(exc) is AgentFailureKind.OUTPUT_LIMIT
@@ -332,7 +332,6 @@ class TestBoundaryLogging:
 
         model_string: str = "test/model"
         timeout: float = 120.0
-        stream_output: bool = False
         llm = None
         retries: int | AgentRetries = 0
         usage_tracker = None

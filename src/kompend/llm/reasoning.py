@@ -11,7 +11,7 @@ The mapping degrades downward only: a rung above the backend's ladder takes
 the nearest lower setting, so asking for ``low`` never spends more thinking
 than ``low``. A server that honours only the gate (rusting-strata ignores
 ``reasoning_effort`` entirely) is still fully served by rung 0 plus the
-thinking budget a watchdog derives from the rung — an honest "off, or this
+thinking budget a caller may derive from the rung — an honest "off, or this
 much" rather than a fiction of five levels.
 
 pydantic-ai's unified ``thinking`` setting is still emitted for backends it

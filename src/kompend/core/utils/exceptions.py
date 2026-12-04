@@ -16,6 +16,19 @@ class LLMOutputError(Exception):
     """
 
 
+class LLMConfigurationError(LLMOutputError):
+    """The configured LLM setup cannot serve the run as configured.
+
+    Raised before any work starts - for example when
+    ``[providers.<name>].context_window`` promises more tokens than the server
+    actually serves. The run aborts with the numbers and the fix (lower the
+    configured window, or raise the server's slot) instead of silently sizing
+    every request down and hiding the mismatch. It derives from
+    :class:`LLMOutputError` so the CLI reports the message as a known verdict
+    rather than a traceback.
+    """
+
+
 class LLMTransientError(LLMOutputError):
     """Raised when an LLM call failed for a reason worth repeating.
 
@@ -43,11 +56,10 @@ class LLMContextOverflowError(LLMOutputError):
 
 
 class OutputBudgetExceeded(LLMOutputError):
-    """Raised when one response generates more than the answer reserve allows.
+    """The vocabulary for a response cut at its size bound.
 
-    The reserve is the reply the request planner promised the model (window
-    minus payload minus safety), so a response that crosses it can never be
-    delivered whole. It lives here rather than next to the watchdog that
-    raises it because the failure classifier must recognise it without
-    importing the agent stack.
+    The failure classifier maps it to ``OUTPUT_LIMIT``, so a raiser (or a
+    persisted transcript that recorded one) is classified as a payload-size
+    verdict without importing the agent stack. Kompend raises no output guard
+    of its own: the provider's window is the limit.
     """

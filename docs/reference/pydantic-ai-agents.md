@@ -33,9 +33,8 @@ the agent's module (`SPEC: AgentSpec`) and registered in
 vocabulary used by the registry and tests.
 
 The spec carries the name, result type, deps type, template names and prefix,
-delta-retry and streaming opt-ins (`stream_output` runs the request through
-`run_stream_sync` so the answer-budget watchdog can cut a runaway answer),
-temperature, native-output and retry defaults, and the optional
+delta-retry opt-ins, temperature, native-output and retry defaults, and the
+optional
 prompt/validation hooks. `build_agent("name", model_string=...)`
 materialises the spec into a typed `KompendAgentBase[ResultT, DepsT]` subclass
 (cached by name) and applies the spec's scalar defaults only where the call

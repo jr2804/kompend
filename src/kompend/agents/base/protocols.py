@@ -92,10 +92,6 @@ class RetryHost(Protocol):
     #: Ceiling for one model request, in seconds.
     timeout: float
 
-    @property
-    def stream_output(self) -> bool:
-        """Whether requests stream, so a capability can cut a runaway answer."""
-
     def _build_agent(self) -> Any:
         """Build (or rebuild) the pydantic-ai agent."""
 

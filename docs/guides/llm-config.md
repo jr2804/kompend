@@ -118,8 +118,18 @@ self-hosted endpoints are not in the models.dev catalog).
 
 > **Deprecated:** `context_window_cap` (provider level and
 > `compile.llm.context_window_cap`) was renamed to `context_window`. A config
-> still setting it keeps working — the value is migrated and a deprecation
-> warning is logged — but please update it.
+> still setting it keeps working - the value is migrated and a deprecation
+> warning is logged - but please update it.
+
+The window is a planning target, not a hard ceiling: kompend sizes each
+request so its planned answer fits, and never sends `max_tokens`. It does not
+inspect the answer's length either - whatever the provider returns is taken as
+delivered. The provider's own window is the hard limit; a rejection is
+classified as a context overflow and the stage splits the payload instead of
+dropping content. Prompt size is estimated with the model's own measured
+chars-per-token rate once the run has samples, never looser than the 2.5
+chars-per-token floor. A configured window above the slot the server actually
+serves stops the run before any work starts (see the discovery rules above).
 
 ## API key discovery
 
@@ -208,6 +218,12 @@ The reserve is derived from the model's window (`ContextWindow.answer_reserve`)
 A stage that writes a longer answer simply gets it: the window stops it, not a
 configured number. What the reserve buys is a _planned_ prompt that leaves the
 answer somewhere to go.
+
+There is **no answer guard**: a longer-but-valid answer is accepted as the
+provider delivers it, and the provider's window is the only hard limit. The
+run never truncates or aborts a response for its length; if the provider
+rejects a request because the prompt plus answer does not fit, that failure is
+a size verdict and the stage splits the payload.
 
 **The Anthropic protocol is the exception.** Anthropic-compatible endpoints
 (e.g. a `[providers.minimax]` block with `api_type = "anthropic"`) reject a

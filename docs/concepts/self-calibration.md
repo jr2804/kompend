@@ -31,10 +31,10 @@ and merging refuses wholesale on a redundant corpus.
   per-source cap — keeping the work done so far.
   Halve the unit that failed (the batch, then the window) before dropping
   it; a drop is a last resort the run report must name.
-- End a response that outgrows what the window has left beside its own
-  prompt (`window − prompt − safety`), with its reasoning metered against its
-  rung's share of the reserve: a runaway answer is a size verdict, not an
-  answer, and the abort names what the response contained.
+- Take what the model returns: there is no output guard and no length-based
+  discard. A response is bounded by the provider's window and by planning
+  that leaves the answer room; a provider rejection is a size verdict and the
+  stage splits the payload, never truncates an answer.
 - Trigger compaction from the same budget arithmetic, and escalate when a
   single message cannot be shrunk.
 - Report the inputs (window, measured rate, corpus units) with any budget

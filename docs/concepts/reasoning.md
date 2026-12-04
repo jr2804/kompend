@@ -41,10 +41,10 @@ Two details are deliberate:
   thinking — which is true for most locally served models. Kompend therefore
   also sends the native field directly, so "off" is actually off.
 
-The level is also the cost knob for a *bounded* run: each rung carries a share
-of the answer reserve (0, 1/8, 1/4, 1/2, 1) that a watchdog may spend on
-thinking before it aborts the request. That is what keeps a one-level server
-useful: the gate and the budget still give five distinct costs.
+The level is also the cost knob for a *bounded* run: each rung carries a
+share of the answer reserve (0, 1/8, 1/4, 1/2, 1) that the model may spend on
+thinking. That is what keeps a one-level server useful: the gate and the
+budget still give five distinct costs.
 
 ## Per-model override
 

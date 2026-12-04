@@ -218,7 +218,7 @@ class KompendModel(Model):
                     response = streamed.get()
                 except Exception:
                     # The consumer abandoned the stream mid-iteration - the
-                    # answer-budget watchdog aborted it, or a deadline did.
+                    # provider cut it at its output limit, or a deadline did.
                     # Tear the provider stream down instead of leaving it
                     # suspended: an unclosed httpx iterator surfaces later as
                     # ``ValueError: async generator already executing`` inside

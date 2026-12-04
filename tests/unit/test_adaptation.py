@@ -80,10 +80,10 @@ class TestPlanAdaptation:
     def test_an_answer_bound_splits_without_any_snapshot(self) -> None:
         """A response the window could not hold is a size verdict too.
 
-        The watchdog's bound (window minus the prompt it actually saw, minus
-        the safety margin) and a provider output cap both mean the unit asked
-        for more answer than its request had room for; halving it is
-        arithmetic, not a judgment call, so no snapshot is needed.
+        An answer cut at the window bound (window minus the prompt actually
+        sent, minus the safety margin) and a provider output cap both mean the
+        unit asked for more answer than its request had room for; halving it
+        is arithmetic, not a judgment call, so no snapshot is needed.
         """
         plan = plan_adaptation(_signal(AgentFailureKind.OUTPUT_LIMIT), max_adaptations=2, pressure_ratio=0.9)
         assert plan.split
@@ -239,8 +239,8 @@ class TestShrinkLoop:
     def test_an_answer_bound_halves_and_retries(self) -> None:
         """A response the window could not hold is split, not skipped.
 
-        Run 9a08fbd7: the watchdog found one token of answer room left and
-        aborted after four generated tokens; no split policy claimed the size
+        Run 9a08fbd7: one token of answer room was left and the response was
+        cut after four generated tokens; no split policy claimed the size
         verdict, so the decision model's skip ended the segment and the run
         died at 0 of 35 pages. Halving the unit leaves both halves real
         answer room, so the abort costs one call instead of the compile.
