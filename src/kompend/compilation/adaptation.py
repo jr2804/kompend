@@ -97,12 +97,13 @@ class Adaptation:
 def plan_adaptation(signal: AdaptationSignal, *, max_adaptations: int, pressure_ratio: float) -> Adaptation:
     """Decide whether *signal* earns another, smaller attempt.
 
-    Overflow is arithmetic, not judgment: a provider rejection, or a failure
-    whose measured utilization shows the window was the ceiling, re-runs as
-    two halves. *pressure_ratio* is the pipeline's own sizing ratio
-    (``compile.llm.request_utilization``) — the line lives in config, not in
-    a constant. Anything else (transport, genuine schema problems, an answer
-    that arrived under no pressure) keeps today's path.
+    Overflow is arithmetic, not judgment: a provider rejection, the
+    watchdog's answer bound (the window left after the prompt), a provider
+    output cap, or a failure whose measured utilization shows the window was
+    the ceiling, re-runs as two halves. *pressure_ratio* is the pipeline's own
+    sizing ratio (``compile.llm.request_utilization``) — the line lives in
+    config, not in a constant. Anything else (transport, genuine schema
+    problems, an answer that arrived under no pressure) keeps today's path.
     """
     if signal.adaptations_used >= max_adaptations:
         return Adaptation(
@@ -113,7 +114,7 @@ def plan_adaptation(signal: AdaptationSignal, *, max_adaptations: int, pressure_
         return Adaptation(split=False, reason=f"{signal.seg_id}: transport failure is worth repeating unchanged")
     share = signal.input_share
     pressured = (share is not None and share >= pressure_ratio) or signal.output_pressure
-    if signal.kind is AgentFailureKind.CONTEXT_OVERFLOW or (
+    if signal.kind in (AgentFailureKind.CONTEXT_OVERFLOW, AgentFailureKind.OUTPUT_LIMIT) or (
         signal.kind in (AgentFailureKind.SCHEMA_MISMATCH, AgentFailureKind.OTHER, AgentFailureKind.EMPTY_ANSWER) and pressured
     ):
         return Adaptation(

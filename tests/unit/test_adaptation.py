@@ -30,7 +30,7 @@ from kompend.compilation.schema import GenerationOutput, GenerationPage
 from kompend.compilation.two_phase import TwoPhaseCompiler
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.pipeline.orchestrator import PipelineConfig
-from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
+from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, OutputBudgetExceeded
 from kompend.llm.decision import DecisionState, ErrorAction, ErrorDecision, UnitAdaptationOutcome
 from tests.conftest import make_tmp_vault
 
@@ -75,6 +75,17 @@ class TestSignalEvidence:
 class TestPlanAdaptation:
     def test_provider_overflow_splits_without_any_snapshot(self) -> None:
         plan = plan_adaptation(_signal(AgentFailureKind.CONTEXT_OVERFLOW), max_adaptations=2, pressure_ratio=0.9)
+        assert plan.split
+
+    def test_an_answer_bound_splits_without_any_snapshot(self) -> None:
+        """A response the window could not hold is a size verdict too.
+
+        The watchdog's bound (window minus the prompt it actually saw, minus
+        the safety margin) and a provider output cap both mean the unit asked
+        for more answer than its request had room for; halving it is
+        arithmetic, not a judgment call, so no snapshot is needed.
+        """
+        plan = plan_adaptation(_signal(AgentFailureKind.OUTPUT_LIMIT), max_adaptations=2, pressure_ratio=0.9)
         assert plan.split
 
     @pytest.mark.parametrize(
@@ -225,6 +236,57 @@ class TestShrinkLoop:
         assert sorted(caller_progress["seg_0"]) == ["alpha", "beta", "delta", "gamma"]
         assert len(nodes) == 4
 
+    def test_an_answer_bound_halves_and_retries(self) -> None:
+        """A response the window could not hold is split, not skipped.
+
+        Run 9a08fbd7: the watchdog found one token of answer room left and
+        aborted after four generated tokens; no split policy claimed the size
+        verdict, so the decision model's skip ended the segment and the run
+        died at 0 of 35 pages. Halving the unit leaves both halves real
+        answer room, so the abort costs one call instead of the compile.
+        """
+        compiler = self._compiler()
+        calls: list[str] = []
+        failed = False
+
+        def _factory(**kwargs: object) -> object:
+            agent = MagicMock()
+            agent.result_type = GenerationOutput
+
+            def _run(deps: object, **run_kwargs: object) -> GenerationOutput:
+                nonlocal failed
+                broker = getattr(deps, "concept_broker", None)
+                source_id = str(getattr(deps, "source_id", ""))
+                batch = broker.fetch(source_id, limit=10) if broker is not None else []
+                calls.append(source_id)
+                if source_id == "seg_0" and not failed:
+                    failed = True
+                    raise OutputBudgetExceeded(
+                        "response exceeded the 1 token(s) the context window had left after a ~59098-token prompt "
+                        "(~4 generated); the request cannot deliver a complete answer"
+                    )
+                return GenerationOutput(
+                    pages=[GenerationPage(title=str(c["name"]), content=f"Body for {c['name']}.", provenance=["sources/corpus.pdf"]) for c in batch]
+                )
+
+            agent.run = _run
+            return agent
+
+        with patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", side_effect=_factory):
+            nodes, _, caller_progress, _decision_report = generate_all_pages_agentic(
+                compiler,
+                [dict(c) for c in CONCEPTS],
+                [[("a", "x" * 500)]],
+                [],
+                pinned_facts=[],
+                known_titles=[],
+            )
+        assert calls[0] == "seg_0"
+        assert sorted(calls[1:]) == ["seg_0/sa", "seg_0/sb"]
+        assert sorted(caller_progress.keys()) == ["seg_0"]
+        assert sorted(caller_progress["seg_0"]) == ["alpha", "beta", "delta", "gamma"]
+        assert len(nodes) == 4
+
     def test_spent_budget_keeps_the_loud_failure(self) -> None:
         compiler = self._compiler()
         compiler._config.budget.segment_shrink_attempts = 0
@@ -302,7 +364,7 @@ class TestErrorDecisionShrink:
 
 
 class TestConsultGate:
-    @pytest.mark.parametrize("kind", [AgentFailureKind.TRANSIENT, AgentFailureKind.CONTEXT_OVERFLOW])
+    @pytest.mark.parametrize("kind", [AgentFailureKind.TRANSIENT, AgentFailureKind.CONTEXT_OVERFLOW, AgentFailureKind.OUTPUT_LIMIT])
     def test_arithmetic_failures_never_reach_the_model(self, kind: AgentFailureKind) -> None:
         with patch.object(segments_module, "decide_unit_adaptation") as decide:
             assert _consult_loop2(self._compiler(), self._unit(), _loop2_signal(kind), 2) is None
