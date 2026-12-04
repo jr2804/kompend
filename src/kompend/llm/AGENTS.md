@@ -51,13 +51,13 @@ or `:` wins (never position 0); the model part may hold further separators (`oll
 ## Context-window discovery
 
 `discover_context_window()` (in `context_window.py`) resolves a model's
-token limits through a first-hit chain: `[providers.<name>]` override
-(from kompend.toml; per-model → provider-level → legacy `context_window_cap`)
-→ Ollama runtime `/api/show` → `models.dev` catalog → `[compile.llm]`
-fallback → global cap. A `base_url` provider is also probed for the served
-`meta.n_ctx`: a smaller served window wins, a larger one never raises the
-config (run 191e31e6: 64 000 configured, 4 096 served). `ContextSource` names
-the tier (`user_provider`, `server`, `ollama`, `models_dev`, `fallback`).
+token limits through a first-hit chain: `[providers.<name>]` override (from
+kompend.toml; per-model → provider-level → legacy `context_window_cap`) →
+Ollama `/api/show` → `models.dev` catalog → `[compile.llm]` fallback → global
+cap. A `base_url` provider is also probed for its served `meta.n_ctx`: a
+served window smaller than the configured one is a hard configuration error
+(`LLMConfigurationError`, naming both numbers and the fixes), while a larger
+one never raises the config; `ContextSource` names the tier.
 An override-only `[providers.<name>]` block (no `base_url`) is
 valid for any provider resolvable natively or via the catalog -
 `is_known_provider()` (exported from `models.py`) tells such blocks from typo'd ids.

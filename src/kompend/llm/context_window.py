@@ -13,6 +13,7 @@ from typing import Final
 import httpx
 
 from kompend.core.config import LLMConfig
+from kompend.core.utils.exceptions import LLMConfigurationError
 from kompend.llm.models import _query_ollama_num_ctx, _user_providers, resolve_model_limits
 from kompend.logging import get_logger
 
@@ -174,27 +175,31 @@ def discover_context_window(  # noqa: PLR0915
     # slot: llama.cpp rejects anything above it with 400 "prompt of 36656
     # tokens fills the context" (run 191e31e6: config said 64 000, the server
     # served 4 096, the summarizer sized 36 656-token prompts). The server
-    # enforces the window, so its number wins *downward*; it never raises the
-    # configured value.
+    # enforces the window, so a served window larger than the configured one
+    # is irrelevant (the config is the target) - but a served window smaller
+    # than the configured one makes the configuration impossible, and the run
+    # stops with the numbers and the fix instead of silently sizing down.
     if cfg and cfg.get("base_url") and cfg.get("api_type", "openai-chat") != "anthropic":
         served_ctx = _query_served_num_ctx(
             str(cfg["base_url"]),
             model_name,
             cfg.get("api_key") if isinstance(cfg.get("api_key"), str) else None,
         )
-        if served_ctx is not None and (max_input is None or served_ctx < max_input):
-            if max_input is not None and served_ctx < max_input:
-                logger.warning(
-                    "The server at %s serves %s with a %d-token context window, but the configuration says %d. "
-                    "Sizing requests to the server's window - it is what the server enforces, and anything above it "
-                    "is rejected ('prompt of N tokens fills the context'). Restart the server with a larger slot "
-                    "(-c/--context-length) or lower [providers.%s].context_window.",
-                    cfg["base_url"],
-                    model_name,
-                    served_ctx,
-                    max_input,
-                    provider_id,
-                )
+        if served_ctx is not None and max_input is not None and served_ctx < max_input:
+            # A configuration that promises more than the server serves is a
+            # misconfiguration, not something to paper over by silently
+            # sizing every request down: the operator set the window on
+            # purpose (a local model capped for performance), and the run
+            # must say which number is impossible instead of hiding it.
+            msg = (
+                f"The server at {cfg['base_url']} serves {model_name} with a {served_ctx}-token context window, "
+                f"but [providers.{provider_id}].context_window is {max_input}. Requests above the served "
+                "window are rejected, so this configuration cannot work. Decrease "
+                f"[providers.{provider_id}].context_window to {served_ctx} or less, or restart the server "
+                "with a larger slot (-c/--context-length)."
+            )
+            raise LLMConfigurationError(msg)
+        if served_ctx is not None and max_input is None:
             max_input = served_ctx
             max_output = served_ctx
             source = ContextSource.SERVER

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from kompend.core.config._configs import ProviderEndpoint
 from kompend.core.config.models.llm import LLMConfig
+from kompend.core.utils.exceptions import LLMConfigurationError
 from kompend.llm.context_window import (
     ContextSource,
     ContextWindow,
@@ -301,27 +302,42 @@ class TestAnswerReserve:
 
 
 class TestServedWindow:
-    """A server that declares its slot in ``/v1/models`` beats the configured window.
+    """A configured window above the server's slot stops the run.
 
     llama.cpp answers ``GET /v1/models`` with ``meta.n_ctx`` - the slot it
     loaded - and rejects anything above it with 400 "prompt of N tokens fills
     the context" (run 191e31e6: config 64 000, server 4 096, 36 656-token
-    prompts rejected one after another). The server enforces the window, so
-    its number wins downward and never upward.
+    prompts rejected one after another). The operator sets the configured
+    window on purpose, so a server that serves less is an impossible
+    configuration: the run aborts with both numbers and the fix instead of
+    silently sizing every request down.
     """
 
     def teardown_method(self) -> None:
         set_user_providers({})
         patch.stopall()
 
-    def test_the_served_window_lowers_the_configured_one(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_a_configured_window_above_the_served_one_fails_the_run(self) -> None:
         set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1", "context_window": 64000}})
+        with (
+            patch("kompend.llm.context_window._query_served_num_ctx", return_value=4096),
+            pytest.raises(LLMConfigurationError) as excinfo,
+        ):
+            discover_context_window("served/tiel")
+
+        message = str(excinfo.value)
+        assert "serves tiel with a 4096-token context window" in message
+        assert "but [providers.served].context_window is 64000" in message
+        assert "Decrease [providers.served].context_window to 4096 or less" in message
+        assert "restart the server with a larger slot" in message
+
+    def test_a_served_window_is_adopted_when_none_is_configured(self) -> None:
+        set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1"}})
         with patch("kompend.llm.context_window._query_served_num_ctx", return_value=4096):
             cw = discover_context_window("served/tiel")
 
         assert (cw.max_input, cw.max_output) == (4096, 4096)
         assert cw.source == ContextSource.SERVER
-        assert "but the configuration says 64000" in caplog.text
 
     def test_a_larger_served_window_never_raises_the_configured_one(self) -> None:
         set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1", "context_window": 64000}})
