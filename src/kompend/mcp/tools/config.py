@@ -5,12 +5,14 @@ from typing import Any
 
 from kompend.core.config import (
     STATUS_ERROR,
+    STATUS_MODIFIED,
     STATUS_OK,
     check_config_file,
     check_config_files,
     coerce_config_value,
     get_global_config_file,
     get_project_config_file,
+    redact_config_value,
     resolve_config,
     set_config_file_value,
     validate_config_key,
@@ -21,8 +23,6 @@ from kompend.core.utils.dicts import as_int, as_str
 from kompend.logging import get_logger
 from kompend.mcp.tools._helpers import ToolStatus
 from kompend.scaffolding import ScaffoldError, dir_name, is_current, merge_gitignore, render_gitignore, scaffold_project
-
-_ENV_REF_RE = __import__("re").compile(r"^\$\{\w+\}$")
 
 logger = get_logger(__name__)
 
@@ -59,7 +59,7 @@ def config_get(
     try:
         cfg = resolve_config()
         value = cfg.get(key)
-        return {"status": ToolStatus.OK, "key": key, "value": value}
+        return {"status": ToolStatus.OK, "key": key, "value": redact_config_value(key, value)}
     except Exception as exc:
         return {"status": ToolStatus.ERROR, "message": str(exc)}
 
@@ -82,7 +82,7 @@ def config_set(
     else:
         config_file = get_project_config_file()
         if not config_file.exists():
-            return {"status": ToolStatus.ERROR, "message": "Not in a kompend vault â€” run `kompend init` first or use `--global`"}
+            return {"status": ToolStatus.ERROR, "message": "Not in a kompend vault — run `kompend init` first or use `--global`"}
     try:
         set_config_file_value(config_file, key, coerced)
         return {"status": ToolStatus.OK, "key": key, "value": coerced, "file": str(config_file)}
@@ -111,9 +111,9 @@ def config_check(
         return {"status": ToolStatus.ERROR, "message": str(exc)}
 
     # The report counts are keyed by the config-check vocabulary.
-    totals: dict[str, int] = {STATUS_OK: 0, "modified": 0, STATUS_ERROR: 0}
+    totals: dict[str, int] = {STATUS_OK: 0, STATUS_MODIFIED: 0, STATUS_ERROR: 0}
     for report in payload:
-        for key in (STATUS_OK, "modified", STATUS_ERROR):
+        for key in (STATUS_OK, STATUS_MODIFIED, STATUS_ERROR):
             value = as_int(report[key])
             if value is None:
                 raise ValueError(f"Config check report is missing the {key!r} count")
@@ -142,7 +142,7 @@ def config_list(
     entries = []
     for key, value in sorted(cfg.flat().items()):
         source = cfg.source_of(key)
-        redacted = _redact_api_key(key, value)
+        redacted = redact_config_value(key, value)
         entries.append({"key": key, "value": redacted, "source": source})
     return {"status": ToolStatus.OK, "count": len(entries), "entries": entries}
 
@@ -191,10 +191,3 @@ def gitignore_wiki(
         return {"status": ToolStatus.OK, "path": str(path), "changed": True, "created": existing is None}
     except Exception as exc:
         return {"status": ToolStatus.ERROR, "message": str(exc)}
-
-
-def _redact_api_key(key: str, value: Any) -> Any:
-    """Hide provider API keys in output; env-var refs (${VAR}) stay visible."""
-    if key.rsplit(".", maxsplit=1)[-1] == "api_key" and isinstance(value, str) and not _ENV_REF_RE.match(value):
-        return "***"
-    return value

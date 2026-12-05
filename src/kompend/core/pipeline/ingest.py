@@ -21,7 +21,7 @@ from kompend.core.keys import (
     DEDUP_ENABLED,
 )
 from kompend.core.models import ElementType, MetadataField, ParsedDocument
-from kompend.core.paths import VaultPaths
+from kompend.core.paths import VaultPaths, rel_to_vault
 from kompend.core.pipeline.bounded_parse import DeadlineWorker, ParseDeadlineExceeded
 from kompend.core.pipeline.events import ProgressDetail
 from kompend.core.pipeline.failure_bundle import write_failure_bundle
@@ -161,12 +161,6 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
     total = len(files)
     paths = VaultPaths(base_dir)
 
-    def _relative(p: Path) -> Path:
-        try:
-            return Path(str(p.relative_to(base_dir)))
-        except ValueError:
-            return p
-
     cache_dir = paths.cache_dir
     cache_dir.mkdir(parents=True, exist_ok=True)
     db_path = vault_db_path(paths.cache_dir)
@@ -218,11 +212,15 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
             content_hash = hashlib.sha256(raw).hexdigest()
             doc_key = document_cache_key(source_file, content_hash)
             prior_data = read_document(db_path, doc_key)
+            # One spelling of the source for everything this loop writes — ledger,
+            # heartbeat, state store, parse cache — in the vault-relative POSIX form
+            # every other stage persists (see ``rel_to_vault``).
+            source = rel_to_vault(source_file, base_dir)
 
             if not reparse and prior_data is not None and parse_cache_is_current(prior_data, backend_identity):
                 logger.info("Skipping %s — already cached", source_file.name)
                 ledger.record(
-                    str(_relative(source_file)),
+                    source,
                     "parse",
                     outcome=StageOutcome.CACHED,
                     parser=backend_identity,
@@ -232,14 +230,14 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
                 )
                 cached += 1
                 count += 1
-                state_store.record(state, source_file.stem, _relative(source_file), content_hash, tier=1, ingested_by=ingested_by)
+                state_store.record(state, source_file.stem, Path(source), content_hash, tier=1, ingested_by=ingested_by)
                 continue
 
             backend = parser.route(source_file)
             if backend is None:
                 logger.info("Skipping %s — no parser available", source_file.name)
                 ledger.record(
-                    str(_relative(source_file)),
+                    source,
                     "parse",
                     outcome=StageOutcome.SKIPPED,
                     reason_code=ReasonCode.NO_PARSER,
@@ -251,7 +249,7 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
                 continue
 
             # Heartbeat keys match the ledger's source spelling exactly.
-            source_key = str(_relative(source_file))
+            source_key = source
             watchdog.watch(source_key, stage=WatchStage.PARSE)
             attempt_start = time.perf_counter()
             parse_target: Path | None = None
@@ -285,7 +283,7 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
                 watchdog.unwatch(source_key)
                 write_failure_bundle(
                     base_dir=base_dir,
-                    source=str(_relative(source_file)),
+                    source=source,
                     source_file=source_file,
                     error=exc,
                     reason_code=reason,
@@ -299,7 +297,7 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
                     detail=detail,
                 )
                 ledger.record(
-                    str(_relative(source_file)),
+                    source,
                     "parse",
                     outcome=outcome,
                     duration_ms=(time.perf_counter() - attempt_start) * 1000.0,
@@ -341,7 +339,7 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
             ledger.record_parse_quality(
                 measure_parse_quality(
                     doc,
-                    source=str(_relative(source_file)),
+                    source=source,
                     sha=content_hash,
                     parser=backend_identity,
                     backend=type(backend).__name__,
@@ -349,11 +347,11 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
             )
 
             data = asdict(doc)
-            data[MetadataField.SOURCE_FILE] = str(_relative(Path(data[MetadataField.SOURCE_FILE])))
+            data[MetadataField.SOURCE_FILE] = rel_to_vault(Path(data[MetadataField.SOURCE_FILE]), base_dir)
             data[PARSE_CACHE_PARSER_KEY] = backend_identity
             write_document(db_path, doc_key, data)
             ledger.record(
-                str(_relative(source_file)),
+                source,
                 "parse",
                 outcome=StageOutcome.OK,
                 duration_ms=(time.perf_counter() - attempt_start) * 1000.0,
@@ -364,7 +362,7 @@ def ingest_documents(  # noqa: PLR0915 — many statements for structured ingest
                 size_bytes=size_bytes,
             )
             count += 1
-            state_store.record(state, source_file.stem, _relative(source_file), content_hash, tier=1, ingested_by=ingested_by)
+            state_store.record(state, source_file.stem, Path(source), content_hash, tier=1, ingested_by=ingested_by)
             watchdog.unwatch(source_key)
 
         # Parsing is over; nothing below needs the worker. (A worker left behind by

@@ -11,7 +11,7 @@ from typing import Any, cast
 import pytest
 from pydantic import ValidationError
 
-from kompend.core.config import RlmConfig
+from kompend.core.config import REDACTED_VALUE, RlmConfig, redact_config_value
 from kompend.core.config._configs import BudgetConfig, ExtractionConfig, KompendConfig, LLMConfig
 from kompend.core.config._core import (
     coerce_config_value,
@@ -706,6 +706,23 @@ class TestResolveConfig:
 
 
 # ── ResolvedConfig ──────────────────────────────────────────────────────
+
+
+class TestRedactConfigValue:
+    """One mask for every surface that prints a config value."""
+
+    @pytest.mark.parametrize(
+        ("key", "value", "expected"),
+        [
+            ("providers.omniroute.api_key", "sk-secret", REDACTED_VALUE),
+            ("providers.omniroute.api_key", "${KOMP_PROVIDER_KEY}", "${KOMP_PROVIDER_KEY}"),
+            ("providers.omniroute.api_key", None, None),
+            ("providers.omniroute.base_url", "https://x/v1", "https://x/v1"),
+            ("compile.llm.api_key_style", "sk-secret", "sk-secret"),
+        ],
+    )
+    def test_only_a_secret_leaf_is_masked(self, key: str, value: Any, expected: Any) -> None:
+        assert redact_config_value(key, value) == expected
 
 
 class TestResolvedConfig:

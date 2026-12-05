@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from kompend.core.config.engine._env import read_env_vars
 from kompend.core.config.engine._loading import (
@@ -27,6 +28,15 @@ from kompend.core.utils.dicts import deep_merge, del_dot, get_dot, nest_flat, se
 from kompend.llm.user_providers import set_user_providers
 from kompend.logging import get_logger
 from kompend.types import RawConfigDict, RawConfigValue
+
+#: Leaf name of the only value that is masked. It is never echoed verbatim.
+_REDACTED_LEAF: Final[str] = "api_key"
+
+#: What a masked value is displayed as.
+REDACTED_VALUE: Final[str] = "***"
+
+#: A value that names an env var instead of holding the secret: ``${VAR_NAME}``.
+_ENV_REF_RE = re.compile(r"^\$\{\w+\}$")
 
 logger = get_logger(__name__)
 
@@ -177,6 +187,18 @@ def resolve_config(
         project_config_paths=project_configs,
         global_config_file=global_file,
     )
+
+
+def redact_config_value(key: str, value: RawConfigValue) -> RawConfigValue:
+    """Mask a secret before a config value is shown to a user or an agent.
+
+    Every surface that prints a config value (CLI, MCP, ACP) goes through here, so
+    no surface can forget the mask. A ``${VAR_NAME}`` reference stays visible: it
+    names a variable, it does not carry the value.
+    """
+    if key.rsplit(".", maxsplit=1)[-1] == _REDACTED_LEAF and isinstance(value, str) and not _ENV_REF_RE.match(value):
+        return REDACTED_VALUE
+    return value
 
 
 def _strip_removed_keys(obj: dict[str, Any]) -> dict[str, Any]:

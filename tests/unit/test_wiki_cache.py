@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from kompend.core.cache.wiki import write_wiki_cache
-from kompend.core.models import CompiledWiki, WikiNode, load_cached_wiki
+from kompend.core.models import CompiledWiki, MetadataField, WikiNode, load_cached_wiki
 from kompend.core.models.enums import NodeType
 from kompend.core.paths import KOMP_DIR
 from kompend.core.store import open_store, vault_db_path
@@ -27,6 +27,27 @@ class TestWriteWikiCache:
         assert json.loads(row["nodes"])[0]["id"] == "intro"
         assert row["quality_score"] == 0.85
         assert row["iteration"] == 2
+
+    def test_source_file_is_stored_vault_relative_with_forward_slashes(self, tmp_path: Any) -> None:
+        """The snapshot is read back on any platform, so ``source_file`` is the
+        vault-relative POSIX spelling — never the host's native separators. A
+        source outside the vault stays absolute.
+        """
+        wiki = _make_wiki()
+        inside, outside = wiki.nodes[0].metadata, {}
+        inside[MetadataField.SOURCE_FILE] = str(tmp_path / "sources" / "notes" / "a.md")
+        outside_path = tmp_path.parent / "elsewhere.md"
+        outside[MetadataField.SOURCE_FILE] = str(outside_path)
+        wiki.nodes.append(WikiNode(id="outer", title="Outer", content="x", node_type=NodeType.SECTION, metadata=outside))
+        write_wiki_cache(wiki, tmp_path)
+
+        with open_store(vault_db_path(tmp_path)) as conn:
+            row = conn.execute("SELECT nodes FROM wiki_snapshot WHERE kind = 'last'").fetchone()
+        assert row is not None
+        stored = {node["id"]: node["metadata"][MetadataField.SOURCE_FILE] for node in json.loads(row["nodes"])}
+        assert stored["intro"] == "sources/notes/a.md"
+        assert stored["outer"] == outside_path.as_posix()
+        assert all("\\" not in value for value in stored.values())
 
     def test_creates_kompend_dir(self, tmp_path: Any) -> None:
         wiki = _make_wiki()

@@ -35,8 +35,10 @@ from kompend.core.config.engine._loading import (
 )
 from kompend.core.config.engine._overlay import set_config_file_value
 from kompend.core.config.engine._precedence import (
+    REDACTED_VALUE,
     ConfigSource,
     ResolvedConfig,
+    redact_config_value,
     resolve_config,
 )
 from kompend.core.config.engine._schema import (
@@ -48,6 +50,7 @@ from kompend.core.utils.dicts import deep_merge, flat_keys, get_dot, set_dot
 
 __all__ = [
     "DEFAULTS",
+    "REDACTED_VALUE",
     "STATUS_DEPRECATED",
     "STATUS_ERROR",
     "STATUS_MODIFIED",
@@ -70,6 +73,7 @@ __all__ = [
     "get_project_config_file",
     "load_toml",
     "read_env_vars",
+    "redact_config_value",
     "resolve_config",
     "set_config_file_value",
     "set_dot",

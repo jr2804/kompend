@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -34,6 +33,7 @@ from kompend.core.config import (
     coerce_config_value,
     get_global_config_file,
     get_project_config_file,
+    redact_config_value,
     resolve_config,
     set_config_file_value,
     validate_config_key,
@@ -41,8 +41,6 @@ from kompend.core.config import (
 from kompend.core.keys import PATHS_WIKI_DIR
 from kompend.logging import get_console, get_err_console
 from kompend.types import JSON, RawConfigValue
-
-_ENV_REF_RE = re.compile(r"^\$\{\w+\}$")
 
 config_app = App(name="config", help="Inspect and edit kompend configuration.")
 
@@ -59,7 +57,7 @@ def config_get(key: ConfigKeyArg, *, global_: ConfigGlobalOpt = False) -> None:
 
     cfg = resolve_config(cli_overrides=overrides, config_file=config_file_from_ctx(), base_dir=base_dir)
     value = cfg.get(key)
-    get_console().print(_format_value(_redact_api_key(key, value)))
+    get_console().print(_format_value(redact_config_value(key, value)))
 
 
 @config_app.command(name="set", help="Set a config value.")
@@ -102,7 +100,7 @@ def config_list(*, global_: ConfigGlobalOpt = False) -> None:
     cfg = resolve_config(cli_overrides=overrides, config_file=config_file_from_ctx(), base_dir=base_dir)
     for key, value in sorted(cfg.flat().items()):
         source = cfg.source_of(key)
-        get_console().print(f"{key} = {_format_value(_redact_api_key(key, value))}  # {source}")
+        get_console().print(f"{key} = {_format_value(redact_config_value(key, value))}  # {source}")
 
 
 @config_app.command(name="path", help="Show the config file path.")
@@ -267,10 +265,3 @@ def _format_value(value: RawConfigValue) -> str:
     if isinstance(value, list):
         return ", ".join(str(v) for v in value)
     return str(value)
-
-
-def _redact_api_key(key: str, value: RawConfigValue) -> RawConfigValue:
-    """Hide provider API keys in CLI output; env-var refs (``${VAR}``) stay visible."""
-    if key.rsplit(".", maxsplit=1)[-1] == "api_key" and isinstance(value, str) and not _ENV_REF_RE.match(value):
-        return "***"
-    return value

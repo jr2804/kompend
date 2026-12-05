@@ -11,6 +11,8 @@ Attachments are intentionally untouched: they live in
 writes them.
 """
 
+# ruff: noqa: S608 — SQL is assembled only from the imported table-name constant.
+
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +35,8 @@ from kompend.core.pipeline.stages.parse_sources import _process_single_source  #
 from kompend.core.pipeline.stages.parse_store import _chunk_cache_deps  # noqa: PLC2701
 from kompend.core.pipeline.state import TierState, TierStateStore
 from kompend.core.reporting.ledger import StageLedger
-from kompend.core.store import vault_db_path
+from kompend.core.store import open_store, vault_db_path
+from kompend.core.store.schema import STAGES_TABLE
 from kompend.preprocessing.host_memory import HeavyParseGuard
 from kompend.preprocessing.parsers.base import DocumentParser
 from tests.conftest import as_obj
@@ -134,6 +137,31 @@ class _StubRuntime:
 
     def apply_tags_to_tree(self, tree: ChunkTree, source_file: Path) -> None:  # noqa: ARG002
         return
+
+
+class _EchoPathBackend:
+    """Backend that reports the absolute path it was handed, like a real parser."""
+
+    figure_enrichment = False
+    supported_extensions = {".md"}
+
+    def can_parse(self, source_file: Path) -> bool:  # noqa: PLR6301
+        return True
+
+    def parse(self, source_file: Path) -> ParsedDocument:
+        element = DocumentElement(type=ElementType.TEXT, content="body")
+        return ParsedDocument(source_file=source_file, elements=[element], title="Note")
+
+
+class _EchoPathParser(DocumentParser):
+    """Parser double whose document carries the native absolute source path."""
+
+    def __init__(self) -> None:
+        super().__init__(_EchoPathBackend())
+        self._fingerprint_value = "chain-A"
+
+    def backend_identity(self) -> str:
+        return self._fingerprint_value
 
 
 def test_backend_identity_is_stable() -> None:
@@ -248,6 +276,21 @@ def test_forced_reingest_preserves_and_merges_cli_metadata(tmp_path: Path) -> No
     fresh = _cache_entry(base)
     assert fresh["metadata"][MetadataField.TAGS] == ["audio", "standards"]
     assert fresh["metadata"][MetadataField.ATTRIBUTES] == {"version": "2", "status": "draft"}
+
+
+def test_ledger_and_cache_spell_the_source_vault_relative_and_posix(tmp_path: Path) -> None:
+    """Ledger and parse cache key a source by one spelling: vault-relative, with
+    forward slashes, whatever the host's separator is. A Windows run used to write
+    backslashes here while every other stage wrote ``sources/note.md``.
+    """
+    base = _seed_vault(tmp_path)
+    src = base / "sources" / "note.md"
+    ingest_documents(files=[src], base_dir=base, parser=_EchoPathParser(), config=None)
+
+    with open_store(vault_db_path(base / CACHE_DIR)) as conn:
+        sources = [row[0] for row in conn.execute(f"SELECT source FROM {STAGES_TABLE} ORDER BY id").fetchall()]
+    assert sources == ["sources/note.md"]
+    assert _cache_entry(base)["source_file"] == "sources/note.md"
 
 
 def _cache_entry(base: Path) -> dict[str, Any]:

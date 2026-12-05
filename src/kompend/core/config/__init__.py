@@ -14,6 +14,7 @@ See ``kompend.core.config.AGENTS.md`` for coding conventions.
 
 from kompend.core.config._core import (
     DEFAULTS,
+    REDACTED_VALUE,
     STATUS_DEPRECATED,
     STATUS_ERROR,
     STATUS_MODIFIED,
@@ -31,6 +32,7 @@ from kompend.core.config._core import (
     find_project_config,
     get_global_config_file,
     get_project_config_file,
+    redact_config_value,
     resolve_config,
     set_config_file_value,
     validate_config_key,
@@ -73,6 +75,7 @@ __all__ = [
     "DEFAULTS",
     "DEFAULT_MATCHERS",
     "FLAVOR_ALIASES",
+    "REDACTED_VALUE",
     "STATUS_DEPRECATED",
     "STATUS_ERROR",
     "STATUS_MODIFIED",
@@ -118,6 +121,7 @@ __all__ = [
     "get_global_config_file",
     "get_project_config_file",
     "parse_matchers",
+    "redact_config_value",
     "resolve_config",
     "resolve_flavor",
     "set_config_file_value",

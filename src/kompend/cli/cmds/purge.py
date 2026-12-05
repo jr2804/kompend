@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from rich.console import Console
 
@@ -21,6 +20,7 @@ from kompend.cli.args import (
 )
 from kompend.cli.errors import usage_error
 from kompend.cli.settings import vault_paths_from_ctx
+from kompend.core.paths import rel_to_vault
 from kompend.core.purge import PurgeResult, PurgeTarget, purge_vault
 from kompend.logging import get_console, get_err_console
 
@@ -118,11 +118,11 @@ def _print_plan(result: PurgeResult, console: Console) -> None:
     if paths:
         console.print("  paths:")
         for path in paths:
-            console.print(f"    {_relative(result.plan.base_dir, path)}")
+            console.print(f"    {rel_to_vault(path, result.plan.base_dir)}")
     if plan.wiki_output is not None:
-        console.print(f"  generated pages under: {_relative(plan.base_dir, plan.wiki_output)}")
+        console.print(f"  generated pages under: {rel_to_vault(plan.wiki_output, plan.base_dir)}")
     for path in plan.keep:
-        console.print(f"  kept: {_relative(plan.base_dir, path)}")
+        console.print(f"  kept: {rel_to_vault(path, plan.base_dir)}")
 
 
 def _print_removals(result: PurgeResult, console: Console) -> None:
@@ -131,11 +131,11 @@ def _print_removals(result: PurgeResult, console: Console) -> None:
         detail = ", ".join(f"{rows} row(s) from {table}" for table, rows in result.cleared_tables)
         console.print(f"  cleared tables: {detail}")
     for path in result.removed_paths:
-        console.print(f"  removed: {_relative(result.plan.base_dir, path)}")
+        console.print(f"  removed: {rel_to_vault(path, result.plan.base_dir)}")
     if result.removed_pages:
         console.print(f"  removed {len(result.removed_pages)} generated wiki page(s)")
     for path, reason in result.kept:
-        console.print(f"  kept (in use): {_relative(result.plan.base_dir, path)} — {reason}")
+        console.print(f"  kept (in use): {rel_to_vault(path, result.plan.base_dir)} — {reason}")
 
 
 def _payload(result: PurgeResult) -> dict[str, object]:
@@ -150,11 +150,3 @@ def _payload(result: PurgeResult) -> dict[str, object]:
         "kept": [f"{path}: {reason}" for path, reason in result.kept],
         "notes": list(result.notes),
     }
-
-
-def _relative(base_dir: Path, path: Path) -> str:
-    """The path as the user sees it — relative to the vault root when it is inside it."""
-    try:
-        return path.relative_to(base_dir).as_posix()
-    except ValueError:
-        return path.as_posix()

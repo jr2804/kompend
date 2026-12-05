@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from kompend.cli.app import app as cli_app
 from kompend.cli.app import register_all_commands
-from kompend.core.config import ReasoningEffort, resolve_config
+from kompend.core.config import REDACTED_VALUE, ReasoningEffort, resolve_config
+from kompend.core.paths import KOMP_DIR
 from kompend.mcp.server import compile_wiki, parse_document
 from kompend.mcp.server import server as mcp_server
-from kompend.mcp.tools.config import config_check
+from kompend.mcp.tools.config import config_check, config_get, config_list
 from kompend.mcp.tools.query import query_wiki
 from kompend.search.retrieval.results import SynthesisResult
 
@@ -122,6 +125,53 @@ class TestConfigCheck:
         b.write_text("[compile]\nworkers = 8\n", encoding="utf-8")
         result = config_check(paths=[str(a), str(b)], merge=False)
         assert len(result["reports"]) == 2
+
+
+class TestConfigGet:
+    """``config_get`` can never hand out a provider secret."""
+
+    def test_a_provider_key_is_not_a_readable_config_key(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _write_provider_config(tmp_path, "sk-secret")
+        monkeypatch.chdir(tmp_path)
+
+        payload = config_get("providers.omniroute.api_key")
+
+        assert payload["status"] == "error"
+        assert "sk-secret" not in json.dumps(payload)
+
+    def test_a_validated_secret_is_masked(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No schema key holds a secret today. Should one appear, it is masked."""
+        _write_provider_config(tmp_path, "sk-secret")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("kompend.mcp.tools.config.validate_config_key", lambda key: True)
+
+        payload = config_get("providers.omniroute.api_key")
+
+        assert payload["status"] == "ok"
+        assert payload["value"] == REDACTED_VALUE
+        assert "sk-secret" not in json.dumps(payload)
+
+
+class TestConfigList:
+    """``config_list`` masks the secret and keeps an env reference visible."""
+
+    def test_secret_masked_env_reference_visible(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _write_provider_config(tmp_path, "sk-secret")
+        monkeypatch.chdir(tmp_path)
+
+        payload = config_list()
+
+        assert payload["status"] == "ok"
+        assert "sk-secret" not in json.dumps(payload, default=str)
+        assert _entry_value(payload, "providers.omniroute.api_key") == REDACTED_VALUE
+
+    def test_env_reference_stays_visible(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _write_provider_config(tmp_path, "${KOMP_PROVIDER_KEY}")
+        monkeypatch.chdir(tmp_path)
+
+        payload = config_list()
+
+        assert _entry_value(payload, "providers.omniroute.api_key") == "${KOMP_PROVIDER_KEY}"
 
 
 def test_cli_mcp_parity() -> None:
@@ -255,3 +305,12 @@ def _vault_with_one_page(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return vault
+
+
+def _write_provider_config(tmp_path: Path, api_key: str) -> None:
+    (tmp_path / KOMP_DIR).mkdir()
+    (tmp_path / KOMP_DIR / "config.toml").write_text(f'[providers.omniroute]\nbase_url = "https://x/v1"\napi_key = "{api_key}"\n')
+
+
+def _entry_value(payload: dict[str, Any], key: str) -> Any:
+    return next(entry["value"] for entry in payload["entries"] if entry["key"] == key)

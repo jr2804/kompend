@@ -34,6 +34,19 @@ class TestConfigGet:
         assert result.exit_code == 0
         assert result.stdout.strip() == "2048"
 
+    def test_get_refuses_a_provider_key(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A provider key is not a schema key, so ``get`` never prints the secret."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / KOMP_DIR).mkdir()
+        (tmp_path / KOMP_DIR / "config.toml").write_text('[providers.omniroute]\nbase_url = "https://x/v1"\napi_key = "sk-secret"\n')
+
+        result = runner.invoke(app, ["config", "get", "providers.omniroute.api_key"])
+
+        rendered = result.stdout + (result.stderr or "")
+        assert result.exit_code == 1
+        assert "unknown config key" in rendered
+        assert "sk-secret" not in rendered
+
 
 class TestConfigSet:
     def test_set_integer_in_project_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

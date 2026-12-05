@@ -15,6 +15,7 @@ this module re-exports the public API for backward compatibility.
 
 from kompend.core.config.engine import (  # noqa: F401
     DEFAULTS,
+    REDACTED_VALUE,
     STATUS_DEPRECATED,
     STATUS_ERROR,
     STATUS_MODIFIED,
@@ -37,6 +38,7 @@ from kompend.core.config.engine import (  # noqa: F401
     get_project_config_file,
     load_toml,
     read_env_vars,
+    redact_config_value,
     resolve_config,
     set_config_file_value,
     set_dot,

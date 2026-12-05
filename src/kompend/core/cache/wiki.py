@@ -13,6 +13,7 @@ from typing import Any
 
 from kompend.core.models import CompiledWiki, MetadataField, WikiField
 from kompend.core.models.wiki import WIKI_SNAPSHOT_LAST, load_wiki_snapshot, write_wiki_snapshot_payload
+from kompend.core.paths import rel_to_vault
 from kompend.core.types import ReasonCode
 from kompend.logging import get_logger
 
@@ -30,20 +31,13 @@ def write_wiki_cache(wiki: CompiledWiki, base_dir: Path) -> None:
     sources refreshes its cache on its first producing compile; until then
     the stale cached graph matches the stale pages on disk.
     """
-
-    def _relative(raw: str) -> str:
-        try:
-            return str(Path(raw).relative_to(base_dir))
-        except ValueError:
-            return raw
-
     nodes_dicts: list[dict[str, Any]] = []
     for node in wiki.nodes:
         node_dict = dataclasses.asdict(node)
         meta = node_dict.get(WikiField.METADATA, {})
         if MetadataField.SOURCE_FILE in meta:
             meta = dict(meta)
-            meta[MetadataField.SOURCE_FILE] = _relative(str(meta[MetadataField.SOURCE_FILE]))
+            meta[MetadataField.SOURCE_FILE] = rel_to_vault(str(meta[MetadataField.SOURCE_FILE]), base_dir)
             node_dict[WikiField.METADATA] = meta
         nodes_dicts.append(node_dict)
     if not nodes_dicts:
