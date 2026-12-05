@@ -45,6 +45,7 @@ from kompend.agents.context_manager import (
     _ClampOutcome,  # noqa: PLC2701
     _drop_largest_to_target,  # noqa: PLC2701
     _escalate,  # noqa: PLC2701
+    _fallback_cause,  # noqa: PLC2701
     _file_key,  # noqa: PLC2701
     _fraction_trigger,  # noqa: PLC2701
     _GuardedSlidingCompaction,  # noqa: PLC2701
@@ -58,7 +59,7 @@ from kompend.agents.context_manager import (
 )
 from kompend.core.config import CompactionConfig, ContextManagerPreset
 from kompend.core.templates import get_template_loader
-from kompend.core.text.density import conservative_tokens
+from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN, conservative_tokens
 from kompend.core.utils.exceptions import LLMContextOverflowError
 from kompend.llm.context_window import ContextSource, ContextWindow, answer_reserve_tokens
 from kompend.llm.request_budget import RequestBudget, context_safety_tokens, usable_window_tokens
@@ -1298,6 +1299,147 @@ class TestSummarizerFallbackCause:
 
         monkeypatch.setattr(summarizer, "_summarize", _broken)
         return capability
+
+
+class TestSummarizerInputFit:
+    """The summarizer's own request must fit the window before it is sent.
+
+    Regression (pyvas run c9e2ada9): the summarizing tier runs on a nested
+    pydantic-ai agent the harness builds inside ``write_summary``, so
+    kompend's pre-send input-fit gate never sees it. A transcript no clamp can
+    shrink - one pinned turn larger than the window - was sent and rejected by
+    the provider: a wasted round trip, no summary, and only the harness's
+    generic "skipped its tier" line.
+    """
+
+    async def test_an_oversized_transcript_is_never_sent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent: list[int] = []
+        self._spy_on_write_summary(monkeypatch, sent)
+        capability = self._summarizer(window=8_192)
+
+        with pytest.raises(UnexpectedModelBehavior) as excinfo:
+            await capability.compact(self._pinned_history(chars=400_000), _ctx())
+
+        assert sent == []
+        cause = excinfo.value.__cause__
+        assert isinstance(cause, LLMContextOverflowError)
+        assert cause.stated_limit == 8_192
+
+    async def test_the_run_continues_with_the_history_unchanged(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A refused summary is a failed tier, not a failed run - and nothing is cropped."""
+        sent: list[int] = []
+        self._spy_on_write_summary(monkeypatch, sent)
+        capability = self._summarizer(window=8_192)
+        messages = self._pinned_history(chars=400_000)
+        ctx = _ctx()
+        ctx.messages[:] = messages
+
+        with caplog.at_level("WARNING", logger="kompend.agents.context_manager"):
+            await capability.before_model_request(ctx, _request_context(list(ctx.messages)))
+
+        assert sent == []
+        assert ctx.messages == messages
+        assert "Context compression refused" in caplog.text
+
+    async def test_the_refusal_names_both_numbers(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._spy_on_write_summary(monkeypatch, [])
+        capability = self._summarizer(window=8_192)
+        messages = self._pinned_history(chars=400_000)
+        tokens = estimate_context_tokens(messages[:1], conservative_tokens) + self._static_tokens(capability)
+
+        with caplog.at_level("WARNING", logger="kompend.agents.context_manager"), pytest.raises(UnexpectedModelBehavior):
+            await capability.compact(messages, _ctx())
+
+        assert f"~{tokens} token(s)" in caplog.text
+        assert f"{usable_window_tokens(8_192)} token(s) a 8192-token window" in caplog.text
+
+    async def test_a_transcript_that_fits_is_still_summarized(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent: list[int] = []
+        self._spy_on_write_summary(monkeypatch, sent)
+        capability = self._summarizer(window=64_000)
+        usable = usable_window_tokens(64_000)
+        target = (int(usable * 0.8) + usable) // 2
+        # ``_heavy_history(messages=6)`` is 13 messages and the newest one is kept,
+        # so 12 turns reach the summarizer: size them between trigger and budget.
+        messages = _heavy_history(messages=6, chars_per_message=int(target * CONSERVATIVE_CHARS_PER_TOKEN / 12))
+        tokens = estimate_context_tokens(messages[:-1], conservative_tokens) + self._static_tokens(capability)
+        assert int(usable * 0.8) < tokens <= usable
+
+        compacted = await capability.compact(messages, _ctx())
+
+        assert sent
+        assert len(compacted) < len(messages)
+
+    async def test_a_transcript_between_the_budget_and_the_window_is_refused(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The budget is the usable window: the summary itself needs room in the request."""
+        sent: list[int] = []
+        self._spy_on_write_summary(monkeypatch, sent)
+        capability = self._summarizer(window=8_192)
+        usable = usable_window_tokens(8_192)
+        target = (usable + 8_192) // 2
+        messages = self._pinned_history(chars=int((target - self._static_tokens(capability)) * CONSERVATIVE_CHARS_PER_TOKEN))
+        tokens = estimate_context_tokens(messages[:1], conservative_tokens) + self._static_tokens(capability)
+        assert usable < tokens <= 8_192
+
+        with caplog.at_level("WARNING", logger="kompend.agents.context_manager"), pytest.raises(UnexpectedModelBehavior):
+            await capability.compact(messages, _ctx())
+
+        assert sent == []
+        assert "Context compression refused" in caplog.text
+
+    def test_the_fallback_names_an_input_that_did_not_fit(self) -> None:
+        refusal = UnexpectedModelBehavior("Context compression refused: the summarizer's own request is ~200000 token(s)")
+        refusal.__cause__ = LLMContextOverflowError("the summarizer's request did not fit", stated_limit=8_192)
+
+        assert _fallback_cause(refusal) == "input-does-not-fit"
+
+    @staticmethod
+    def _summarizer(*, window: int) -> SummarizingCompaction:
+        return build_summarizing_compaction(
+            context_window=window,
+            compress_threshold=0.8,
+            keep_messages=0,
+            model="ollama/test-model",
+        )
+
+    @staticmethod
+    def _static_tokens(capability: SummarizingCompaction) -> int:
+        """What the summarizer sends besides the transcript: prompt template and instructions."""
+        return conservative_tokens(capability.summary_prompt) + conservative_tokens(capability.instructions)
+
+    @staticmethod
+    def _spy_on_write_summary(monkeypatch: pytest.MonkeyPatch, sent: list[int]) -> None:
+        async def _write_summary(
+            summarizer: object,
+            messages: list[ModelMessage],
+            ctx: object,
+            *,
+            previous_summary: str | None = None,
+        ) -> str:
+            sent.append(len(messages))
+            return "a short summary"
+
+        monkeypatch.setattr("pydantic_ai_harness.compaction._summarizing_compaction.write_summary", _write_summary)
+
+    @staticmethod
+    def _pinned_history(*, chars: int) -> list[ModelMessage]:
+        """One pinned oversized turn plus the response that keeps it out of the kept tail."""
+        return [
+            ModelRequest(parts=[pin("w" * chars)]),
+            ModelResponse(parts=[TextPart(content="working")]),
+        ]
 
 
 class TestGrowthGate:

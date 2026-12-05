@@ -736,17 +736,66 @@ class _PinningFallbackCompaction(FallbackCompaction):
 
 
 class _LoggedSummarizingCompaction(SummarizingCompaction):
-    """``SummarizingCompaction`` that logs its compression events."""
+    """``SummarizingCompaction`` that logs its events and refuses an input the window cannot hold.
+
+    The summarizing tier runs on a nested pydantic-ai agent the harness builds
+    inside ``write_summary``, so kompend's pre-send input-fit gate
+    (``require_input_fit`` in :mod:`kompend.agents.base.retries`) never sees
+    that request. A transcript no clamp can shrink - one pinned turn larger than
+    the window - would be sent and rejected by the provider: a wasted round
+    trip, no summary, and only the harness's generic "skipped its tier" line.
+
+    The refusal is an ``UnexpectedModelBehavior``, the type every caller already
+    treats as "this summary attempt failed, keep the history": the tiered stack
+    skips the tier, and the zero-cost passes plus the escalation still run. No
+    stand-in summary is written and nothing is cropped - a summary that cannot
+    be produced is no reason to lose text.
+    """
 
     # pydantic_ai_harness 0.62 hands ``_summarize`` a ``WrittenSummary``
     # record (``.text``/``.created_at``) instead of the plain ``str`` of
-    # 0.61 — the return type follows whichever harness is installed.
+    # 0.61 - the return type follows whichever harness is installed.
     async def _summarize(self, messages: list[ModelMessage], ctx: Any, previous_summary: str | None = None) -> Any:
+        refusal = self._input_fit_refusal(messages, ctx)
+        if refusal is not None:
+            logger.warning("%s", refusal)
+            # The fallback log prints the exception and its cause, so they carry the
+            # short reason; the warning above stays the record with both numbers.
+            reason = "the summarizer's own request does not fit the window, so it was not sent"
+            raise UnexpectedModelBehavior(reason) from LLMContextOverflowError(reason, stated_limit=self._request_window(ctx))
         logger.info("Context compression starting: %d message(s)", len(messages))
         summary = await super()._summarize(messages, ctx, previous_summary=previous_summary)
         text = summary if isinstance(summary, str) else summary.text
         logger.info("Context compression produced %d-char summary", len(text))
         return summary
+
+    def _request_window(self, ctx: Any) -> int:
+        """The window the summarizer's own request has to fit."""
+        model = self.model if self.model is not None else ctx.model
+        return self.context_window or resolve_context_window(model) or self.fallback_context_window
+
+    def _input_fit_refusal(self, messages: list[ModelMessage], ctx: Any) -> str | None:
+        """The refusal text when the summarizer's request cannot fit, else ``None``.
+
+        Measures what ``write_summary`` sends: the transcript of *messages* - the
+        harness renders user and assistant text whole and caps only tool
+        returns, so the message estimate is the transcript's size - plus the
+        prompt template and the summarizer's instructions. The budget is the
+        *usable* window, the one the triggers and the clamp already measure
+        against, because the summary itself needs room inside the request.
+        """
+        window = self._request_window(ctx)
+        budget = usable_window_tokens(window)
+        tokens = estimate_context_tokens(messages, self.tokenizer) + conservative_tokens(self.summary_prompt) + conservative_tokens(self.instructions)
+        if tokens <= budget:
+            return None
+        return (
+            f"Context compression refused: the summarizer's own request is ~{tokens} token(s), above the "
+            f"{budget} token(s) a {window}-token window leaves for a request (window minus the answer reserve "
+            "and the safety margin). The tier runs on a nested agent, so the pre-send input-fit gate cannot "
+            "see it; nothing was cropped and the tier is skipped. Split the oversized part upstream or raise "
+            "the model's context window so a summary can be written."
+        )
 
 
 class _LoggedSlidingWindowCompaction(SlidingWindowCompaction):
@@ -777,17 +826,21 @@ class _LoggedSlidingWindowCompaction(SlidingWindowCompaction):
 def _fallback_cause(exc: BaseException) -> str:
     """Name the failure kind behind a summarizer fallback.
 
-    A timeout says the history — or the summarizer's answer — outgrew the
+    A timeout says the history - or the summarizer's answer - outgrew the
     time budget; an empty summary says the model answered nothing usable.
     The run cannot tell them apart from the bare ``UnexpectedModelBehavior``
     the harness raises, so the log names the kind the cause chain shows.
-    Anything else is the model failing some other way, named by its type.
+    An ``LLMContextOverflowError`` in the chain is kompend's own refusal: the
+    summarizer's request could not fit, so it was never sent. Anything else is
+    the model failing some other way, named by its type.
     """
     seen: set[int] = set()
     current: BaseException | None = exc
     empty = False
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        if isinstance(current, LLMContextOverflowError):
+            return "input-does-not-fit"
         if isinstance(current, TimeoutError):
             return "timeout"
         if "empty" in str(current).lower():
