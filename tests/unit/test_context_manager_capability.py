@@ -53,6 +53,7 @@ from kompend.agents.context_manager import (
     _pin_first_user_turn,  # noqa: PLC2701
     _PinningFallbackCompaction,  # noqa: PLC2701
     _tiered_target,  # noqa: PLC2701
+    _UsableRelevanceCompaction,  # noqa: PLC2701
     build_fallback_compaction,
     build_sliding_compaction,
     build_summarizing_compaction,
@@ -1442,8 +1443,88 @@ class TestSummarizerInputFit:
         ]
 
 
+class TestJudgeTierBounds:
+    """The judge and summary bounds follow the windows they run against.
+
+    The harness defaults are fixed guesses (2 000 judge-step tokens, 500
+    context tokens, 30 000 summary-input tokens): a judge or summarizer with a
+    smaller window cannot hold them, so the tier would ask for a request the
+    pre-send gate has to refuse. Both are therefore capped by the usable budget
+    - and never raised, because the defaults are the known-good shape for a
+    cheap decision model.
+    """
+
+    def test_a_small_judge_window_caps_the_judge_clamps(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("kompend.agents.context_manager.resolve_context_window", lambda model: 8_192)
+        capability = _relevance_compaction(summarizer_window=64_000)
+
+        # 8 192 window -> 5 489 usable -> 2 744 for the step (half) -> 1 715 in
+        # harness chars, and 686 for each context clamp (an eighth) -> 428.
+        assert capability.judge_step_tokens == 1_715
+        assert capability.judge_context_tokens == 428
+
+    def test_an_unknown_judge_window_keeps_the_harness_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("kompend.agents.context_manager.resolve_context_window", lambda model: None)
+        capability = _relevance_compaction(summarizer_window=64_000)
+
+        assert capability.judge_step_tokens == 2_000
+        assert capability.judge_context_tokens == 500
+
+    def test_the_summary_input_is_capped_by_the_summarizer_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("kompend.agents.context_manager.resolve_context_window", lambda model: None)
+        capability = _relevance_compaction(summarizer_window=8_192)
+        summarizer = capability.summarizer
+        assert summarizer is not None
+        static = conservative_tokens(summarizer.summary_prompt) + conservative_tokens(summarizer.instructions)
+
+        assert capability.summary_input_tokens == usable_window_tokens(8_192) - static
+
+    def test_a_large_window_never_raises_a_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("kompend.agents.context_manager.resolve_context_window", lambda model: 1_000_000)
+        capability = _relevance_compaction(summarizer_window=1_000_000)
+
+        assert capability.judge_step_tokens == 2_000
+        assert capability.judge_context_tokens == 500
+        assert capability.summary_input_tokens == 30_000
+
+
+class TestRelevanceSummaryInputFit:
+    """The relevance tier writes its own summary request, so it refuses an oversized one.
+
+    The harness writes the tier's summary through the module function
+    ``write_summary`` rather than through the summarizer's ``_summarize``, so
+    the summarizer guard never runs for this tier; the guard has to run on the
+    tier itself, on exactly the messages that write would send.
+    """
+
+    async def test_a_refused_summary_is_never_sent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent: list[int] = []
+        _spy_on_relevance_summary(monkeypatch, sent)
+        capability = _relevance_compaction(summarizer_window=8_192)
+        messages = _pinned_transcript(chars=400_000)
+
+        with pytest.raises(UnexpectedModelBehavior) as excinfo:
+            await capability._summarize(_ctx(), messages, None)  # noqa: SLF001
+
+        assert sent == []
+        cause = excinfo.value.__cause__
+        assert isinstance(cause, LLMContextOverflowError)
+        assert cause.stated_limit == 8_192
+
+    async def test_a_summary_that_fits_is_still_written(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent: list[int] = []
+        _spy_on_relevance_summary(monkeypatch, sent)
+        capability = _relevance_compaction(summarizer_window=64_000)
+        messages = _pinned_transcript(chars=1_000)
+
+        written = await capability._summarize(_ctx(), messages, None)  # noqa: SLF001
+
+        assert sent == [2]
+        assert written.text == "a short summary"
+
+
 class TestGrowthGate:
-    """A static oversized context must not re-fold — it would burn the cache prefix."""
+    """A static oversized context must not re-fold - it would burn the cache prefix."""
 
     async def test_opens_on_the_first_pass(self) -> None:
         strategy = _RecordingStrategy()
@@ -1877,3 +1958,44 @@ def _request_context(messages: list[ModelMessage]) -> ModelRequestContext:
 def _ctx() -> RunContext[object]:
     """A bare run context; the compaction capabilities only read ``.model``/``.tracer``."""
     return RunContext(deps=object(), model=TestModel(), usage=RunUsage())
+
+
+def _relevance_compaction(*, summarizer_window: int) -> _UsableRelevanceCompaction[object]:
+    """The relevance tier as ``build_fallback_compaction`` shapes it, with a stub judge."""
+    return _UsableRelevanceCompaction(
+        model=TestModel(),
+        summarizer=build_summarizing_compaction(
+            context_window=summarizer_window,
+            compress_threshold=0.9,
+            keep_messages=0,
+            model="ollama/test-model",
+        ),
+        max_fraction=0.9,
+        target_fraction=0.9,
+        context_window=64_000,
+        tokenizer=conservative_tokens,
+    )
+
+
+def _pinned_transcript(*, chars: int) -> list[ModelMessage]:
+    """One pinned oversized turn plus the response that keeps it out of the kept tail."""
+    return [
+        ModelRequest(parts=[pin("w" * chars)]),
+        ModelResponse(parts=[TextPart(content="working")]),
+    ]
+
+
+def _spy_on_relevance_summary(monkeypatch: pytest.MonkeyPatch, sent: list[int]) -> None:
+    """Record every summary write the relevance tier makes, instead of calling a model."""
+
+    async def _write_summary(
+        summarizer: object,
+        messages: list[ModelMessage],
+        ctx: object,
+        *,
+        previous_summary: str | None = None,
+    ) -> str:
+        sent.append(len(messages))
+        return "a short summary"
+
+    monkeypatch.setattr("pydantic_ai_harness.compaction._relevance_compaction.write_summary", _write_summary)

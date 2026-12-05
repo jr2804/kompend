@@ -665,10 +665,13 @@ context_manager = "default"  # aggressive, sliding; or false to disable
 # project doctrine (templates/compaction/doctrine.md.j2). For "sliding" only
 # keep_tokens and min_growth_tokens apply (no judge, no summary).
 [compile.llm.compaction]
-# Decision model that ranks each step keep/reduce/drop before summarising.
-# Unset skips the relevance tier (summarisation only). Any decision model
-# works; a System One model (e.g. "system-one:...") answers as probabilities.
-# judge = "system-one:jev-latest"
+# Judge for the relevance tier: the decision model ranks each history step
+# keep/reduce/drop before summarising. Leave it unset to use the model named in
+# [decision] - that section is the one place a decision model is configured,
+# and this key only overrides it for compaction. With no decision model
+# configured the tier is skipped; clearing, deduplication and summarising still
+# run. A "provider/model" string, as in [decision].model.
+# judge = "typesafe/jev-latest"
 
 # Recent tail, in tokens, the relevance judge may never touch (8000).
 # keep_tokens = 8000

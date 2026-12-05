@@ -45,7 +45,7 @@ surface, so importers never name a submodule:
 | `base/spec.py` | `AgentSpec` (data-only agent definition), `agent_class()`, `install_hooks()` and `build_agent()`; the agent modules' `SPEC` constants are the definitions |
 | `base/deps.py` | `AgentDeps` protocol, `ResultT`/`DepsT` typevars, `resolve_retry_budget()`, the `UNSET_*` sentinels |
 | `base/models.py` | top-level model assembly (failover chain) and output-ceiling arithmetic |
-| `base/context.py` | context-manager and RLM capability assembly, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
+| `base/context.py` | context-manager and RLM capability assembly, judge resolution, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
 | `base/retries.py` | pre-send input-fit gate, transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
 | `base/protocols.py` | `ContextHost`, `ModelHost`, `RetryHost`, `DeltaRetryHost` — the agent surface each helper reads |
@@ -82,7 +82,7 @@ The base class provides:
   window (`llm/AGENTS.md`), never of the raw one — or the per-message history
   budget is dropped (never the pin, never half a tool call/return pair); a
   history the tiers cannot shrink loses its largest turn, named in the log.
-  The current request is owned by `RequestBudget`, never the history cap: if alone over budget it raises typed `context_overflow` for the caller to re-plan. The summarizer tier runs on a nested agent the pre-send gate cannot see, so it refuses an input above the usable window itself (`UnexpectedModelBehavior`: tier skipped, nothing cropped).
+  The current request is owned by `RequestBudget`, never the history cap: if alone over budget it raises typed `context_overflow` for the caller to re-plan. The summarizer and its optional relevance judge run on nested agents the pre-send gate cannot see: each refuses an input above the usable window (`UnexpectedModelBehavior`: tier skipped, nothing cropped) and caps its own bounds by the window it runs against. `compaction.judge` overrides `[decision]`; an unbuildable judge is logged and its tier skipped.
   Never add a path that skips the pin, crops instead of folding, or fires on
   message count alone.
   `compact_on_request: ClassVar[bool]` (default `False`) adds

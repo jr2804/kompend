@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from kompend.core.config.models._base import _KompendBaseModel
 from kompend.core.config.models.attachments import AttachmentsConfig
@@ -90,6 +90,23 @@ class KompendConfig(_KompendBaseModel):
     downloader: DownloaderConfig = Field(default_factory=DownloaderConfig)
     export: ExportConfig = Field(default_factory=ExportConfig)
     providers: dict[str, ProviderEndpoint] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _default_compaction_judge(self) -> KompendConfig:
+        """Give the compaction tier the decision model when no override names one.
+
+        ``[decision]`` is the one place a decision model is configured; a
+        per-feature key only overrides it for that feature
+        (``compile.llm.compaction.judge``, ``splitting.judge_model``,
+        ``budget.summary_traversal_model``). Resolving it here means every
+        consumer of the config - pipeline stages, MCP tools, the CLI - sees the
+        same judge, instead of each construction site threading
+        ``DecisionConfig`` through. ``DEFAULTS`` keeps ``judge = None`` because
+        the section ships disabled.
+        """
+        if self.compile.llm.compaction.judge is None:
+            self.compile.llm.compaction.judge = self.decision.resolved_model()
+        return self
 
 
 DEFAULTS: dict[str, Any] = KompendConfig().model_dump()

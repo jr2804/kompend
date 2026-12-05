@@ -154,6 +154,46 @@ class TestCompactionCapability:
         assert isinstance(gated, GrowthGatedCompaction)
         assert gated.min_growth_tokens == 64
 
+    def test_the_configured_judge_reaches_the_relevance_tier(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``compaction.judge`` is built once, in capability assembly."""
+        built: list[str] = []
+        monkeypatch.setattr(
+            "kompend.agents.base.context.build_decision_model",
+            lambda model_string: built.append(model_string) or MagicMock(),
+        )
+        monkeypatch.setattr(
+            "kompend.agents.base.context.build_fallback_compaction",
+            lambda **kwargs: kwargs["judge"],
+        )
+        agent = self._agent(context_manager=ContextManagerPreset.DEFAULT, compaction=CompactionConfig(judge="typesafe/jev-latest"))
+
+        assert agent._resolve_context_capability(MagicMock()) is not None  # noqa: SLF001
+        assert built == ["typesafe/jev-latest"]
+
+    def test_an_unbuildable_judge_skips_the_tier_with_a_warning(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A stale judge string must not abort a compile: the tier is optional."""
+        captured: dict[str, Any] = {}
+
+        def _unbuildable(model_string: str) -> Any:
+            raise ValueError(f"Decision model must be 'provider/model', got {model_string!r}")
+
+        monkeypatch.setattr("kompend.agents.base.context.build_decision_model", _unbuildable)
+        monkeypatch.setattr(
+            "kompend.agents.base.context.build_fallback_compaction",
+            lambda **kwargs: captured.update(kwargs) or MagicMock(),
+        )
+        agent = self._agent(context_manager=ContextManagerPreset.DEFAULT, compaction=CompactionConfig(judge="jev-latest"))
+
+        with caplog.at_level("WARNING", logger="kompend.agents.base.context"):
+            agent._resolve_context_capability(MagicMock())  # noqa: SLF001
+
+        assert captured["judge"] is None
+        assert "could not be built" in caplog.text
+
     def test_compact_on_request_is_off_by_default(self) -> None:
         agent = self._agent(context_manager=ContextManagerPreset.DEFAULT)
         cap = agent._resolve_context_capability(MagicMock())  # noqa: SLF001
@@ -306,12 +346,29 @@ class TestConfigDrivenDefaults:
         bare = self._agent()._estimate_prompt_tokens(messages)
         assert bare == chars_to_tokens(payload_chars)
 
+    def test_compaction_tuning_comes_from_the_config(self) -> None:
+        """``compile.llm.compaction`` reaches the agent unless the site set it."""
+        llm = LLMConfig(compaction=CompactionConfig(keep_tokens=1_024, min_growth_tokens=64))
+        agent = self._agent(llm=llm)
+
+        assert agent.compaction is not None
+        assert agent.compaction.keep_tokens == 1_024
+        assert agent.compaction.min_growth_tokens == 64
+
+    def test_explicit_compaction_wins_over_the_config(self) -> None:
+        llm = LLMConfig(compaction=CompactionConfig(keep_tokens=1_024))
+        agent = self._agent(llm=llm, compaction=CompactionConfig(keep_tokens=32))
+
+        assert agent.compaction is not None
+        assert agent.compaction.keep_tokens == 32
+
     def test_defaults_without_config(self) -> None:
         agent = self._agent()
         assert agent.timeout == 120.0
         assert agent.retries == 2
         assert agent.context_manager is False
         assert agent.delta_retry_enabled is True
+        assert agent.compaction == CompactionConfig()
 
     @staticmethod
     def _agent(**kwargs: Any) -> KompendAgentBase[Any, Any]:

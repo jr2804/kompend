@@ -41,8 +41,11 @@ through this package — no other module reads config files or env vars directly
   keeps working. Nothing is defined here; the dependency graph is
   `enums` → nothing, `models` → `enums`, `_configs` → both.
 - `models/` — Section models, one module per config section:
-  - `root.py` — `KompendConfig`, `PathsConfig`, `NotesConfig`, `TrustConfig`,
-    and the single `DEFAULTS = KompendConfig().model_dump()`
+  - `root.py` - `KompendConfig`, `PathsConfig`, `NotesConfig`, `TrustConfig`,
+    and the single `DEFAULTS = KompendConfig().model_dump()`. Its
+    `_default_compaction_judge` validator fills `compile.llm.compaction.judge`
+    from `[decision]` (`DecisionConfig.resolved_model`): that section is the one
+    place a decision model is named, and a per-feature key only overrides it.
   - `llm.py` (`LLMConfig`, `RlmConfig`, `EmbeddingConfig`, provider endpoints),
     `compile.py` (`CompileConfig`, `BudgetConfig`, `ExtractionConfig`,
     `SkillConfig`), `ingest.py` (`IngestConfig`, `DownloaderConfig`,

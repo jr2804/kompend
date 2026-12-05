@@ -40,8 +40,9 @@ class ContextHost(Protocol):
 
     #: ``compile.context_manager`` (or the explicit constructor value).
     context_manager: ContextManagerPreset | bool | None
-    #: ``compile.llm.compaction`` — thresholds, judge and keep sizes.
-    compaction: CompactionConfig
+    #: ``compile.llm.compaction`` — thresholds, judge and keep sizes;
+    #: ``None`` only before :meth:`_apply_config_defaults` normalises it.
+    compaction: CompactionConfig | None
     #: Resolved context window, ``None`` when the catalog is to decide.
     context_window: int | None
     #: ``compile.llm.rlm`` group, ``None`` when RLM is off.

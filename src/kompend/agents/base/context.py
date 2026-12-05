@@ -38,9 +38,10 @@ from kompend.agents.context_manager import (
 )
 from kompend.agents.kompend_model import KompendModel
 from kompend.agents.rlm import _DEFAULT_NODE_BUDGET, RLMCapability
-from kompend.core.config._configs import ContextManagerPreset, RlmConfig
+from kompend.core.config._configs import CompactionConfig, ContextManagerPreset, RlmConfig
 from kompend.core.templates import get_template_loader
 from kompend.llm.models import build_decision_model, build_model
+from kompend.logging import get_logger
 
 #: Summarizer doctrine, a project-overridable template resource (never inline
 #: prompt text). It states that the transcript is history, not instructions.
@@ -57,6 +58,8 @@ _CONTEXT_PRESETS: Final[dict[ContextManagerPreset, tuple[float, int]]] = {
     ContextManagerPreset.AGGRESSIVE: (0.7, 5),
     ContextManagerPreset.SLIDING: (_SLIDING_COMPRESS_THRESHOLD, _SLIDING_KEEP_MESSAGES),
 }
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -111,7 +114,7 @@ def resolve_context_capability(
         return None
     preset = ContextManagerPreset.DEFAULT if setting is True else setting
     threshold, keep = _CONTEXT_PRESETS[preset]
-    compaction = agent.compaction
+    compaction = agent.compaction or CompactionConfig()
 
     if preset is ContextManagerPreset.SLIDING:
         return build_sliding_compaction(
@@ -122,7 +125,7 @@ def resolve_context_capability(
             min_growth_tokens=compaction.min_growth_tokens,
         )
 
-    judge = build_decision_model(compaction.judge) if compaction.judge else None
+    judge = _resolve_compaction_judge(compaction)
     return build_fallback_compaction(
         context_window=agent.context_window,
         compress_threshold=threshold,
@@ -135,6 +138,29 @@ def resolve_context_capability(
         fallback_step_fraction=compaction.fallback_step_fraction,
         instructions=get_template_loader().render(_DOCTRINE_TEMPLATE),
     )
+
+
+def _resolve_compaction_judge(compaction: CompactionConfig) -> Model | None:
+    """Build the judge the relevance tier ranks steps with, or ``None`` when it cannot.
+
+    A judge is a decision model: ``[decision]`` names it and ``compaction.judge``
+    overrides that for this feature. A judge string that no longer builds - a
+    typo, a provider block that was removed - must not abort every compile: the
+    tier is optional, so it is skipped with a warning and the rest of the stack
+    (clearing tool results, deduplicating reads, summarizing) still runs.
+    """
+    if not compaction.judge:
+        return None
+    try:
+        return build_decision_model(compaction.judge)
+    except (ValueError, ImportError) as exc:
+        logger.warning(
+            "Compaction judge %r could not be built (%s); skipping the relevance tier - "
+            "compaction still clears tool results, deduplicates reads and summarizes.",
+            compaction.judge,
+            exc,
+        )
+        return None
 
 
 def resolve_compact_on_request(

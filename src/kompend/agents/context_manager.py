@@ -75,7 +75,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import UnexpectedModelBehavior
@@ -108,7 +108,7 @@ from pydantic_ai_harness.compaction import (
 )
 from pydantic_core import ValidationError
 
-from kompend.core.text.density import conservative_tokens
+from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN, conservative_tokens
 from kompend.core.utils.exceptions import LLMContextOverflowError
 from kompend.llm.context_window import answer_reserve_tokens
 from kompend.llm.request_budget import usable_window_tokens
@@ -160,6 +160,20 @@ _FALLBACK_STEP_AFTER: Final[int] = 2
 #: Default trigger multiplier applied once fallbacks turn consecutive.
 #: Mirrors ``CompactionConfig.fallback_step_fraction``.
 _FALLBACK_STEP_FRACTION: Final[float] = 0.9
+
+#: Characters per token the harness assumes when it clamps a judge request
+#: (``pydantic_ai_harness._message_text.CHARS_PER_TOKEN``). It is the
+#: harness's *rendering* ratio, not a sizing one: kompend sizes with
+#: :data:`~kompend.core.text.density.CONSERVATIVE_CHARS_PER_TOKEN` and converts
+#: a token budget here, so a char-based harness bound is never mistaken for a
+#: token budget.
+_HARNESS_CHARS_PER_TOKEN: Final[float] = 4.0
+
+#: Share of the judge's usable window one judge step may use; the task and the
+#: recent-context clamp take an eighth each, so a judge request stays at three
+#: quarters of the budget even when all three are full.
+_JUDGE_STEP_SHARE: Final[int] = 2
+_JUDGE_CONTEXT_SHARE: Final[int] = 8
 
 #: Read-only tools whose result for identical arguments is identical, so an
 #: earlier read is safely blanked once a later read of the same key exists.
@@ -389,6 +403,29 @@ class _UsableRelevanceCompaction(RelevanceCompaction[AgentDepsT]):
     tiered stack's, or the judged history is still too big for the request.
     """
 
+    def __post_init__(self) -> None:
+        """Size the judge and summary bounds from the windows they run against.
+
+        The harness defaults (2 000 judge-step tokens, 500 context tokens,
+        30 000 summary-input tokens) are fixed guesses: a judge with a small
+        window cannot hold them, and a summarizer with a small window cannot
+        take a 30 000-token step. Both are therefore capped - never raised - by
+        the usable budget of the window that will carry the request. A window
+        that cannot be resolved keeps the harness default, which is documented
+        to fit an 8 192-token input.
+        """
+        super().__post_init__()
+        judge_window = resolve_context_window(self.model)
+        if judge_window is not None:
+            usable = usable_window_tokens(judge_window)
+            self.judge_step_tokens = min(self.judge_step_tokens, _harness_tokens(usable // _JUDGE_STEP_SHARE))
+            self.judge_context_tokens = min(self.judge_context_tokens, _harness_tokens(usable // _JUDGE_CONTEXT_SHARE))
+        summarizer = self.summarizer
+        if isinstance(summarizer, _LoggedSummarizingCompaction):
+            static = conservative_tokens(summarizer.summary_prompt) + conservative_tokens(summarizer.instructions)
+            available = usable_window_tokens(summarizer.window_for()) - static
+            self.summary_input_tokens = min(self.summary_input_tokens, max(1, available))
+
     def _target(self, model: AbstractModel | str) -> int | None:
         """The size to compact down to for *model*, or ``None`` for a realtime one."""
         window = self.context_window or resolve_context_window(model) or self.fallback_context_window
@@ -397,6 +434,23 @@ class _UsableRelevanceCompaction(RelevanceCompaction[AgentDepsT]):
         if self.max_fraction is not None:
             return max(1, int(usable_window_tokens(window) * self.max_fraction) // 2)
         return super()._target(model)
+
+    async def _summarize(self, ctx: Any, messages: list[ModelMessage], previous_summary: str | None) -> Any:
+        """Refuse a summary write the summarizer's own window cannot hold.
+
+        This tier writes its summary through the harness module function
+        (``write_summary``), not through the summarizer's ``_summarize``, so the
+        guard that refuses an oversized summarizer request never runs for it. It
+        runs here instead, on exactly the messages that write would send; the
+        refusal type is the one every caller treats as a failed attempt, so the
+        tier is skipped and the run continues.
+        """
+        summarizer = self.summarizer
+        if isinstance(summarizer, _LoggedSummarizingCompaction):
+            refusal = summarizer._input_fit_refusal(messages, ctx)
+            if refusal is not None:
+                _raise_input_fit_refusal(refusal, window=summarizer._request_window(ctx))
+        return await super()._summarize(ctx, messages, previous_summary=previous_summary)
 
 
 @dataclass
@@ -752,17 +806,24 @@ class _LoggedSummarizingCompaction(SummarizingCompaction):
     be produced is no reason to lose text.
     """
 
+    def window_for(self, model: Any = None) -> int:
+        """The window a summarizer request on *model* has to fit.
+
+        Defaults to the summarizer's own model - the one the harness uses when
+        the summarizer names none. Callable without a run context so the
+        relevance tier can size its summary input at construction time.
+        """
+        target = model if model is not None else self.model
+        resolved = resolve_context_window(target) if target is not None else None
+        return self.context_window or resolved or self.fallback_context_window
+
     # pydantic_ai_harness 0.62 hands ``_summarize`` a ``WrittenSummary``
     # record (``.text``/``.created_at``) instead of the plain ``str`` of
     # 0.61 - the return type follows whichever harness is installed.
     async def _summarize(self, messages: list[ModelMessage], ctx: Any, previous_summary: str | None = None) -> Any:
         refusal = self._input_fit_refusal(messages, ctx)
         if refusal is not None:
-            logger.warning("%s", refusal)
-            # The fallback log prints the exception and its cause, so they carry the
-            # short reason; the warning above stays the record with both numbers.
-            reason = "the summarizer's own request does not fit the window, so it was not sent"
-            raise UnexpectedModelBehavior(reason) from LLMContextOverflowError(reason, stated_limit=self._request_window(ctx))
+            _raise_input_fit_refusal(refusal, window=self._request_window(ctx))
         logger.info("Context compression starting: %d message(s)", len(messages))
         summary = await super()._summarize(messages, ctx, previous_summary=previous_summary)
         text = summary if isinstance(summary, str) else summary.text
@@ -771,8 +832,7 @@ class _LoggedSummarizingCompaction(SummarizingCompaction):
 
     def _request_window(self, ctx: Any) -> int:
         """The window the summarizer's own request has to fit."""
-        model = self.model if self.model is not None else ctx.model
-        return self.context_window or resolve_context_window(model) or self.fallback_context_window
+        return self.window_for(self.model if self.model is not None else ctx.model)
 
     def _input_fit_refusal(self, messages: list[ModelMessage], ctx: Any) -> str | None:
         """The refusal text when the summarizer's request cannot fit, else ``None``.
@@ -821,6 +881,27 @@ class _LoggedSlidingWindowCompaction(SlidingWindowCompaction):
         _warn_if_still_over(outcome, trigger, self.tokenizer, label="Sliding-window fallback")
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Sliding-window fallback")
         return outcome.messages
+
+
+def _harness_tokens(tokens: int) -> int:
+    """Convert a real token budget to the harness's char-based clamp unit."""
+    return max(1, int(tokens * CONSERVATIVE_CHARS_PER_TOKEN / _HARNESS_CHARS_PER_TOKEN))
+
+
+def _raise_input_fit_refusal(refusal: str, *, window: int) -> NoReturn:
+    """Log a request that cannot fit and fail the way every caller skips a summary.
+
+    ``UnexpectedModelBehavior`` is the type the harness's compaction chain already
+    treats as "this attempt failed, keep the history", so the tier is skipped and
+    the run continues; the cause carries kompend's typed overflow (with the
+    stated limit) for the fallback log. Raising ``LLMContextOverflowError``
+    itself would escape the chain and kill the parent run.
+    """
+    logger.warning("%s", refusal)
+    # The fallback log prints the exception and its cause, so they carry the
+    # short reason; the warning above stays the record with both numbers.
+    reason = "the summarizer's own request does not fit the window, so it was not sent"
+    raise UnexpectedModelBehavior(reason) from LLMContextOverflowError(reason, stated_limit=window)
 
 
 def _fallback_cause(exc: BaseException) -> str:

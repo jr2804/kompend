@@ -23,3 +23,15 @@ class DecisionConfig(_KompendBaseModel):
     #: ``[providers.*]`` blocks - a decision model is not a special provider.
     model: str | None = Field(default=None, validation_alias=EnvVar.DECISION_MODEL)
     timeout: float = Field(default=10.0, validation_alias=EnvVar.DECISION_TIMEOUT)
+
+    def resolved_model(self) -> str | None:
+        """The model a caller should use, or ``None`` when the sidecar is off.
+
+        The one rule every decision-model consumer applies: an enabled section
+        that names a model provides it, anything else means "no decision
+        model" and the caller keeps its deterministic path. Centralised here so
+        the config layer and the pipeline cannot disagree about it.
+        """
+        if not self.enabled or not self.model:
+            return None
+        return self.model

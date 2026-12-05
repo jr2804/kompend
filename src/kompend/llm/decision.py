@@ -156,6 +156,4 @@ def decision_model_string(config: DecisionConfig | None) -> str | None:
     ``None`` means "no decision model": the caller keeps its deterministic
     fallback instead of asking for a judgement call.
     """
-    if config is None or not config.enabled or not config.model:
-        return None
-    return config.model
+    return None if config is None else config.resolved_model()

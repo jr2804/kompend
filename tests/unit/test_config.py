@@ -1348,6 +1348,37 @@ class TestRlmConfig:
             RlmConfig.model_validate({"enabled": True})
 
 
+class TestCompactionJudge:
+    """``compile.llm.compaction.judge`` follows ``[decision]`` unless overridden.
+
+    ``[decision]`` is the one place a decision model is configured; the
+    per-feature key only overrides it for its feature, exactly like
+    ``compile.budget.summary_traversal_model`` and ``splitting.judge_model``.
+    """
+
+    def test_the_decision_model_judges_when_no_override_is_named(self) -> None:
+        cfg = KompendConfig(decision={"enabled": True, "model": "typesafe/jev-latest"})
+
+        assert cfg.compile.llm.compaction.judge == "typesafe/jev-latest"
+
+    def test_an_explicit_judge_wins(self) -> None:
+        cfg = KompendConfig(
+            decision={"enabled": True, "model": "typesafe/jev-latest"},
+            compile={"llm": {"compaction": {"judge": "ollama/clef"}}},
+        )
+
+        assert cfg.compile.llm.compaction.judge == "ollama/clef"
+
+    def test_a_disabled_decision_section_leaves_the_judge_unset(self) -> None:
+        cfg = KompendConfig(decision={"enabled": False, "model": "typesafe/jev-latest"})
+
+        assert cfg.compile.llm.compaction.judge is None
+
+    def test_defaults_keep_the_judge_unset(self) -> None:
+        """``DEFAULTS`` must not imply a judge - the example config is generated from it."""
+        assert DEFAULTS["compile"]["llm"]["compaction"]["judge"] is None
+
+
 class TestSummaryTraversal:
     """knox-u84v.3: traversal-planning knobs under ``compile.budget``."""
 

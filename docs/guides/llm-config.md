@@ -523,7 +523,9 @@ the run doomed?". It is named exactly like every other model
 (`typesafe/jev-latest`) and Ollama's Clef (`ollama/clef`) are both valid.
 
 Where it is used today: **error triage** in the generation loop, **query
-intent routing**, and the **figure relevance gate** in front of VLM captions. A failed
+intent routing**, the **relevance judge** of context compaction (it ranks
+history steps keep/reduce/drop), and the **figure relevance gate** in front of
+VLM captions. A failed
 model call is classified first by type (`kompend.llm.errors`): a timeout, a
 dropped connection or a retryable status (408, 409, 425, 429, 5xx, 529) raises
 `LLMTransientError` and is retried with backoff; a validation or schema failure
@@ -542,6 +544,14 @@ A decision model can only fill choices and booleans, never free text, so its
 output type is a single `StrEnum` field (`ErrorAction`). When the sidecar is
 disabled or unreachable, the deterministic classification applies and the
 pipeline behaves exactly as it does without it.
+
+`[decision]` is the one place a decision model is configured. The per-feature
+keys - `compile.llm.compaction.judge`, `splitting.judge_model`,
+`compile.budget.summary_traversal_model` - only override it for their own
+feature, so a vault that enabled `[decision]` never repeats the model name. A
+per-feature value that does not build (a missing `[providers.*]` block, a bare
+model name without `/`) is logged and its optional feature is skipped instead
+of failing the run.
 
 The figure gate is the third consumer: before a figure is captioned, the
 decision model judges from the surrounding text alone - section, neighbouring

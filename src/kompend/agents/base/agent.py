@@ -160,9 +160,9 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     context_manager: ContextManagerPreset | bool | None = None
     context_window: int | None = None
     #: Compaction tuning from ``compile.llm.compaction``: judge model, protected
-    #: tail and growth gate. The shape defaults match
-    #: :class:`~kompend.core.config._configs.CompactionConfig`.
-    compaction: CompactionConfig = field(default_factory=CompactionConfig)
+    #: tail and growth gate. ``None`` means the site did not set it; the
+    #: config group fills it in :meth:`_apply_config_defaults`.
+    compaction: CompactionConfig | None = None
     delta_retry_enabled: bool | None = None
     tools: list[Tool[DepsT]] = field(default_factory=list)
     extra_capabilities: Sequence[AbstractCapability[DepsT]] = field(default_factory=list)
@@ -468,6 +468,8 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                 self.reasoning_effort = llm.reasoning_effort
             if self.context_manager is None:
                 self.context_manager = llm.context_manager
+            if self.compaction is None:
+                self.compaction = llm.compaction
             if self.context_window is None and llm.context_window:
                 self.context_window = llm.context_window
             if self.fallback_models is None and llm.fallback_chain:
@@ -481,6 +483,8 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             self.retries = _DEFAULT_RETRIES
         if self.context_manager is None:
             self.context_manager = False
+        if self.compaction is None:
+            self.compaction = CompactionConfig()
         if self.delta_retry_enabled is None:
             self.delta_retry_enabled = True
 
