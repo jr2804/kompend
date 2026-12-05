@@ -25,7 +25,7 @@ from kompend.capture.distill import (
 )
 from kompend.capture.kinds import CaptureKind
 from kompend.capture.learn import learn
-from kompend.cli.cmds.knowledge.capture import _build_references_section
+from kompend.capture.write import build_references_section
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.models.enums import NodeType
 from kompend.core.pipeline.ingest import extract_text_from_cached
@@ -244,8 +244,8 @@ class TestWriteCmd:
         assert "sources:" in rendered
 
     def test_references_section_built(self) -> None:
-        """_build_references_section lists sources and related wikilinks."""
-        section = _build_references_section(
+        """build_references_section lists sources and related wikilinks."""
+        section = build_references_section(
             [("paper_a", "text"), ("paper_b", "text")],
             related_titles=["Listening Effort", "Better Ear"],
         )

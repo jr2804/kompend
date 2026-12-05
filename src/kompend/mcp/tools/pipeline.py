@@ -10,29 +10,25 @@ from pathlib import Path
 from typing import Any
 
 from kompend.agents.categorize import CategorizeAgent
-from kompend.agents.types import WriteDeps
-from kompend.agents.write import make_write_agent
+from kompend.capture.write import load_related_titles, synthesize_write_page
 from kompend.cli.settings import build_cli_overrides
 from kompend.cli.sources.resolve import resolve_files
 from kompend.cli.workflow.pipeline import resolve_compile_inputs
 from kompend.core import source_metadata
 from kompend.core.cache.wiki import write_wiki_cache
 from kompend.core.config import resolve_config
-from kompend.core.config._configs import LLMConfig
 from kompend.core.keys import (
     ORGANIZE_COLLAPSE_SINGLE_FILE,
     ORGANIZE_MAX_DEPTH,
     ORGANIZE_MIN_SUBCATEGORIES,
 )
-from kompend.core.models import MetadataField, load_cached_wiki, load_wiki_from_files
-from kompend.core.models.enums import NodeType, OkfField
-from kompend.core.models.metadata import meta_str_list
+from kompend.core.models import load_cached_wiki, load_wiki_from_files
+from kompend.core.models.enums import MetadataField, NodeType, OkfField
 from kompend.core.paths import vault_paths
 from kompend.core.pipeline.ingest import ingest_documents
 from kompend.core.text.slug import slugify
 from kompend.core.trust.actor import resolve_actor
 from kompend.core.utils.time import iso_local
-from kompend.llm.format import strip_reasoning
 from kompend.llm.messages import NO_MODEL_CONFIGURED_MESSAGE
 from kompend.logging import get_logger
 from kompend.mcp.tools._helpers import ToolStatus
@@ -199,7 +195,7 @@ def wiki_write(
             except Exception as exc:
                 logger.warning("could not read %s: %s", sf, exc)
 
-    related_titles = _load_related_titles(base_dir, source_texts)
+    related_titles = load_related_titles(base_dir, source_texts)
     related_titles = related_titles[: cfg.kompend.display.related_titles]
 
     fm: dict[str, Any] = {}
@@ -220,7 +216,7 @@ def wiki_write(
         body = "_(Content pending — run with source to populate)_"
     else:
         llm_model = cfg.kompend.compile.llm.default_model
-        body = _synthesize_write_page(
+        body = synthesize_write_page(
             page_title=page_title,
             source_texts=source_texts,
             related_titles=related_titles,
@@ -300,72 +296,3 @@ def wiki_organize(
         "files_without_summary": len(result.files_without_summary),
         "link_updates": result.link_updates,
     }
-
-
-# ── Helpers (mirrors kompend.cli.cmds.knowledge.capture) ─────────────────────
-
-
-def _load_related_titles(base_dir: Path, source_texts: list[tuple[str, str]]) -> list[str]:
-    related: list[str] = []
-    if not source_texts:
-        return related
-    wiki = load_cached_wiki(base_dir)
-    if wiki is None:
-        return related
-    source_stems = {s for s, _ in source_texts}
-    for node in wiki.nodes:
-        prov = meta_str_list((node.metadata or {}).get(MetadataField.PROVENANCE))
-        node_sources = {Path(p).stem for p in prov if p}
-        if node_sources & source_stems:
-            related.append(str(node.title))
-    return related
-
-
-def _synthesize_write_page(
-    *,
-    page_title: str,
-    source_texts: list[tuple[str, str]],
-    related_titles: list[str],
-    model: str | None,
-    timeout: float,
-    source_char_max: int,
-    llm: LLMConfig | None = None,
-) -> str:
-    """Synthesize the sources into the body of a write page.
-
-    One session: the sources travel in the deps and the agent pulls them
-    through the ``read_source`` tools, paging through windows so nothing
-    is dropped — ``source_char_max`` sizes a window, it never shortens a
-    source. References stay caller-side.
-    """
-    references_section = _build_references_section(source_texts, related_titles)
-
-    if not model:
-        raise RuntimeError(NO_MODEL_CONFIGURED_MESSAGE)
-
-    agent = make_write_agent(model, timeout=timeout, llm=llm)
-    deps = WriteDeps(
-        page_title=page_title,
-        source_texts=source_texts,
-        related_titles=related_titles,
-        source_id="write",
-        source_char_max=source_char_max,
-    )
-    try:
-        content = strip_reasoning(agent.run(deps))
-    except Exception as exc:
-        raise RuntimeError(f"LLM synthesis failed for write page: {exc}") from exc
-    if not content.strip():
-        raise RuntimeError("LLM returned empty content for write page")
-    return content + "\n\n" + references_section
-
-
-def _build_references_section(source_texts: list[tuple[str, str]], related_titles: list[str]) -> str:
-    lines = ["## References\n"]
-    for stem, _ in source_texts:
-        lines.append(f"- {stem}")
-    if related_titles:
-        lines.append("\n## Related\n")
-        for title in related_titles:
-            lines.append(f"- [[{title}]]")
-    return "\n".join(lines)

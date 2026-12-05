@@ -13,7 +13,8 @@ import pytest
 from pydantic_ai import RunContext
 
 from kompend.agents.types import WriteDeps
-from kompend.cli.cmds.knowledge import capture as capture_cmd
+from kompend.capture import write as capture_write
+from kompend.capture.write import synthesize_write_page
 from kompend.compilation.write_tools import read_source
 from kompend.core.text.windows import split_text_windows
 
@@ -96,9 +97,9 @@ class TestWritePageSourcesAreNotCropped:
                 seen["deps"] = deps
                 return "written"
 
-        monkeypatch.setattr(capture_cmd, "make_write_agent", lambda **kwargs: _Agent())
+        monkeypatch.setattr(capture_write, "make_write_agent", lambda **kwargs: _Agent())
 
-        body = capture_cmd._synthesize_write_page(
+        body = synthesize_write_page(
             page_title="T",
             source_texts=[("doc", text)],
             related_titles=[],

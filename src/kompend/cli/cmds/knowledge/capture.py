@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from kompend.agents.capture import CaptureAgent
-from kompend.agents.types import WriteDeps
-from kompend.agents.write import make_write_agent
 from kompend.capture.capture import capture
 from kompend.capture.consolidate import consolidate
 from kompend.capture.learn import learn
+from kompend.capture.write import load_related_titles, synthesize_write_page
 from kompend.cli.args import (
     WRITE_SOURCES_DEFAULT,
     CaptureText,
@@ -34,17 +32,12 @@ from kompend.cli.sources.resolve import resolve_files
 from kompend.cli.workflow.distill import distill_result_lines, run_distill
 from kompend.core import source_metadata
 from kompend.core.config import resolve_config
-from kompend.core.config._configs import LLMConfig
-from kompend.core.models import MetadataField, load_cached_wiki
 from kompend.core.models.enums import NodeType, OkfField
-from kompend.core.models.metadata import meta_str_list
 from kompend.core.paths import CAPTURED_SUBDIR
 from kompend.core.text.encoding import read_text_auto
 from kompend.core.text.matching import SemanticMatcher
 from kompend.core.text.slug import slugify
 from kompend.core.utils.time import iso_local
-from kompend.llm.format import strip_reasoning
-from kompend.llm.messages import NO_MODEL_CONFIGURED_MESSAGE
 from kompend.logging import get_console, get_err_console, get_logger
 from kompend.output.markdown import MarkdownWriter
 from kompend.output.models import Document
@@ -240,7 +233,7 @@ def write_cmd(
                 get_err_console().print(f"Warning: could not read {sf}: {exc}")
 
     # ── Load related wiki nodes from the last compile ────────────────────
-    related_titles = _load_related_titles(base_dir, source_texts)
+    related_titles = load_related_titles(base_dir, source_texts)
     related_titles = related_titles[: cfg.kompend.display.related_titles]
 
     # ── Build body ────────────────────────────────────────────────────────
@@ -263,7 +256,7 @@ def write_cmd(
     else:
         # Try LLM synthesis; fall back to concatenation.
         llm_model = cfg.kompend.compile.llm.default_model
-        body = _synthesize_write_page(
+        body = synthesize_write_page(
             page_title=page_title,
             source_texts=source_texts,
             related_titles=related_titles,
@@ -284,81 +277,3 @@ def write_cmd(
     rendered = writer.renderer.render(doc)
     output_file.write_text(rendered, encoding="utf-8")
     get_console().print(f"Written: {output_file}")
-
-
-def _load_related_titles(
-    base_dir: Path,
-    source_texts: list[tuple[str, str]],
-) -> list[str]:
-    """Return titles of wiki nodes that reference any of the given sources."""
-    related: list[str] = []
-    if not source_texts:
-        return related
-    wiki = load_cached_wiki(base_dir)
-    if wiki is None:
-        return related
-    source_stems = {s for s, _ in source_texts}
-    for node in wiki.nodes:
-        prov = meta_str_list((node.metadata or {}).get(MetadataField.PROVENANCE))
-        node_sources = {Path(p).stem for p in prov if p}
-        if node_sources & source_stems:
-            related.append(str(node.title))
-    return related
-
-
-def _synthesize_write_page(
-    *,
-    page_title: str,
-    source_texts: list[tuple[str, str]],
-    related_titles: list[str],
-    model: str | None,
-    timeout: float,
-    source_char_max: int,
-    llm: LLMConfig | None = None,
-) -> str:
-    """Return continuous prose for the write page.
-
-    When an LLM is available, asks it to synthesize the sources into a
-    coherent essay with a References section. Falls back to a structured
-    text join when the LLM is unavailable or returns nothing.
-
-    The sources are passed in full — ``source_char_max`` sizes one
-    ``read_source()`` window, and the agent pages through a source it
-    wants to read completely. No source text is dropped.
-    """
-    references_section = _build_references_section(source_texts, related_titles)
-
-    if not model:
-        raise RuntimeError(NO_MODEL_CONFIGURED_MESSAGE)
-
-    agent = make_write_agent(
-        model_string=model,
-        timeout=timeout,
-        llm=llm,
-    )
-    deps = WriteDeps(page_title=page_title, source_texts=source_texts, related_titles=related_titles, source_id="write", source_char_max=source_char_max)
-    try:
-        content = agent.run(deps)
-        content = strip_reasoning(content) if isinstance(content, str) else content
-        if content.strip():
-            return content.strip() + "\n\n" + references_section
-        raise RuntimeError("LLM returned empty content for write page")
-    except RuntimeError:
-        raise
-    except Exception as exc:
-        raise RuntimeError(f"LLM synthesis failed for write page: {exc}") from exc
-
-
-def _build_references_section(
-    source_texts: list[tuple[str, str]],
-    related_titles: list[str],
-) -> str:
-    """Build a References / Related section at the end of the page."""
-    lines = ["## References\n"]
-    for stem, _ in source_texts:
-        lines.append(f"- {stem}")
-    if related_titles:
-        lines.append("\n## Related\n")
-        for title in related_titles:
-            lines.append(f"- [[{title}]]")
-    return "\n".join(lines)

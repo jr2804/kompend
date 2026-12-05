@@ -21,6 +21,7 @@ patterns across captures.
 | ``learn.py`` | ``learn`` — store a verbatim fact into ``_learned/`` |
 | ``distill.py`` | ``distill`` — merge ``_captured/`` + ``_learned/`` notes by tag into ``_distilled/`` pages |
 | ``consolidate.py`` | ``consolidate`` — archive near-duplicate notes across the note zones |
+| ``write.py`` | Write-page synthesis (related titles, agent run, references footer) shared by CLI and MCP |
 | ``ingest.py`` | Capture-to-ingest pipeline adapter (``recursive`` defaults to on, callers pass the resolved ``paths.recursive``) |
 | ``_utils.py`` | Capture-specific utilities (titles, slugs, sources index) |
 | ``kinds.py`` | The capture vocabulary — ``SourceZone`` (zone, source dir, archive dir) and ``CaptureKind`` (extraction kind written to frontmatter) |

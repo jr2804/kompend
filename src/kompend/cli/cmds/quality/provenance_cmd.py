@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
 from kompend.cli.args import JsonOutput
 from kompend.cli.args.quality import ProvenanceSlugs, ProvenanceWithContent
@@ -17,8 +16,9 @@ from kompend.cli.settings import (
     vault_paths_from_ctx,
 )
 from kompend.core.config import resolve_config
-from kompend.core.models import MetadataField, WikiNode, load_cached_wiki
+from kompend.core.models import load_cached_wiki
 from kompend.logging import get_console, get_err_console
+from kompend.provenance import node_sources
 
 
 def provenance_cmd(
@@ -54,7 +54,7 @@ def provenance_cmd(
     # No slug — list all pages with their slugs and source counts
     if not slugs:
         pages = sorted(
-            ((n.id, n.title, len(_node_sources(n, sources_dir))) for n in wiki.nodes),
+            ((n.id, n.title, len(node_sources(n, sources_dir))) for n in wiki.nodes),
             key=lambda p: p[0],
         )
         if json_output:
@@ -86,16 +86,16 @@ def provenance_cmd(
             missing.append(slug)
 
     if json_output:
-        entries = [{"page": n.title, "slug": n.id, "sources": _node_sources(n, sources_dir)} for n in matched]
+        entries = [{"page": n.title, "slug": n.id, "sources": node_sources(n, sources_dir)} for n in matched]
         data = entries[0] if len(entries) == 1 else entries
         json.dump(data, sys.stdout, indent=2)
         sys.stdout.write("\n")
     else:
         for node in matched:
-            node_sources = _node_sources(node, sources_dir)
+            sources = node_sources(node, sources_dir)
             get_console().print(f"# {node.title}\n")
-            if node_sources:
-                for src in node_sources:
+            if sources:
+                for src in sources:
                     get_console().print(f"  Source: {src}")
             else:
                 get_console().print("  (no sources tracked)")
@@ -105,31 +105,3 @@ def provenance_cmd(
         get_err_console().print(f"Page '{slug}' not found in compiled wiki.")
     if missing:
         raise SystemExit(1)
-
-
-def _node_sources(node: WikiNode, sources_dir: Path) -> list[str]:
-    """Effective source list for a wiki node.
-
-    Prefers ``source_chunks`` (resolved chunk references, used by the
-    graph compiler). Falls back to ``metadata['provenance']`` (source-file
-    paths cited by the two-phase compiler, which does not track per-chunk
-    provenance). Absolute paths under ``sources_dir`` are shortened to
-    their relative form for readability.
-    """
-    chunks: list[str] = list(getattr(node, "source_chunks", None) or [])
-    if not chunks:
-        metadata = getattr(node, "metadata", None) or {}
-        prov = metadata.get(MetadataField.PROVENANCE) or []
-        chunks = [str(s) for s in prov if s]
-    return [_shorten(s, sources_dir) for s in chunks]
-
-
-def _shorten(source: str, sources_dir: Path) -> str:
-    """Shorten an absolute source path to relative-POSIX or basename form."""
-    source_path = Path(source)
-    if not source_path.is_absolute():
-        return source
-    try:
-        return source_path.relative_to(sources_dir).as_posix()
-    except ValueError:
-        return source_path.name
