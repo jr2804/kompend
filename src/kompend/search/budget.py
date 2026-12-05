@@ -5,6 +5,7 @@ from enum import StrEnum
 from typing import Final
 
 from kompend.core.models import WikiNode
+from kompend.core.text.density import conservative_tokens
 from kompend.logging import get_logger
 
 # Absolute token reserves for retrieval context budgeting.  Replaces an earlier
@@ -204,7 +205,7 @@ class ContextBudgetManager:
         for nid in node_ids:
             node = node_map.get(nid)
             if node is not None:
-                total += max(1, len(node.content or "") // 4)
+                total += conservative_tokens(node.content or "")
         return total
 
     @staticmethod

@@ -10,6 +10,7 @@ from kompend.agents.types import OverviewDeps, OverviewPage
 from kompend.agents.wiki_index import AgenticOverviewAgent
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
+from kompend.core.text.density import conservative_tokens
 from kompend.output.markdown import MarkdownWriter
 from kompend.output.pages.index import _full_catalog, exported_sources_section, generate_index, sync_exported_sources_section, write_index
 from kompend.output.pages.overview import generate_overview_agentic
@@ -68,6 +69,12 @@ class TestGenerateLogEntry:
         entry = generate_log_entry(wiki, stage=LogStage.COMPILE)
         assert "a.pdf" in entry
         assert "b.pdf" in entry
+
+    def test_token_estimate_sums_the_shared_counter_over_pages(self) -> None:
+        wiki = _make_wiki()
+        entry = generate_log_entry(wiki, stage=LogStage.COMPILE)
+        expected = sum(conservative_tokens(node.content or "") for node in wiki.nodes)
+        assert f"~{expected} tokens" in entry
 
     def test_extraction_stats_table(self) -> None:
         wiki = _make_wiki(

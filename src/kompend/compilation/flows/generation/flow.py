@@ -28,7 +28,6 @@ from kompend.compilation.flows.generation.budget import (
     _MAX_CONTEXT_CLAMPS,
     _agentic_budget,
     _known_titles_windows,
-    _token_estimate,
 )
 from kompend.compilation.flows.generation.prompt import _categories_block, build_known_titles
 from kompend.compilation.flows.generation.segments import (
@@ -79,7 +78,7 @@ from kompend.core.utils.exceptions import (
     LLMTransientError,
 )
 from kompend.llm.decision import DecisionState, ErrorAction
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for
+from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
 
 logger = get_logger(__name__)
@@ -1097,7 +1096,7 @@ def _priced_request_tokens(
     history share, so the caller can name the priced thread in the log.
     """
     history_tokens = _estimate_history_tokens(history or [], chars_per_token=chars_per_token)
-    return _token_estimate(content_block, chars_per_token) + history_tokens, history_tokens
+    return chars_to_tokens(len(content_block), chars_per_token=chars_per_token) + history_tokens, history_tokens
 
 
 def generation_detail(

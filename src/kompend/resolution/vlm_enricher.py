@@ -47,9 +47,9 @@ from kompend.agents.failure import UnitFailureLog
 from kompend.agents.vlm import VlmAgent, VlmDeps
 from kompend.core.models import Chunk, ElementType, MetadataField, ResolvedChunk
 from kompend.core.templates import get_template_loader
+from kompend.core.text.density import conservative_tokens
 from kompend.core.types import ReasonCode, StageOutcome
 from kompend.core.utils.exceptions import LLMOutputError
-from kompend.core.utils.tokens import estimate_tokens
 from kompend.llm.decision import FigureRelevanceVerdict
 from kompend.logging import get_logger
 from kompend.preprocessing.images import MAX_RASTER_PIXELS, VectorRasterError, is_raster_image, rasterise_image
@@ -409,7 +409,7 @@ def _absorb_caption_into_chunk_text(chunk: Chunk, caption: str) -> None:
     if current and not current.startswith("[binary data:"):
         return
     chunk.text = caption.strip()
-    chunk.token_count = estimate_tokens(chunk.text)
+    chunk.token_count = conservative_tokens(chunk.text)
 
 
 def caption_outcome(resolved: ResolvedChunk) -> CaptionOutcome | None:

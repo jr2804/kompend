@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from kompend.core.models import WikiNode
 from kompend.core.models.enums import NodeType
+from kompend.core.text.density import conservative_tokens
 from kompend.search.budget import ContextBudgetManager, RetrievalMode
 
 
@@ -103,10 +104,10 @@ class TestContextBudgetManager:
         assert plan.estimated_tokens == 0
 
     def test_estimate_tokens(self) -> None:
-        ContextBudgetManager(128_000)
-        nodes = [_make_node("n1", content="hello world")]
-        est = ContextBudgetManager._estimate_tokens_for_nodes(nodes, ["n1"])
-        assert est > 0
+        """Nodes are counted with the shared density floor — never a second ratio."""
+        nodes = [_make_node("n1", content="hello world"), _make_node("n2", content="")]
+        est = ContextBudgetManager._estimate_tokens_for_nodes(nodes, ["n1", "n2"])
+        assert est == conservative_tokens("hello world")
 
     def test_find_node(self) -> None:
         nodes = [_make_node("target")]

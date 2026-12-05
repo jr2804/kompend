@@ -31,6 +31,7 @@ from kompend.core.models.metadata import (
 from kompend.core.page_builder import PageBuilder, code_span, strong
 from kompend.core.paths import LOG_FILE, VaultPaths
 from kompend.core.pipeline.config import Tier
+from kompend.core.text.density import conservative_tokens
 from kompend.core.utils.time import iso_local
 from kompend.logging import get_logger
 from kompend.types import MetadataValue
@@ -119,7 +120,7 @@ def generate_log_entry(wiki: CompiledWiki, *, stage: LogStage) -> str:
         total_words = sum(len(n.content.split()) for n in wiki.nodes)
         avg_words = total_words // article_count if article_count else 0
         total_chars = sum(len(n.content or "") for n in wiki.nodes)
-        tokens_est = max(total_chars // 4, 1)
+        tokens_est = sum(conservative_tokens(n.content or "") for n in wiki.nodes)
         b.paragraph(
             strong("Content:"),
             f" {_fmt_tokens(total_words)} words ({_fmt_tokens(total_chars)} chars, ~{_fmt_tokens(tokens_est)} tokens) — avg {avg_words:,} words/page",
@@ -281,12 +282,13 @@ def _per_source_stats(wiki: CompiledWiki) -> list[dict[str, str | int]]:
         if not sc:
             continue
         stem = sc[0].split("/")[0]
-        entry = source_map.setdefault(stem, [0, 0])
+        entry = source_map.setdefault(stem, [0, 0, 0])
         entry[0] += 1
         entry[1] += len(node.content or "")
+        entry[2] += conservative_tokens(node.content or "")
     return [
-        {"stem": stem, "pages": pages, "chars": chars, "tokens_est": max(chars // 4, 1)}
-        for stem, (pages, chars) in sorted(source_map.items(), key=lambda x: -x[1][0])
+        {"stem": stem, "pages": pages, "chars": chars, "tokens_est": tokens}
+        for stem, (pages, chars, tokens) in sorted(source_map.items(), key=lambda x: -x[1][0])
     ]
 
 

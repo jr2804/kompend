@@ -29,7 +29,6 @@ from kompend.compilation import GraphCompiler
 from kompend.compilation.flows.extraction.prompt import _estimate_history_tokens
 from kompend.compilation.flows.generation import flow as gen_flow
 from kompend.compilation.flows.generation import prepare_concepts
-from kompend.compilation.flows.generation.budget import _token_estimate
 from kompend.compilation.flows.generation.flow import generate_all_pages_agentic
 from kompend.compilation.flows.generation.segments import _failure_action
 from kompend.compilation.schema import (
@@ -46,7 +45,7 @@ from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.utils.exceptions import LLMOutputError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.decision import DecisionState, ErrorAction, ErrorActionOutcome, ErrorDecision, UnitAdaptationOutcome
-from kompend.llm.request_budget import RequestBudget
+from kompend.llm.request_budget import RequestBudget, chars_to_tokens
 from tests.conftest import make_tmp_vault
 
 
@@ -339,7 +338,7 @@ class TestResumedHistoryPricing:
     def test_no_resumed_thread_prices_nothing(self) -> None:
         total, history_tokens = gen_flow._priced_request_tokens("x" * 1000, None, chars_per_token=2.5)
         assert history_tokens == 0
-        assert total == _token_estimate("x" * 1000, 2.5)
+        assert total == chars_to_tokens(1000, chars_per_token=2.5)
 
     def test_a_resumed_transcript_is_priced_with_the_sizing_density(self) -> None:
         history = [
@@ -348,7 +347,7 @@ class TestResumedHistoryPricing:
         ]
         total, history_tokens = gen_flow._priced_request_tokens("x" * 1000, history, chars_per_token=2.5)
         assert history_tokens == _estimate_history_tokens(history, chars_per_token=2.5) > 0
-        assert total == _token_estimate("x" * 1000, 2.5) + history_tokens
+        assert total == chars_to_tokens(1000, chars_per_token=2.5) + history_tokens
 
     def test_over_thread_segment_splits_before_the_first_pass(self, tmp_path: Path) -> None:
         """An over-thread segment splits before the first pass (knox-egxf).

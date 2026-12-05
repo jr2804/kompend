@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from kompend.compilation.two_phase import TwoPhaseRuntime
 from kompend.core.templates import get_template_loader
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for
+from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
 #: Fixed per-turn agentic conversation framing (tool call + result parts)
@@ -68,18 +68,18 @@ def _agentic_budget(
     cpt = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
     categories = compiler._config.extraction_categories
     reserved = {
-        "system": _token_estimate(_loader.get_body("compilation/generation_agentic_system.md.j2"), cpt),
-        "prompt": _token_estimate(_loader.get_body("compilation/generation_agentic_prompt.md.j2"), cpt),
-        "known_titles": _token_estimate("\n".join(known_titles_prompt), cpt),
-        "pinned_facts": _token_estimate("\n".join(pinned_clean), cpt),
-        "categories": _token_estimate("\n".join(f"{k}: {v}" for k, v in categories.items()), cpt),
+        "system": chars_to_tokens(len(_loader.get_body("compilation/generation_agentic_system.md.j2")), chars_per_token=cpt),
+        "prompt": chars_to_tokens(len(_loader.get_body("compilation/generation_agentic_prompt.md.j2")), chars_per_token=cpt),
+        "known_titles": chars_to_tokens(len("\n".join(known_titles_prompt)), chars_per_token=cpt),
+        "pinned_facts": chars_to_tokens(len("\n".join(pinned_clean)), chars_per_token=cpt),
+        "categories": chars_to_tokens(len("\n".join(f"{k}: {v}" for k, v in categories.items())), chars_per_token=cpt),
         "tool_framing": _AGENTIC_TOOL_FRAMING_TOKENS,
         "fetch_round": _AGENTIC_FETCH_ROUND_TOKENS,
     }
     if titles_page_chars > 0:
         # The model may page through the titles the prompt does not inline:
         # reserve that round (framing + the window it returns).
-        reserved["titles_round"] = _token_estimate_chars(titles_page_chars, cpt) + _AGENTIC_TITLES_ROUND_TOKENS
+        reserved["titles_round"] = chars_to_tokens(titles_page_chars, chars_per_token=cpt) + _AGENTIC_TITLES_ROUND_TOKENS
     budget = RequestBudget(
         window=compiler._context_window,
         reserved=reserved,
@@ -87,14 +87,6 @@ def _agentic_budget(
     )
     logger.info("TwoPhase: agentic budget (%s)", budget.report())
     return budget
-
-
-def _token_estimate(text: str, chars_per_token: float) -> int:
-    return max(1, int(round(len(text) / chars_per_token)))
-
-
-def _token_estimate_chars(chars: int, chars_per_token: float) -> int:
-    return max(1, int(round(chars / chars_per_token)))
 
 
 def _known_titles_windows(compiler: TwoPhaseRuntime, titles: list[str]) -> tuple[list[str], int]:

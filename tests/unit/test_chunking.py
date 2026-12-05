@@ -21,6 +21,7 @@ from kompend.core.models import (
     StructuredFigure,
     StructuredTable,
 )
+from kompend.core.text.density import conservative_tokens
 from kompend.llm.context_window import ContextSource, ContextWindow
 
 
@@ -228,16 +229,19 @@ class TestHierarchicalChunker:
 
     def test_strategy_two_level(self) -> None:
         """Doc producing <= 10 chunks → TWO_LEVEL."""
-        # effective_max=100 (reserve=0). 500 tokens → ceil(500/100)=5 chunks <= 10
-        text = "word " * 500  # ~625 tokens → 7 chunks
+        # effective_max=100 (reserve=0). chonkie splits the 1500 chars into three
+        # 500-char pieces plus a 1-char tail; the shared counter rounds each piece
+        # up (200 tokens), so the tree totals 601 → ceil(601/100)=7 chunks <= 10.
+        text = "word " * 300
         doc = _make_doc([DocumentElement(type=ElementType.TEXT, content=text)])
         tree = HierarchicalChunker(max_tokens=100, reserve_tokens=0).chunk(doc)
         assert tree.strategy == ChunkStrategy.TWO_LEVEL
 
     def test_strategy_multi_resolution(self) -> None:
         """Doc producing > 10 chunks → MULTI_RESOLUTION."""
-        # effective_max=100. 1500 tokens → ceil(1500/100)=15 chunks > 10
-        text = "word " * 1200  # ~1500 tokens → 15 chunks
+        # effective_max=100. Twelve 500-char pieces count 200 tokens each, so the
+        # tree totals 2401 → ceil(2401/100)=25 chunks > 10.
+        text = "word " * 1200
         doc = _make_doc([DocumentElement(type=ElementType.TEXT, content=text)])
         tree = HierarchicalChunker(max_tokens=100, reserve_tokens=0).chunk(doc)
         assert tree.strategy == ChunkStrategy.MULTI_RESOLUTION
@@ -258,6 +262,17 @@ class TestHierarchicalChunker:
         expected = sum(tree.nodes[c].token_count for c in section.children_ids)
         assert section.token_count == expected
         assert root.token_count == section.token_count
+
+    def test_leaf_token_count_uses_the_shared_density_floor(self) -> None:
+        """A leaf is counted with ``conservative_tokens`` — the same counter the
+        outline planner sizes with, so a plan fits the tree it was built for.
+        """
+        text = "word " * 300  # 1500 chars → 600 tokens at 2.5 chars/token
+        doc = _make_doc([DocumentElement(type=ElementType.TEXT, content=text)])
+        tree = HierarchicalChunker(max_tokens=2048).chunk(doc)
+        (leaf,) = _text_leaves(tree)
+        assert leaf.token_count == conservative_tokens(text)
+        assert tree.nodes[tree.root_id].token_count == conservative_tokens(text)
 
     # ── effective_max / context window ──────────────────────────────────
 
@@ -439,6 +454,7 @@ class _TextLeaf(Protocol):
 
     chunk: Chunk
     heading_chain: tuple[str, ...]
+    token_count: int
 
 
 def _stub_chonkie(*, raises: Exception | None = None, result: list[Any] | None = None) -> Any:

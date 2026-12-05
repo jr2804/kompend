@@ -30,7 +30,7 @@ from kompend.core.models import (
     ElementType,
     ParsedDocument,
 )
-from kompend.core.utils.tokens import estimate_tokens
+from kompend.core.text.density import conservative_tokens
 from kompend.llm.context_window import ContextWindow
 
 # Absolute token reserve carved out of the context window before computing the
@@ -40,7 +40,7 @@ from kompend.llm.context_window import ContextWindow
 #: Chunking rule identity for the chunk cache. Bump it whenever the tree a
 #: given (source, chunk_effective_max) produces changes shape - a stale tree
 #: would otherwise be served against a rule that no longer exists.
-CHUNKER_RULE: Final[str] = "hierarchical/2-inline-markup"
+CHUNKER_RULE: Final[str] = "hierarchical/3-density-floor"
 
 _DEFAULT_RESERVE_TOKENS: Final[int] = 8192
 
@@ -241,7 +241,7 @@ class _TreeBuilder:
             heading_chain=hpath,
             chunk=chunk,
             structured=structured,
-            token_count=estimate_tokens(text_repr),
+            token_count=conservative_tokens(text_repr),
         )
         self._nodes[pid].children_ids.append(leaf_id)
 
@@ -255,7 +255,7 @@ class _TreeBuilder:
         hpath = self._heading_path()
         full_text = "\n\n".join(t for _, t in self._text_buffer)
         el_indices = [i for i, _ in self._text_buffer]
-        est_tokens = estimate_tokens(full_text)
+        est_tokens = conservative_tokens(full_text)
 
         if est_tokens <= self._chunker._effective_max:
             self._add_text_leaf(pid, p_depth + 1, hpath, full_text, el_indices, est_tokens)
@@ -267,7 +267,7 @@ class _TreeBuilder:
                     hpath,
                     piece,
                     el_indices,  # ponytail: each piece gets ALL buffer indices (provenance ceiling). Needs char-range tracking.
-                    estimate_tokens(piece),
+                    conservative_tokens(piece),
                 )
         self._text_buffer = []
 

@@ -13,8 +13,10 @@ from PIL import Image
 
 from kompend.agents.vlm import VlmAgent
 from kompend.core.models import Chunk, ElementType, MetadataField, ResolvedChunk
+from kompend.core.text.density import conservative_tokens
 from kompend.llm.decision import FigureRelevanceVerdict
 from kompend.resolution import VLMEnricher
+from kompend.resolution.vlm_enricher import _absorb_caption_into_chunk_text
 
 
 class TestVLMEnricher:
@@ -398,6 +400,16 @@ class TestVLMEnricherIntegration:
         assert len(user_prompt) == 2  # instruction text + image part
         descs = [e for e in resolved.entities if e.get("type") == "image_description"]
         assert descs[0]["context"] == "caption text"
+
+
+class TestAbsorbCaption:
+    def test_the_caption_is_counted_with_the_shared_density_floor(self) -> None:
+        """A figure leaf carries its caption's size, not the placeholder's."""
+        chunk = _image_chunk()
+        chunk.text = "[binary data: 2048 bytes]"
+        _absorb_caption_into_chunk_text(chunk, "  A rising curve.  ")
+        assert chunk.text == "A rising curve."
+        assert chunk.token_count == conservative_tokens("A rising curve.")
 
 
 def _text_chunk(text: str = "Apple Inc. was founded by Steve Jobs in 1976.") -> Chunk:
