@@ -22,6 +22,7 @@ problem and stays with :class:`kompend.preprocessing.dedup.minhash_matcher.Minha
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -35,7 +36,7 @@ from kompend.logging import get_logger
 #: semantic tier's job.
 DEFAULT_SIMILARITY_THRESHOLD = 85.0
 
-_NON_ALNUM_RE = __import__("re").compile(r"[^a-z0-9]+")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 logger = get_logger(__name__)
 

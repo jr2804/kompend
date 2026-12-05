@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from kompend.chunking.extractors import extract_structured
+from kompend.compilation.asset_registry import asset_id_for
 from kompend.core import source_metadata
 from kompend.core.models import (
     AttachmentManifest,
@@ -227,7 +228,7 @@ def collect_annotations(data: dict[str, Any], store: AssetStore) -> list[dict[st
         record_dict = _structured_dict(el)
         if record_dict is None:
             continue
-        record = store.get(_asset_id(kind, record_dict))
+        record = store.get(asset_id_for(kind, record_dict))
         if record is None:
             continue
         caption = ""

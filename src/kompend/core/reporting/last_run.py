@@ -26,7 +26,7 @@ from typing import Any, Final
 
 from kompend.core.paths import VaultPaths
 from kompend.core.reporting.explain import DEGRADATION_REASONS
-from kompend.core.reporting.ledger import failure_histogram, slowest_items
+from kompend.core.reporting.ledger import cache_hit_rate, failure_histogram, slowest_items
 from kompend.core.reporting.progress import format_duration
 from kompend.core.types import ReasonCode, StageOutcome
 
@@ -155,7 +155,7 @@ def build_last_run_report(base_dir: Path) -> LastRunReport:
                 duration_s=duration_s,
                 rows=rows,
                 sources=sources,
-                cache_hit_rate=_cache_hit_rate(conn, run_id),
+                cache_hit_rate=cache_hit_rate(conn, run_id),
                 degradations=_degradations(conn, run_id),
                 slowest=_slowest(conn, run_id),
                 slowest_by_stage=_slowest_by_stage(conn, run_id),
@@ -248,18 +248,6 @@ def _counts(conn: sqlite3.Connection, run_id: str) -> tuple[int, int]:
         (run_id,),
     ).fetchone()
     return (row["rows"], row["sources"]) if row is not None else (0, 0)
-
-
-def _cache_hit_rate(conn: sqlite3.Connection, run_id: str) -> float | None:
-    rows = conn.execute(
-        "SELECT outcome, COUNT(*) AS n FROM stages WHERE run_id = ? AND stage = 'parse' GROUP BY outcome",
-        (run_id,),
-    ).fetchall()
-    counts = {row["outcome"]: row["n"] for row in rows}
-    parsed = counts.get(StageOutcome.CACHED.value, 0) + counts.get(StageOutcome.OK.value, 0)
-    if parsed == 0:
-        return None
-    return counts.get(StageOutcome.CACHED.value, 0) / parsed
 
 
 def _degradations(conn: sqlite3.Connection, run_id: str) -> tuple[DegradationCount, ...]:

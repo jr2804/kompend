@@ -16,6 +16,7 @@ from kompend.core.models.metadata import meta_str_list
 from kompend.core.paths import safe_stem
 from kompend.core.reporting.progress import ProgressLog
 from kompend.core.text.matching import cosine as cosine_similarity
+from kompend.core.utils.union_find import connected_components
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
 from kompend.rag.embedding_pydantic import make_provider
 
@@ -136,34 +137,16 @@ class BaseCompiler(ABC):
             return nodes
 
         n = len(concept_nodes)
-        parent = list(range(n))
-
-        def _find(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
-        def _union(x: int, y: int) -> None:
-            rx, ry = _find(x), _find(y)
-            if rx < ry:
-                parent[ry] = rx
-            else:
-                parent[rx] = ry
-
-        merged_pairs = 0
+        similar: list[tuple[int, int]] = []
         for i in range(n):
             for j in range(i + 1, n):
                 if cosine_similarity(vecs[i], vecs[j]) >= threshold:
-                    _union(i, j)
-                    merged_pairs += 1
+                    similar.append((i, j))
 
-        if merged_pairs == 0:
+        if not similar:
             return nodes
 
-        groups: dict[int, list[int]] = {}
-        for i in range(n):
-            groups.setdefault(_find(i), []).append(i)
+        groups = connected_components(n, similar)
 
         merged_concepts: list[WikiNode] = []
         for members in groups.values():
@@ -180,7 +163,7 @@ class BaseCompiler(ABC):
 
         logger.info(
             "Node merge: %d concept pairs merged (%d → %d concept nodes, threshold=%.2f)",
-            merged_pairs,
+            len(similar),
             n,
             len(merged_concepts),
             threshold,

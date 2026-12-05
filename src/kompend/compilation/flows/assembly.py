@@ -18,6 +18,7 @@ from kompend.core.models import ChunkTree, GraphEdge, ResolvedChunk, StructuredF
 from kompend.core.models.enums import EdgeType, MetadataField
 from kompend.core.models.structured import StructuredEquation, structured_to_text
 from kompend.core.text.matching import cosine, similarity
+from kompend.core.utils.union_find import connected_components
 from kompend.logging import get_logger
 from kompend.rag.embedding_pydantic import make_provider
 
@@ -185,29 +186,8 @@ def _centroid_groups(n: int, vecs: list[list[float]], threshold: float) -> dict[
 
 
 def _union_find_groups(n: int, similar: list[tuple[int, int]]) -> dict[int, list[int]]:
-    """Union-Find clustering: return leader → member-index mapping."""
-    parent = list(range(n))
-
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def _union(x: int, y: int) -> None:
-        rx, ry = _find(x), _find(y)
-        if rx < ry:
-            parent[ry] = rx
-        else:
-            parent[rx] = ry
-
-    for i, j in similar:
-        _union(i, j)
-
-    groups: dict[int, list[int]] = {}
-    for i in range(n):
-        groups.setdefault(_find(i), []).append(i)
-    return groups
+    """Union-Find clustering: return leader -> member-index mapping."""
+    return connected_components(n, similar)
 
 
 def _merge_groups(

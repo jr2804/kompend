@@ -23,6 +23,7 @@ from kompend.core.store import core_connection, open_store, vault_db_path
 from kompend.core.store.tables import bib_references
 from kompend.core.text.matching import cosine
 from kompend.core.types import ReasonCode
+from kompend.core.utils.union_find import connected_components
 from kompend.logging import get_logger
 from kompend.rag.embedding_pydantic import make_provider
 
@@ -360,30 +361,13 @@ def _fuzzy_dedup_references(
         return references
 
     n = len(references)
-    parent = list(range(n))
-
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def _union(x: int, y: int) -> None:
-        rx, ry = _find(x), _find(y)
-        if rx < ry:
-            parent[ry] = rx
-        else:
-            parent[rx] = ry
-
+    similar: list[tuple[int, int]] = []
     for i in range(n):
         for j in range(i + 1, n):
             if cosine(vecs[i], vecs[j]) >= threshold:
-                _union(i, j)
+                similar.append((i, j))
 
-    groups: dict[int, list[int]] = {}
-    for i in range(n):
-        groups.setdefault(_find(i), []).append(i)
-
+    groups = connected_components(n, similar)
     result = [_merge_ref_group([references[m] for m in members]) for members in groups.values()]
 
     merged_count = n - len(result)
