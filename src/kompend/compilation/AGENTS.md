@@ -146,18 +146,19 @@ merging and an optional iterative WiCER refinement loop.
   run's totals. A second counter would drift from the provider's numbers.
 - **A provider that rejects an oversized request lowers the window**
   (`TwoPhaseCompiler._clamp_window` → `EffectiveWindow.clamp`), and the stage
-  re-plans against it — the source is re-batched, the segments are
-  re-computed, an agentic section is split into windows, and the content is
-  never cropped. The provider's own number
-  (`kompend.llm.overflow.stated_context_size`) is the only thing that may
-  lower the window; a limit kompend cannot read leaves the failure loud.
-  Lowering is one-way for the run, so generation re-plans against every
-  rejection that names a _lower_ limit (`_MAX_CONTEXT_CLAMPS` bounds how
-  many) and a repeated limit raises: nothing is left to re-plan. The
-  extraction re-plan keeps the batches already extracted and works on the
-  source's _texts_ for the rest — a text that exceeds the new budget is split
-  into windows, so a joined batch never has to be re-sent whole and no text
-  is extracted twice.
+  re-plans against it - the source is re-batched, the segments are re-computed,
+  an agentic section is split into windows, and the content is never cropped.
+  The provider's own number (`kompend.llm.overflow.stated_context_size`) is
+  the only thing that may lower the window; a limit kompend cannot read leaves
+  the failure loud. Lowering is one-way for the run, so generation re-plans
+  against every rejection that names a _lower_ limit (`_MAX_CONTEXT_CLAMPS`
+  bounds how many) and a repeated limit raises: nothing is left to re-plan.
+  The extraction re-plan keeps the batches already extracted and works on the
+  source's _texts_ for the rest, windowing every pending text against the
+  payload budget before it packs (`_fit_texts`) so a joined batch never has to
+  be re-sent whole and no text is extracted twice. A limit the window cannot
+  move to halves the payload (`_shrink_extract_budget`) instead of raising;
+  only the chunk floor ends the run.
 - **A request the model cannot answer inside its timeout lowers the batch.**
   A `TRANSIENT` (timeout) or `EMPTY_ANSWER` failure at a size the window
   allows is a size signal, not a broken batch: `_shrink_extract_budget` halves

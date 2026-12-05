@@ -6,8 +6,8 @@ from typing import Any, ClassVar, Final
 
 from pydantic_ai import UsageLimits
 
-from kompend.agents.agentic_harness import AgenticHarness
-from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import ContextChunkDeps
 from kompend.compilation.context_chunk_tools import CONTEXT_CHUNK_TEXT_PREVIEW_CHARS, build_context_chunk_tools
 from kompend.core.config._configs import LLMConfig, RlmConfig
@@ -74,18 +74,19 @@ def make_context_chunk_agent(
 
     Registers the ``next_chunk()`` / ``situate_chunk()`` tools the system
     prompt instructs the model to call, and injects the standard session
-    capabilities via :class:`AgenticHarness`.
+    capabilities via the harness.
     """
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
-    harness = AgenticHarness(context_window=context_window)
-    return ContextChunkAgent(
+    harness = build_harness(context_window=context_window)
+    return build_session_agent(
+        ContextChunkAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
         context_window=context_window,
         rlm=rlm,
         llm=llm,
         tools=build_context_chunk_tools(),
-        extra_capabilities=harness.build_capabilities(),
     )

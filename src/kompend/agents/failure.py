@@ -37,7 +37,12 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
 )
 
-from kompend.core.utils.exceptions import LLMOutputError, LLMTransientError, OutputBudgetExceeded
+from kompend.core.utils.exceptions import (
+    LLMContextOverflowError,
+    LLMOutputError,
+    LLMTransientError,
+    OutputBudgetExceeded,
+)
 from kompend.llm.errors import is_transient_error
 from kompend.llm.overflow import is_context_overflow
 from kompend.logging import get_logger
@@ -247,8 +252,13 @@ def _failure_cause_chain(exc: BaseException) -> Iterator[BaseException]:
 
 
 def _names_context_overflow(exc: BaseException) -> bool:
-    """True when *exc* is (or wraps) a provider context-window rejection."""
-    return is_context_overflow(exc)
+    """True when *exc* is (or wraps) a context-window rejection.
+
+    Kompend's own input-fit refusal (:func:`kompend.agents.base.retries.require_input_fit`)
+    is an :class:`LLMContextOverflowError` already, so it classifies as one
+    without having to match provider wording.
+    """
+    return isinstance(exc, LLMContextOverflowError) or is_context_overflow(exc)
 
 
 def _names_output_limit(exc: BaseException) -> bool:

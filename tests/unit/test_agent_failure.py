@@ -9,6 +9,8 @@ the whole point is that the taxonomy matches what pydantic-ai actually emits.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pytest
 from pydantic import BaseModel, ValidationError
 from pydantic_ai import Agent
@@ -20,7 +22,7 @@ from pydantic_ai.exceptions import (
     UnexpectedModelBehavior,
     UsageLimitExceeded,
 )
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
 from kompend.agents.base import retries as _retries
@@ -335,6 +337,7 @@ class TestBoundaryLogging:
         llm = None
         retries: int | AgentRetries = 0
         usage_tracker = None
+        context_window: int | None = None
         _agent = None
         _prompt_cache: bool = False
         _last_debug_file = None
@@ -342,6 +345,10 @@ class TestBoundaryLogging:
 
         def _build_agent(self) -> None:
             """Never reached: ``failure()`` only logs and maps."""
+
+        def _estimate_prompt_tokens(self, messages: Sequence[ModelMessage]) -> int | None:
+            """Never reached: ``failure()`` sends nothing."""
+            return None
 
         def _transient_retries(self) -> int:
             return 0

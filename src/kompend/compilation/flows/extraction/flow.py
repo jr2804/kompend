@@ -16,6 +16,7 @@ from kompend.compilation.flows.agentic import extract_agentic
 from kompend.compilation.flows.assembly import build_tree_texts
 from kompend.compilation.flows.extraction.units import (
     _extract_char_budget,
+    _fit_texts,
     _replan_after_overflow,
     _text_groups,
     batch_texts,
@@ -258,8 +259,12 @@ def _extract_batches(
     # split a batch that grew past the window, and only a text list can.
     pending: list[str] = list(texts) if texts is not None else list(batches_list)
     while pending:
-        # Without the unbatched texts there is no text grouping to recover:
-        # keep the batches the caller already packed.
+        # A unit larger than the payload budget is windowed before it is
+        # packed: ``_text_groups`` keeps an oversized text whole, and the send
+        # path refuses a prompt that does not fit. Without the unbatched texts
+        # there is no text grouping to recover: keep the batches the caller
+        # already packed.
+        pending = _fit_texts(pending, _extract_char_budget(compiler))
         groups = _text_groups(pending, _extract_char_budget(compiler)) if texts is not None else [[batch] for batch in pending]
         extracted = 0
         try:

@@ -47,7 +47,6 @@ from kompend.core.config._configs import (
 from kompend.core.models.enums import CacheDeps
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError, OutputBudgetExceeded
-from kompend.core.utils.tokens import estimate_tokens
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import calibrated_density_for
 from tests.conftest import make_tmp_vault
@@ -177,12 +176,6 @@ class TestHistoryCompaction:
 
     These tests exercise the helpers directly — no LLM call, no agent.
     """
-
-    def test_estimate_tokens_is_chars_div_4(self) -> None:
-
-        assert estimate_tokens("") == 1  # min 1
-        assert estimate_tokens("abcd") == 1
-        assert estimate_tokens("abcdefgh") == 2
 
     def test_estimate_history_tokens_sums_part_contents(self) -> None:
 
@@ -323,7 +316,10 @@ class TestExtractIncrementalHistoryCompaction:
         )
 
         assert stopped is False
-        assert len(results) == 2
+        # Batch 1 is larger than the payload budget, so it is windowed before
+        # it is sent; every window is extracted and nothing rides along raw.
+        assert len(results) == len(seen) >= 2
+        assert all(result is not None for result in results)
         assert seen[0] is None
         assert seen[1] is not None
         threaded = "\n".join(str(getattr(part, "content", "")) for msg in seen[1] for part in msg.parts)
@@ -800,7 +796,9 @@ class TestReplanAfterOverflow:
     The provider names the limit it enforces; kompend lowers its window to
     that limit and re-plans only the texts it has not extracted yet.
     Completed batches are kept, the failing batch is split, and no text is
-    sent twice.
+    sent twice. A limit the window cannot move to (none named, or already the
+    planned one) halves the payload instead - repeating the same request is
+    the one outcome that cannot help - and only the chunk floor raises.
     """
 
     def test_the_window_is_lowered_to_the_providers_limit(self) -> None:
@@ -826,22 +824,28 @@ class TestReplanAfterOverflow:
         budget = units_module._extract_char_budget(compiler)
         assert all(len(window) <= budget for window in windows)
 
-    def test_an_overflow_without_a_limit_is_raised(self) -> None:
-        """Without a number kompend cannot plan — the failure must surface."""
+    def test_an_overflow_without_a_limit_halves_the_batch(self) -> None:
+        """Without a number the window cannot move - the payload must."""
         compiler = _make_big_window_compiler()
+        before = units_module._extract_char_budget(compiler)
         exc = LLMContextOverflowError("too big", stated_limit=None)
 
-        with pytest.raises(LLMContextOverflowError):
-            units_module._replan_after_overflow(compiler, "s.md", ["a"], exc)
+        texts = units_module._replan_after_overflow(compiler, "s.md", ["a" * 100], exc)
 
-    def test_a_repeated_overflow_at_the_same_limit_is_raised(self) -> None:
+        assert texts == ["a" * 100]
+        assert units_module._extract_char_budget(compiler) < before
+
+    def test_a_repeated_overflow_at_the_same_limit_halves_the_batch(self) -> None:
         """Re-planning against an unchanged budget would repeat the request."""
         compiler = _make_big_window_compiler()
         exc = LLMContextOverflowError("too big", stated_limit=32768)
         compiler._clamp_window(32768, reason="provider enforces 32768 tokens")
+        before = units_module._extract_char_budget(compiler)
 
-        with pytest.raises(LLMContextOverflowError):
-            units_module._replan_after_overflow(compiler, "s.md", ["a"], exc)
+        texts = units_module._replan_after_overflow(compiler, "s.md", ["a"], exc)
+
+        assert texts == ["a"]
+        assert units_module._extract_char_budget(compiler) < before
 
     def test_the_re_plan_uses_the_smaller_budget(self) -> None:
         compiler = _make_big_window_compiler()

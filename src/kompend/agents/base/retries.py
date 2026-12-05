@@ -23,10 +23,10 @@ from __future__ import annotations
 import logging
 import math
 import time
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from pydantic_ai import UsageLimits
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 
 from kompend.agents.base.deps import DepsT
 from kompend.agents.base.protocols import RetryHost
@@ -45,6 +45,13 @@ from kompend.llm.usage import UsageTracker
 #: Transient retries when no config is handed over (``compile.llm`` unset).
 _DEFAULT_TRANSIENT_RETRIES: int = 2
 _DEFAULT_TRANSIENT_BACKOFF_SECONDS: float = 5.0
+
+
+#: Share of the planned turn count the request budget may use - headroom for
+#: re-reads, partial turns and the tool retries the plan does not know about.
+DEFAULT_HEADROOM_FRAC: Final[float] = 1.1
+#: Fixed price of a session: the "no more items" probe and the closing turn.
+DEFAULT_SESSION_OVERHEAD: int = 2
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +92,8 @@ def invoke_agent(
     """
     if agent._agent is None:
         agent._agent = agent._build_agent()
+
+    require_input_fit(agent, user_prompt, system_prompt, message_history)
 
     # The run's breaker, if the call is scoped to a run. The check rides at
     # the top of every attempt (not just the first): a trip mid-loop must
@@ -161,6 +170,44 @@ def invoke_agent(
             time.sleep(delay)
 
 
+def require_input_fit(
+    agent: RetryHost,
+    user_prompt: str,
+    system_prompt: str,
+    message_history: list[ModelMessage] | None,
+) -> None:
+    """Refuse a request whose input alone does not fit the window.
+
+    The provider rejects an oversized prompt with a 400 that reads like a
+    model failure and ends the compile, so the send path prices the whole
+    payload - instructions, thread and the new turn - before it sends. The
+    estimate is the conservative one the planner sizes with; nothing is
+    cropped to make a request fit.
+
+    A refusal is a typed :class:`LLMContextOverflowError` naming the window
+    the request did not fit, so the stage re-plans instead of failing the
+    run: extraction windows the text and halves the batch, generation halves
+    the segment. An unknown window, or a payload that cannot be measured,
+    passes - the provider's own rejection stays the backstop there.
+
+    Run c9e2ada9: one ~113 911-token prompt went to a 64 000-token window
+    (the provider counted 86 433 of 86 000) and the 400 aborted the compile.
+    """
+    window = agent.context_window
+    if not window:
+        return
+    request = ModelRequest(parts=[SystemPromptPart(content=system_prompt), UserPromptPart(content=user_prompt)])
+    tokens = agent._estimate_prompt_tokens([*(message_history or []), request])
+    if tokens is None or tokens <= window:
+        return
+    raise LLMContextOverflowError(
+        f"Agent '{type(agent).__name__}' refused to send a ~{tokens}-token prompt to a {window}-token window: "
+        "the input alone does not fit, so the provider would reject it. Nothing was cropped - split the payload "
+        "into smaller requests, or raise the model's context window.",
+        stated_limit=window,
+    )
+
+
 def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> LLMOutputError:
     """Log a failed run once and return the exception the stage must see.
 
@@ -235,6 +282,10 @@ def _map_agent_error(exc: Exception, *, model_string: str, debug_hint: str) -> L
       raised instead of sending to a quota-dead model) passes through
       untouched: it is already the exception the stage must see, and mapping
       it again would lose the trip cause;
+    - a request kompend itself refused for its input size
+      (:class:`LLMContextOverflowError` from :func:`require_input_fit`)
+      passes through untouched: it already names the window the request did
+      not fit, and re-deriving a limit from its own message would lose that;
     - a context-window overflow becomes :class:`LLMContextOverflowError`
       carrying the limit the provider named, so the stage can lower the
       effective window and re-plan instead of failing the run;
@@ -243,6 +294,8 @@ def _map_agent_error(exc: Exception, *, model_string: str, debug_hint: str) -> L
     """
     message = f"Agent failed for model '{model_string}': {exc}{debug_hint}"
     if isinstance(exc, BreakerOpenError):
+        return exc
+    if isinstance(exc, LLMContextOverflowError):
         return exc
     if isinstance(exc, EmptyAnswerError):
         return EmptyAnswerError(message)
@@ -290,8 +343,8 @@ def session_limits(
     *,
     units: int,
     per_unit: int,
-    headroom_frac: float = 1.1,
-    session_overhead: int = 2,
+    headroom_frac: float = DEFAULT_HEADROOM_FRAC,
+    session_overhead: int = DEFAULT_SESSION_OVERHEAD,
 ) -> UsageLimits | None:
     """Request budget for a session that works through ``units`` items.
 
@@ -307,7 +360,7 @@ def session_limits(
     """
     if agent._rlm_usage_limits is not None:
         return agent._rlm_usage_limits
-    planned = max(units, 0) * per_unit + session_overhead + retry_requests(agent)
+    planned = session_plan(units, per_unit, session_overhead=session_overhead) + retry_requests(agent)
     return UsageLimits(request_limit=math.ceil(planned * headroom_frac))
 
 
@@ -316,8 +369,8 @@ def session_deadline_s(
     *,
     units: int,
     per_unit: int,
-    headroom_frac: float = 1.1,
-    session_overhead: int = 2,
+    headroom_frac: float = DEFAULT_HEADROOM_FRAC,
+    session_overhead: int = DEFAULT_SESSION_OVERHEAD,
 ) -> float | None:
     """Wall clock for the same session plan :func:`session_limits` counts.
 
@@ -333,10 +386,20 @@ def session_deadline_s(
     """
     if agent._rlm_usage_limits is not None:
         return None
-    planned = max(units, 0) * per_unit + session_overhead
+    planned = session_plan(units, per_unit, session_overhead=session_overhead)
     if planned <= 0:
         return None
     return math.ceil(planned * headroom_frac) * _turn_seconds(agent)
+
+
+def session_plan(units: int, per_unit: int, *, session_overhead: int = DEFAULT_SESSION_OVERHEAD) -> int:
+    """The planned turn count of a session: ``units`` x ``per_unit`` + the fixed overhead.
+
+    The request budget (:func:`session_limits`) and the wall clock
+    (:func:`session_deadline_s`) are two views of this plan, so they read the
+    same number from here.
+    """
+    return max(units, 0) * per_unit + session_overhead
 
 
 def _turn_seconds(agent: _DeadlineHost) -> float:

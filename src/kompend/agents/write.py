@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Final
 
-from kompend.agents.agentic_harness import AgenticHarness
-from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import WriteDeps
 from kompend.compilation.write_tools import build_write_tools
 from kompend.core.config._configs import LLMConfig, RlmConfig
@@ -52,16 +52,17 @@ def make_write_agent(
     llm: LLMConfig | None = None,
 ) -> WriteAgent:
     """Build a :class:`WriteAgent` with the standard session capabilities."""
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
-    harness = AgenticHarness(context_window=context_window)
-    return WriteAgent(
+    harness = build_harness(context_window=context_window)
+    return build_session_agent(
+        WriteAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
         context_window=context_window,
         rlm=rlm,
         llm=llm,
         tools=build_write_tools(),
-        extra_capabilities=harness.build_capabilities(),
     )

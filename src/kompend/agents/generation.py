@@ -21,8 +21,8 @@ from typing import ClassVar, Final
 from pydantic_ai import ModelRetry, RunContext, UsageLimits
 from pydantic_ai_harness.step_persistence import StepStore
 
-from kompend.agents.agentic_harness import AgenticHarness
-from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import ToolGenerationDeps
 from kompend.compilation.gen_tools import build_gen_tools
 from kompend.compilation.schema import GenerationOutput, GenerationPage
@@ -134,29 +134,30 @@ def make_agentic_generation_agent(
     agents (default = ``compile.llm.agentic_output_retries``, higher because
     agentic turns invalidate more often on small models).
     """
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
     reminder = _loader.render("compilation/generation_reminder.md.j2").strip()
-    harness = AgenticHarness(
+    harness = build_harness(
         context_window=context_window,
         step_store=step_store,
         search_history=step_store is not None,
         reminder_content=reminder or None,
         reminder_interval=_REMINDER_INTERVAL,
     )
-    return AgenticGenerationAgent(
+    return build_session_agent(
+        AgenticGenerationAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
+        context_window=context_window,
+        rlm=rlm,
+        llm=llm,
         delta_retry_enabled=delta_retry_enabled,
         reasoning_effort=reasoning_effort,
         context_manager=context_manager,
-        context_window=context_window,
-        rlm=rlm,
         usage_tracker=usage_tracker,
-        llm=llm,
         tools=build_gen_tools(),
-        extra_capabilities=harness.build_capabilities(),
     )
 
 

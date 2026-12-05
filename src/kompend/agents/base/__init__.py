@@ -19,11 +19,18 @@ from kompend.agents.base.deps import (
     ResultT,
     resolve_retry_budget,
 )
-from kompend.agents.base.retries import _is_cache_rejection
+from kompend.agents.base.retries import (
+    DEFAULT_HEADROOM_FRAC,
+    DEFAULT_SESSION_OVERHEAD,
+    _is_cache_rejection,
+    session_plan,
+)
 from kompend.agents.base.spec import AgentSpec, agent_class, build_agent
 from kompend.agents.context_manager import _SLIDING_COMPRESS_THRESHOLD, _SLIDING_KEEP_MESSAGES, _SLIDING_MAX_MESSAGES
 
 __all__ = [
+    "DEFAULT_HEADROOM_FRAC",
+    "DEFAULT_SESSION_OVERHEAD",
     "RLM_CONTEXT_PLACEHOLDER",
     "UNSET_RETRIES",
     "UNSET_TIMEOUT",
@@ -40,4 +47,5 @@ __all__ = [
     "agent_class",
     "build_agent",
     "resolve_retry_budget",
+    "session_plan",
 ]

@@ -13,10 +13,9 @@ from typing import ClassVar, Final
 
 from pydantic_ai import UsageLimits
 
-from kompend.agents.agentic_harness import AgenticHarness
-from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import VerificationDeps
-from kompend.agents.vault_memory import build_notebook_store
 from kompend.compilation.verification_tools import build_verification_tools
 from kompend.core.config._configs import LLMConfig, RlmConfig
 
@@ -77,21 +76,22 @@ def make_verification_agent(
     persists under ``memory_dir/verification/`` when ``llm.memory_store``
     is ``vault``.
     """
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
-    harness = AgenticHarness(
+    harness = build_harness(
         context_window=context_window,
+        llm=llm,
+        memory_dir=memory_dir,
         memory_agent_name="verification",
-        memory=bool(llm and llm.agent_memory),
-        memory_store=build_notebook_store(llm, memory_dir),
     )
-    return VerificationAgent(
+    return build_session_agent(
+        VerificationAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
         context_window=context_window,
         rlm=rlm,
         llm=llm,
         tools=build_verification_tools(),
-        extra_capabilities=harness.build_capabilities(),
     )

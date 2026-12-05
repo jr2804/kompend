@@ -210,8 +210,12 @@ def extract_incremental(
     #: batch is recorded as failed instead of retried.
     retried_answers: set[str] = set()
     while pending:
-        # Without the unbatched texts there is no text grouping to recover:
-        # keep the batches the caller already packed.
+        # A unit larger than the payload budget is windowed before it is
+        # packed: ``_text_groups`` keeps an oversized text whole, and the send
+        # path refuses a prompt that does not fit (run c9e2ada9). Without the
+        # unbatched texts there is no text grouping to recover: keep the
+        # batches the caller already packed.
+        pending = _fit_texts(pending, _extract_payload_budget(compiler))
         groups = _text_groups(pending, _extract_payload_budget(compiler)) if texts is not None else [[batch] for batch in pending]
         #: Results that stand before this pass; the pass reports its batches on top of them.
         settled = len(results)
@@ -336,10 +340,10 @@ def extract_incremental(
                 if compiler._batch_tracker.should_stop():
                     return results, True
         except LLMContextOverflowError as exc:
-            if texts is None:
-                raise
             # Keep every completed batch and the history it built; re-plan
-            # only what this batch and the later ones cover.
+            # only what this batch and the later ones cover. A joined batch has
+            # no text boundaries left, but windowing it keeps every character,
+            # so both paths recover.
             pending = _replan_after_overflow(compiler, source, pending[extracted:], exc, history)
             continue
         if replan is not None:
@@ -444,14 +448,16 @@ def _replan_after_overflow(
     packed into: a joined batch has no text boundaries left to split on, so
     re-packing it could only hard-split the middle of a text.
 
-    Raises the original error when the provider named no limit or the window
-    is already at that limit - kompend cannot plan against an unknown limit,
-    and re-planning an unchanged budget would produce the same request.
+    A provider that named its limit lowers the window (``_clamp_window``); a
+    refusal that named none - or one whose limit is the window kompend already
+    plans against - halves the batch instead (``_shrink_extract_budget``),
+    because re-planning an unchanged budget would resend the identical
+    request. The original error is raised only at the chunk floor, where no
+    smaller request exists.
     """
     limit = exc.stated_limit
-    if limit is None:
-        raise exc
-    if not compiler._clamp_window(limit, reason=f"provider enforces {limit} tokens"):
+    clamped = limit is not None and compiler._clamp_window(limit, reason=f"provider enforces {limit} tokens")
+    if not clamped and _shrink_extract_budget(compiler, exc) is None:
         raise exc
     # The history the re-planned texts thread with travels on every request,
     # so the windowed texts are fit to the payload that leaves room for it.
@@ -542,6 +548,8 @@ def _size_cause(exc: BaseException | None, timeout_s: float) -> str:
     if exc is None:
         return f"exceeded what the model answers in {timeout_s:.0f}s"
     kind = classify_agent_failure(exc)
+    if kind is AgentFailureKind.CONTEXT_OVERFLOW:
+        return "did not fit the context window"
     if kind is AgentFailureKind.OUTPUT_LIMIT:
         return "ran past the answer reserve or the provider's output limit"
     if kind is AgentFailureKind.SCHEMA_MISMATCH:

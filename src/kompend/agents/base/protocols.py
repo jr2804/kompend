@@ -91,9 +91,14 @@ class RetryHost(Protocol):
     usage_tracker: UsageTracker | None
     #: Ceiling for one model request, in seconds.
     timeout: float
+    #: Resolved context window, ``None`` when the catalog is to decide.
+    context_window: int | None
 
     def _build_agent(self) -> Any:
         """Build (or rebuild) the pydantic-ai agent."""
+
+    def _estimate_prompt_tokens(self, messages: Sequence[ModelMessage]) -> int | None:
+        """Rough token count of a request payload, ``None`` when unknown."""
 
     def _transient_retries(self) -> int:
         """Configured whole-request retries after a transient failure."""

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Final
 
-from kompend.agents.agentic_harness import AgenticHarness
-from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase
 from kompend.agents.deps import PipelineAgentDeps
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import OverviewDeps
 from kompend.compilation.overview_tools import build_overview_tools
 from kompend.core.config._configs import LLMConfig, RlmConfig
@@ -63,20 +63,21 @@ def make_agentic_overview_agent(
 ) -> AgenticOverviewAgent:
     """Factory for :class:`AgenticOverviewAgent` with harness capabilities.
 
-    Uses :class:`AgenticHarness` for Memory + SlidingWindowCompaction +
+    The harness supplies Memory + SlidingWindowCompaction +
     ClampOversizedMessages. Retry budgets are split: ``retries`` governs
     tool-call retries; ``output_retries`` governs output-validation.
     """
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
-    harness = AgenticHarness(context_window=context_window)
-    return AgenticOverviewAgent(
+    harness = build_harness(context_window=context_window)
+    return build_session_agent(
+        AgenticOverviewAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
         context_window=context_window,
         rlm=rlm,
         llm=llm,
         tools=build_overview_tools(),
-        extra_capabilities=harness.build_capabilities(),
     )

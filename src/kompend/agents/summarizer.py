@@ -14,10 +14,9 @@ from typing import ClassVar, Final
 
 from pydantic_ai import UsageLimits
 
-from kompend.agents.agentic_harness import AgenticHarness
-from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import DEFAULT_HEADROOM_FRAC, DEFAULT_SESSION_OVERHEAD, UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import SummarizerDeps
-from kompend.agents.vault_memory import build_notebook_store
 from kompend.compilation.summarizer_tools import build_summarizer_tools
 from kompend.core.config._configs import LLMConfig, RlmConfig
 from kompend.core.templates import get_template_loader
@@ -68,8 +67,8 @@ class SummarizerAgent(KompendAgentBase[str, SummarizerDeps]):
         deps: SummarizerDeps,
         *,
         requests_per_node: int | None = None,
-        headroom_frac: float = 1.1,
-        session_overhead: int = 2,
+        headroom_frac: float = DEFAULT_HEADROOM_FRAC,
+        session_overhead: int = DEFAULT_SESSION_OVERHEAD,
     ) -> UsageLimits | None:
         """Honest request budget for one tree session.
 
@@ -142,45 +141,43 @@ def make_summarizer_agent(
     is attached. The tool session (the default) stays available for probes and
     for models that batch windows well.
     """
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
     if direct:
         # No tools, so nothing for the notebook or the discipline reminder to
         # serve: compaction and the answer guard are all a one-shot call needs.
-        direct_harness = AgenticHarness(context_window=context_window)
-        return DirectSummarizerAgent(
+        direct_harness = build_harness(context_window=context_window)
+        return build_session_agent(
+            DirectSummarizerAgent,
             model_string=model_string,
+            harness=direct_harness,
             timeout=timeout,
-            skills=skills or {},
-            retries=agent_retries,
+            skills=skills,
+            retries=retries,
+            output_retries=output_retries,
             context_window=context_window,
             rlm=rlm,
             llm=llm,
             requests_per_node=requests_per_node,
-            extra_capabilities=list(direct_harness.build_capabilities()),
         )
-    memory_store = build_notebook_store(llm, memory_dir)
     reminder = _loader.render("chunking/summarizer_reminder.md.j2").strip()
-    harness = AgenticHarness(
+    harness = build_harness(
         context_window=context_window,
+        llm=llm,
+        memory_dir=memory_dir,
         memory_agent_name="summarizer",
-        memory=bool(llm and llm.agent_memory),
-        memory_store=memory_store,
         reminder_content=reminder or None,
         reminder_interval=_REMINDER_INTERVAL,
     )
-    return SummarizerAgent(
+    return build_session_agent(
+        SummarizerAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
         context_window=context_window,
-        requests_per_node=requests_per_node,
         rlm=rlm,
         llm=llm,
+        requests_per_node=requests_per_node,
         tools=build_summarizer_tools(),
-        # The summarizer sends the largest requests this project makes to the
-        # smallest models. The answer-budget guard is no longer added here: it
-        # now lives in ``KompendAgentBase._build_agent`` for every agent, so
-        # this list carries only what is specific to the tool session.
-        extra_capabilities=list(harness.build_capabilities()),
     )

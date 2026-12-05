@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock
 
 import pytest
 from pydantic_ai import Agent
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
 from pydantic_ai_harness.compaction import (
     CompactOnRequest,
     ContextUsageMeasuredEvent,
@@ -20,6 +21,7 @@ from kompend.agents.context_manager import GrowthGatedCompaction
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.core.config import CompactionConfig, ContextManagerPreset, ReasoningEffort
 from kompend.core.config._configs import LLMConfig, LlmDataFormat
+from kompend.llm.request_budget import chars_to_tokens
 from kompend.llm.usage import UsageTracker
 
 
@@ -288,6 +290,21 @@ class TestConfigDrivenDefaults:
 
     def test_output_ceiling_needs_a_window(self) -> None:
         assert self._agent(llm=LLMConfig())._output_ceiling([]) is None
+
+    def test_prompt_estimate_is_priced_with_the_shared_converter(self) -> None:
+        """The prompt estimate is `chars_to_tokens`: a configured density above the
+        floor is clamped, and an agent without a config group sizes with the floor —
+        never with a private ratio.
+        """
+        messages = [ModelRequest(parts=[UserPromptPart(content="x" * 1000)])]
+        payload_chars = len(ModelMessagesTypeAdapter.dump_json(cast(list[Any], messages)))
+
+        clamped = self._agent(llm=LLMConfig(default_chars_per_token=8.0))._estimate_prompt_tokens(messages)
+        assert clamped == chars_to_tokens(payload_chars, chars_per_token=8.0)
+        assert clamped > payload_chars // 4
+
+        bare = self._agent()._estimate_prompt_tokens(messages)
+        assert bare == chars_to_tokens(payload_chars)
 
     def test_defaults_without_config(self) -> None:
         agent = self._agent()

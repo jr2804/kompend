@@ -13,10 +13,9 @@ from typing import ClassVar, Final
 
 from pydantic_ai import UsageLimits
 
-from kompend.agents.agentic_harness import AgenticHarness
-from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import DEFAULT_HEADROOM_FRAC, DEFAULT_SESSION_OVERHEAD, UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, KompendAgentBase
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import DistillAgentDeps
-from kompend.agents.vault_memory import build_notebook_store
 from kompend.compilation.distill_tools import build_distill_tools
 from kompend.core.config._configs import LLMConfig, RlmConfig
 
@@ -48,8 +47,8 @@ class DistillAgent(KompendAgentBase[str, DistillAgentDeps]):
         deps: DistillAgentDeps,
         *,
         requests_per_group: int | None = None,
-        headroom_frac: float = 1.1,
-        session_overhead: int = 2,
+        headroom_frac: float = DEFAULT_HEADROOM_FRAC,
+        session_overhead: int = DEFAULT_SESSION_OVERHEAD,
     ) -> UsageLimits | None:
         """Honest request budget for one multi-group distill session.
 
@@ -103,22 +102,23 @@ def make_distill_agent(
     persists under ``memory_dir/distill/`` when ``llm.memory_store``
     is ``vault``.
     """
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
-    harness = AgenticHarness(
+    harness = build_harness(
         context_window=context_window,
+        llm=llm,
+        memory_dir=memory_dir,
         memory_agent_name="distill",
-        memory=bool(llm and llm.agent_memory),
-        memory_store=build_notebook_store(llm, memory_dir),
     )
-    return DistillAgent(
+    return build_session_agent(
+        DistillAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
         context_window=context_window,
-        requests_per_group=requests_per_group,
         rlm=rlm,
         llm=llm,
+        requests_per_group=requests_per_group,
         tools=build_distill_tools(),
-        extra_capabilities=harness.build_capabilities(),
     )

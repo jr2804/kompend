@@ -30,15 +30,14 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Final
 
-from kompend.agents.agentic_harness import AgenticHarness
 from kompend.agents.base import (
     RLM_CONTEXT_PLACEHOLDER,
     UNSET_RETRIES,
     UNSET_TIMEOUT,
     AgentSpec,
     KompendAgentBase,
-    resolve_retry_budget,
 )
+from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import QueryAgentDeps, QuerySearchProtocol
 from kompend.compilation.query_tools import build_query_tools
 from kompend.core.config import ReasoningEffort
@@ -113,18 +112,19 @@ def make_query_agent(
     The session always runs on :class:`AgenticHarness` capabilities, so a
     tool-using follow-up gets compaction and step persistence for free.
     """
-    agent_retries = resolve_retry_budget(llm, retries=retries, output_retries=output_retries)
-    harness = AgenticHarness(context_window=context_window)
-    return QueryAgent(
+    harness = build_harness(context_window=context_window)
+    return build_session_agent(
+        QueryAgent,
         model_string=model_string,
+        harness=harness,
         timeout=timeout,
-        skills=skills or {},
-        retries=agent_retries,
+        skills=skills,
+        retries=retries,
+        output_retries=output_retries,
         context_window=context_window,
-        reasoning_effort=reasoning_effort,
         rlm=rlm,
-        rlm_context_field=rlm_context_field,
         llm=llm,
+        reasoning_effort=reasoning_effort,
+        rlm_context_field=rlm_context_field,
         tools=build_query_tools() if retriever is not None else [],
-        extra_capabilities=harness.build_capabilities(),
     )

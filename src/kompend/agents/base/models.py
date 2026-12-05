@@ -25,9 +25,9 @@ from pydantic_ai.settings import ModelSettings
 
 from kompend.agents.base.protocols import ModelHost
 from kompend.agents.kompend_model import KompendModel
-from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN
 from kompend.llm.models import build_model, resolve_model_limits
 from kompend.llm.reasoning import describe_wire, detect_backend, wire_for
+from kompend.llm.request_budget import chars_to_tokens
 from kompend.llm.user_providers import explicit_reasoning_effort
 from kompend.logging import get_logger
 
@@ -37,11 +37,6 @@ _CEILING_MARGIN_FRACTION: float = 0.05
 
 #: Floor for that margin, in tokens.
 _CEILING_MARGIN_MIN: int = 256
-
-#: Chars-per-token used when the agent has no ``compile.llm`` config group.
-#: The shared pessimistic bound, not the harness's 4: an agent without a
-#: config group must not size its payload optimistically.
-_FALLBACK_CHARS_PER_TOKEN: float = CONSERVATIVE_CHARS_PER_TOKEN
 
 
 #: ``(model_string, resolved setting)`` pairs already reported this process.
@@ -129,8 +124,9 @@ def estimate_prompt_tokens(agent: ModelHost, messages: Sequence[ModelMessage]) -
     """Rough token count of the request payload, ``None`` when unknown.
 
     An estimate of zero is not an answer, so an unknown size is reported as
-    ``None`` and the caller skips the ceiling — the request itself is still
-    made (the estimate is a sizing aid, not a gate).
+    ``None`` and the caller skips both the ceiling and the input-fit gate —
+    the request itself is still made, and the provider's own rejection is the
+    backstop.
     """
     try:
         payload = ModelMessagesTypeAdapter.dump_json(list(messages))
@@ -139,8 +135,11 @@ def estimate_prompt_tokens(agent: ModelHost, messages: Sequence[ModelMessage]) -
         # ``ValueError``-derived serialization errors; anything else is a bug.
         logger.debug("Prompt size is unknown (%s): %s", type(exc).__name__, exc)
         return None
-    chars_per_token = agent.llm.default_chars_per_token if agent.llm is not None else _FALLBACK_CHARS_PER_TOKEN
-    return max(1, int(len(payload) / chars_per_token))
+    # No config group → ``chars_to_tokens`` falls back to the shared pessimistic
+    # bound, never the harness's 4: an agent without a config group must not size
+    # its payload optimistically.
+    chars_per_token = agent.llm.default_chars_per_token if agent.llm is not None else None
+    return chars_to_tokens(len(payload), chars_per_token=chars_per_token)
 
 
 def model_max_output(agent: ModelHost) -> int | None:

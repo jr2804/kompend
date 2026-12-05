@@ -74,6 +74,8 @@ from kompend.agents.base.models import (
     output_ceiling,
 )
 from kompend.agents.base.retries import (
+    DEFAULT_HEADROOM_FRAC,
+    DEFAULT_SESSION_OVERHEAD,
     failure,
     invoke_agent,
     retry_requests,
@@ -491,8 +493,8 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         *,
         units: int,
         per_unit: int,
-        headroom_frac: float = 1.1,
-        session_overhead: int = 2,
+        headroom_frac: float = DEFAULT_HEADROOM_FRAC,
+        session_overhead: int = DEFAULT_SESSION_OVERHEAD,
     ) -> UsageLimits | None:
         """Delegate to :func:`kompend.agents.base.retries.session_limits`.
 
