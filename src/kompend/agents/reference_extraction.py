@@ -43,3 +43,8 @@ class ReferenceExtractionAgent(KompendAgentBase[ReferenceExtractionOutput, Pipel
     """
 
     spec: ClassVar[AgentSpec | None] = SPEC
+
+    #: Each call sends one window of reference text and carries no thread, so
+    #: the request *is* the payload: it is sized against the window by
+    #: ``flows/references.py``, and a compaction pass has nothing to fold.
+    auto_compaction: ClassVar[bool] = False

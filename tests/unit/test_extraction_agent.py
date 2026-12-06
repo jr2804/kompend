@@ -16,6 +16,7 @@ import pytest
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.extraction import ExtractionAgent
 from kompend.compilation.schema import Concept, Entity, ExtractionOutput, Finding, LLMOutputError
+from kompend.core.config._configs import ContextManagerPreset
 
 
 class TestExtractionAgentConstruction:
@@ -25,6 +26,33 @@ class TestExtractionAgentConstruction:
         assert ExtractionAgent.template_name == "extraction_prompt.md.j2"
         assert ExtractionAgent.system_template_name == "extraction_system.md.j2"
         assert agent.result_type is ExtractionOutput
+
+    def test_the_batch_request_is_never_compacted(self) -> None:
+        """The batch is the request, so a summarising tier cannot shrink it.
+
+        Compaction would spend one summariser call per batch and still keep
+        the batch over its target; the compilation layer folds the threaded
+        history itself.
+        """
+        agent = ExtractionAgent(
+            model_string="ollama/gpt-oss:20b",
+            context_manager=ContextManagerPreset.DEFAULT,
+            context_window=64000,
+        )
+        agent._apply_config_defaults()
+
+        assert agent.context_manager is False
+
+    def test_the_batch_request_keeps_the_usage_gauge(self) -> None:
+        """No compaction capability, but the density measurement still runs."""
+        agent = ExtractionAgent(model_string="ollama/gpt-oss:20b", context_window=64000)
+        agent.usage_tracker = MagicMock()
+
+        names = [type(cap).__name__ for cap in agent._build_agent().root_capability.capabilities]
+
+        assert "ReportContextUsage" in names
+        assert "UsageGauge" in names
+        assert not any("Compaction" in name for name in names)
 
     def test_constructs_with_model_string(self) -> None:
         # Use a real model string; the underlying pydantic_ai.Agent only

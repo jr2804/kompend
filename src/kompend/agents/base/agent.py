@@ -203,6 +203,12 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     #: natural break is worth more than a fold at a token threshold. The tool
     #: delegates to the same growth-gated stack the automatic path uses.
     compact_on_request: ClassVar[bool] = False
+    #: ``False`` for an agent whose request *is* the payload - one batch, one
+    #: node: a summarising tier cannot shrink the request below itself, so it
+    #: would spend a summariser call per request and still leave the history
+    #: over its target. Such an agent folds its own thread and runs without
+    #: the context capability.
+    auto_compaction: ClassVar[bool] = True
     #: Optional model factory for agents whose model is not a chat model
     #: (the decision sidecar speaks the SystemOne protocol). ``None`` uses
     #: :func:`kompend.llm.models.build_model`.
@@ -484,6 +490,10 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             self.retries = _DEFAULT_RETRIES
         if self.context_manager is None:
             self.context_manager = False
+        if not self.auto_compaction:
+            # The request is the payload; compaction can only re-summarise
+            # what it cannot drop, and the agent folds its own thread.
+            self.context_manager = False
         if self.compaction is None:
             self.compaction = CompactionConfig()
         if self.delta_retry_enabled is None:
@@ -628,14 +638,16 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             on_request = self._resolve_compact_on_request(capability)
             if on_request is not None:
                 capabilities.append(on_request)
-            if self.usage_tracker is not None:
-                # The gauge measures against the same (possibly capped) window
-                # the compaction capability triggers on - reporting the model's
-                # raw window would understate how full the context really is.
-                # ``ReportContextUsage`` emits a measurement per request;
-                # ``UsageGauge`` subscribes to it and feeds the tracker.
-                capabilities.append(ReportContextUsage(context_window=self.context_window))
-                capabilities.append(UsageGauge(self._on_usage_update))
+        if self.usage_tracker is not None:
+            # The gauge measures against the same (possibly capped) window
+            # the compaction capability triggers on - reporting the model's
+            # raw window would understate how full the context really is.
+            # ``ReportContextUsage`` emits a measurement per request;
+            # ``UsageGauge`` subscribes to it and feeds the tracker. It runs
+            # without a compaction capability: an agent that folds its own
+            # thread still needs its density measured.
+            capabilities.append(ReportContextUsage(context_window=self.context_window))
+            capabilities.append(UsageGauge(self._on_usage_update))
         if self.delta_retry_enabled and type(self).supports_delta_retry:
             capabilities.append(self._make_delta_retry_hook())
         rlm_capability = self._resolve_rlm_capability(top_model)

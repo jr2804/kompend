@@ -83,10 +83,10 @@ The base class provides:
   budget is dropped (never the pin, never half a tool call/return pair); a
   history the tiers cannot shrink loses its largest turn, named in the log.
   The current request is owned by `RequestBudget`, never the history cap: if alone over budget it raises typed `context_overflow` for the caller to re-plan. The summarizer and its optional relevance judge run on nested agents the pre-send gate cannot see: each refuses an input above the usable window (`UnexpectedModelBehavior`: tier skipped, nothing cropped) and caps its own bounds by the window it runs against. `compaction.judge` overrides `[decision]`; an unbuildable judge is logged and its tier skipped.
-  Never add a path that skips the pin, crops instead of folding, or fires on
-  message count alone.
-  `compact_on_request: ClassVar[bool]` (default `False`) adds
-  model-triggered `CompactOnRequest` for history-threading agents only.
+  Never add a path that skips the pin, crops instead of folding, or fires on message count alone.
+  `compact_on_request: ClassVar[bool]` adds model-triggered `CompactOnRequest`
+  for history-threading agents; `auto_compaction = False` (extraction) drops
+  the capability - a request that is the payload cannot be shrunk by it.
 - **RLM (code exploration)** — `RLMCapability` (`rlm.py`, optional
   `[rlm]` extra) attaches from the `compile.llm.rlm` group (`RlmConfig`;
   `enable` is the only switch; explicit fields override the preset

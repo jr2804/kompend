@@ -247,6 +247,9 @@ def test_agent_receives_configured_limits(flow_env: Callable[[FakeAgent], FakeSt
     # The salvage hook is a class-level opt-in of the agent, not a
     # constructor argument (the reference agent enables it).
     assert ReferenceExtractionAgent.supports_delta_retry is True
+    # One window per call with no thread: the request is the payload, so the
+    # compaction tier has nothing to fold and must not run.
+    assert ReferenceExtractionAgent.auto_compaction is False
 
 
 def test_agent_retry_budget_comes_from_the_config(
