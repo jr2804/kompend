@@ -1158,11 +1158,11 @@ class TestEnginesWiring:
     def test_a_probed_engine_reaches_the_constraints_unvalidated(self) -> None:
         """A format-scoped engine is a host fact, not a config name.
 
-        parsecraft's ``routing.engines`` key only knows the backend-level
-        ``required_engine`` ids, so a name like ``libreoffice`` cannot be
-        written there - but the liteparse backend needs it to read an office
-        file. The probed set joins the constraints without that validation,
-        the way parsecraft's own CLI puts it in.
+        A format-scoped engine like ``libreoffice`` is a host fact: the
+        liteparse backend needs it to read an office file, whether or not the
+        running parsecraft version accepts it in ``routing.engines``. The
+        probed set joins the constraints without config validation, the way
+        parsecraft's own CLI puts it in.
         """
         routing = _routing_module()
         config = routing.load_parsecraft_config([])
@@ -1189,7 +1189,7 @@ class TestEnginesWiring:
         parsecraft as written, so the ConfigError still names the key.
         """
         routing = _routing_module()
-        config = _routing(engines=["libreoffice"])
+        config = _routing(engines=["not-a-real-engine"])
         environment = EnvironmentInfo(engines=frozenset({"libreoffice"}))
         with pytest.raises(ConfigError, match="engines"):
             routing.constraints_for(config, environment, formats={"text/markdown"})

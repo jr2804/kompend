@@ -17,11 +17,11 @@ Two rules shape it:
   identity is derived from: a probe result must not look like a configured
   routing change, or every vault would re-parse whenever the local machine
   happens to gain a tool. The probed engine set joins the constraints
-  unvalidated, the way parsecraft's own CLI puts it in: the
-  ``routing.engines`` key only knows the backend-level ``required_engine``
-  ids, while a backend may also need an engine per format (liteparse reads
-  an office file through LibreOffice). A written engine list still reaches
-  parsecraft as written, so a name it does not know stays a config error.
+  unvalidated, the way parsecraft's own CLI puts it in: a backend may need
+  an engine per format (liteparse reads an office file through LibreOffice),
+  so the probe's set is not restricted to the ids a config file may name.
+  A written engine list still reaches parsecraft as written, so a name it
+  does not know stays a config error.
 * **kompend's one policy value stays a default, not a fork.** A wiki build is
   best-effort extraction, so the fallback depth is 3 (``max_passes``) rather
   than parsecraft's fail-loud 1. It is injected at the default layer, so a user
@@ -176,11 +176,10 @@ def constraints_for(
       as written. The written list is what parsecraft validates, so a name it
       does not know stays a config error. The probed set is a host fact and
       joins the constraints unvalidated — the way parsecraft's own CLI puts it
-      in (``constraints_from_environment``). A format-scoped engine has to
+      in (``constraints_from_environment``). A format-scoped engine can
       arrive this way: the liteparse backend needs LibreOffice to read an
-      office file, and ``libreoffice`` is not in the vocabulary of the
-      ``routing.engines`` key, whose accepted names are the backend-level
-      ``required_engine`` ids alone.
+      office file, and the probe's set does not have to be restricted to the
+      ids a config file may name.
     * ``allow_ocr`` is ``None`` when unwritten and ``routing_constraints``
       omits it rather than deriving it, leaving ``RoutingConstraints``' own
       ``True``.

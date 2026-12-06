@@ -84,10 +84,10 @@ unwritten. Two of them are load-bearing, not cosmetic:
   (the unwritten default) would silently disable `pandoc` and the tesseract OCR
   backend on a host that has them.
 - The probed engine set joins the constraints unvalidated, the way parsecraft's
-  own CLI puts it in (`constraints_from_environment`). The `routing.engines` key
-  only knows the backend-level `required_engine` ids, while a backend may need
-  an engine per format: liteparse reads an office file through LibreOffice.
-  A *configured* `routing.engines` still reaches parsecraft as written, so a
+  own CLI puts it in (`constraints_from_environment`). A backend may need an
+  engine per format (liteparse reads an office file through LibreOffice), so
+  the probe's set is not restricted to the ids a config file may name. A
+  *configured* `routing.engines` still reaches parsecraft as written, so a
   name it does not know keeps raising parsecraft's own error.
 - `allow_ocr` is `None` when unwritten, and `RoutingSettings.routing_constraints`
   omits the kwarg rather than deriving it, so `RoutingConstraints`' own `True`
