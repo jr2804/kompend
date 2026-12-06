@@ -157,7 +157,7 @@ merging and an optional iterative WiCER refinement loop.
   source's _texts_ for the rest, windowing every pending text against the
   payload budget before it packs (`_fit_texts`) so a joined batch never has to
   be re-sent whole and no text is extracted twice. A limit the window cannot
-  move to halves the payload (`_shrink_extract_budget`) instead of raising;
+  move to halves the payload (`_shrink_extract_budget`), failing text included;
   only the chunk floor ends the run.
 - **A request the model cannot answer inside its timeout lowers the batch.**
   A `TRANSIENT` (timeout) or `EMPTY_ANSWER` failure at a size the window

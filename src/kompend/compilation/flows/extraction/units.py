@@ -206,9 +206,11 @@ def extract_incremental(
     compiler._extract_char_cap = None
     agent: ExtractionAgent | None = None
     pending, results, history = _seed_incremental_state(compiler, source, batches_list, texts, compaction_threshold, chars_per_token)
-    #: Text hashes whose answer already misbehaved once; the second time the
-    #: batch is recorded as failed instead of retried.
-    retried_answers: set[str] = set()
+    #: (text hash, cap) pairs whose answer already misbehaved once; the
+    #: second time at the same size the batch is halved. The cap is part of
+    #: the key because a halved batch is a different request: it gets its own
+    #: same-size retry before it is halved again.
+    retried_answers: set[tuple[str, int]] = set()
     while pending:
         # A unit larger than the payload budget is windowed before it is
         # packed: ``_text_groups`` keeps an oversized text whole, and the send
@@ -301,7 +303,7 @@ def extract_incremental(
                     # the batch and retry the texts this batch and the later
                     # ones carried - nothing is dropped and nothing is
                     # recorded as failed until the cap reaches the floor.
-                    if kind in _SIZE_REMEDIES and _shrink_extract_budget(compiler, exc) is not None:
+                    if kind in _SIZE_REMEDIES and _shrink_extract_budget(compiler, exc, failing_chars=len(combined)) is not None:
                         replan = pending[extracted:] if texts is not None else [combined, *(g[0] for g in groups[extracted + 1 :])]
                         break
                     # An answer that ran past the bound or missed the schema
@@ -310,6 +312,7 @@ def extract_incremental(
                     # identical overrun is evidence about the batch, so the cap
                     # halves and the text is still extracted (run 0c881fc1).
                     batch_hash = extract_deps[CacheDeps.SOURCE_TEXT]
+                    retry_key = (batch_hash, _extract_char_budget(compiler))
                     if kind in _ANSWER_RETRIES:
                         replan = _answer_retry_plan(
                             compiler,
@@ -330,7 +333,7 @@ def extract_incremental(
                         stage="extraction:incremental",
                         unit=f"{source}:{batch_idx}",
                         exc=exc,
-                        attempts=2 if batch_hash in retried_answers else 1,
+                        attempts=2 if retry_key in retried_answers else 1,
                     )
                     compiler._batch_tracker.record(failed=True)
                     results.append(None)
@@ -364,7 +367,7 @@ def _answer_retry_plan(
     batch_idx: int,
     exc: BaseException,
     batch_hash: str,
-    retried: set[str],
+    retried: set[tuple[str, int]],
     texts: list[str] | None,
     pending: list[str],
     extracted: int,
@@ -379,12 +382,17 @@ def _answer_retry_plan(
     halves and the text is extracted at the smaller size instead of being
     recorded lost (run 0c881fc1: batch 34 of 26253-j30 answered 55 234
     characters twice and was dropped, losing that text from the wiki).
+    The retry budget is keyed by the text *and* the cap it was sent at, so a
+    halved batch gets its own same-size retry instead of inheriting the
+    verdict on the size that already failed.
+
     ``None`` means the cap is already at the chunk floor and the failure is
     real.
     """
     remainder = pending[extracted:] if texts is not None else [combined, *(g[0] for g in groups[extracted + 1 :])]
-    if batch_hash not in retried:
-        retried.add(batch_hash)
+    retry_key = (batch_hash, _extract_char_budget(compiler))
+    if retry_key not in retried:
+        retried.add(retry_key)
         logger.info(
             "TwoPhase: retrying '%s' batch %d at the same size - the last answer %s",
             source,
@@ -392,7 +400,7 @@ def _answer_retry_plan(
             _size_cause(exc, compiler._timeout),
         )
         return remainder
-    if _shrink_extract_budget(compiler, exc) is None:
+    if _shrink_extract_budget(compiler, exc, failing_chars=len(combined)) is None:
         return None
     logger.info(
         "TwoPhase: '%s' batch %d overran twice at the same size - halving",
@@ -457,7 +465,7 @@ def _replan_after_overflow(
     """
     limit = exc.stated_limit
     clamped = limit is not None and compiler._clamp_window(limit, reason=f"provider enforces {limit} tokens")
-    if not clamped and _shrink_extract_budget(compiler, exc) is None:
+    if not clamped and _shrink_extract_budget(compiler, exc, failing_chars=len(texts[0]) if texts else None) is None:
         raise exc
     # The history the re-planned texts thread with travels on every request,
     # so the windowed texts are fit to the payload that leaves room for it.
@@ -514,7 +522,12 @@ def _text_groups(texts: list[str], char_budget: int) -> list[list[str]]:
     return groups
 
 
-def _shrink_extract_budget(compiler: TwoPhaseRuntime, exc: BaseException | None = None) -> int | None:
+def _shrink_extract_budget(
+    compiler: TwoPhaseRuntime,
+    exc: BaseException | None = None,
+    *,
+    failing_chars: int | None = None,
+) -> int | None:
     """Halve the extraction batch cap after a request the model could not answer.
 
     The model could not turn the batch into output inside
@@ -525,6 +538,9 @@ def _shrink_extract_budget(compiler: TwoPhaseRuntime, exc: BaseException | None 
     rest of the run so the next batches start at a size that works instead
     of re-measuring the same failure.
 
+    ``failing_chars`` is the size of the unit that failed. The new cap never
+    exceeds half of it, so a batch smaller than the cap still shrinks.
+
     Returns the new cap in characters, or ``None`` when the cap is already at
     the chunk floor (the request is as small as a unit of work can be, so the
     failure is real and the caller records it).
@@ -533,7 +549,13 @@ def _shrink_extract_budget(compiler: TwoPhaseRuntime, exc: BaseException | None 
     current = _extract_char_budget(compiler)
     if current <= floor:
         return None
-    new_cap = max(floor, current // 2)
+    # A cap that stays above the batch that failed changes nothing: halving
+    # it would re-send the identical text. Half of what actually failed
+    # always shrinks the next attempt.
+    new_cap = current // 2
+    if failing_chars is not None:
+        new_cap = min(new_cap, max(floor, failing_chars // 2))
+    new_cap = max(floor, new_cap)
     compiler._extract_char_cap = new_cap
     logger.info(
         "TwoPhase: halving the extraction batch to %d chars - the last request %s",

@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.exceptions import OutputTokenLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 
 from kompend.agents.failure import EmptyAnswerError
@@ -1060,7 +1061,11 @@ class TestAdaptiveBatchSize:
 
         assert stopped is False
         assert attempts[0] == attempts[1], "the first overrun is retried at the same size"
-        assert units_module._extract_char_budget(compiler) == before // 2
+        halved = units_module._extract_char_budget(compiler)
+        assert halved <= before // 2
+        # Halving the cap is only a smaller request when it ends below the
+        # batch that failed.
+        assert halved < attempts[0]
         assert sum(len(result.summary) for result in results if result is not None) == sum(len(text) for text in texts)
         assert compiler._batch_tracker.failed == 0
         assert "overran twice at the same size - halving" in caplog.text
@@ -1285,6 +1290,53 @@ class TestExtractionFailurePolicy:
                 raise exc
 
         monkeypatch.setattr(units_module, "ExtractionAgent", _FailingAgent)
+
+
+class TestHalvingTargetsTheFailingBatch:
+    """Halving the cap is only a smaller request if it ends below the batch.
+
+    A cap that stays above the failing batch re-sends the identical text.
+    The cap also halves what actually failed, and a genuinely smaller
+    re-split is a new request that gets its own same-size retry instead of
+    being halved again on its first failure.
+    """
+
+    def test_the_cap_ends_below_the_batch_that_failed(self) -> None:
+        compiler = _make_big_window_compiler()
+        failing = units_module._extract_char_budget(compiler) // 4
+
+        new_cap = units_module._shrink_extract_budget(compiler, failing_chars=failing)
+
+        assert new_cap is not None
+        assert new_cap <= max(1, failing // 2)
+        assert units_module._extract_char_budget(compiler) == new_cap
+
+    def test_a_halved_batch_gets_its_own_same_size_retry(self) -> None:
+        text = "b" * 1_000
+        compiler = _make_big_window_compiler()
+        retried: set[tuple[str, int]] = set()
+
+        def overrun() -> list[str] | None:
+            return units_module._answer_retry_plan(
+                compiler,
+                source="s.md",
+                batch_idx=45,
+                exc=OutputTokenLimitExceeded("the answer was cut at the provider limit"),
+                batch_hash="h",
+                retried=retried,
+                texts=None,
+                pending=[text],
+                extracted=0,
+                combined=text,
+                groups=[[text]],
+            )
+
+        assert overrun() is not None  # first overrun: same size
+        cap_before = units_module._extract_char_budget(compiler)
+        assert overrun() is not None  # second overrun: the cap halves
+        assert units_module._extract_char_budget(compiler) < cap_before
+        assert overrun() is not None  # the smaller request starts its own count
+        assert len(retried) == 2
 
 
 def _schema_failure() -> BaseException:
