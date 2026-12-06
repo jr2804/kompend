@@ -177,8 +177,9 @@ flowchart LR
 ```
 
 Counts convert between tokens and characters through one shared ratio
-(`kompend.core.text.density`, 2.5 chars/token conservative) so the planner,
-the compaction triggers and the log figures can never disagree.
+(`kompend.core.text.density`, 2.5 chars/token conservative), tightened to
+the rate the run itself measures once it has samples, so the planner, the
+compaction triggers and the log figures can never disagree.
 
 When a provider rejects an oversized request *with a stated limit*, the
 window is lowered — one-way for the run — and the stage re-plans against the

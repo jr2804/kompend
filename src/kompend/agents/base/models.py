@@ -27,7 +27,7 @@ from kompend.agents.base.protocols import ModelHost
 from kompend.agents.kompend_model import KompendModel
 from kompend.llm.models import build_model, resolve_model_limits
 from kompend.llm.reasoning import describe_wire, detect_backend, wire_for
-from kompend.llm.request_budget import chars_to_tokens
+from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 from kompend.llm.user_providers import explicit_reasoning_effort
 from kompend.logging import get_logger
 
@@ -137,9 +137,12 @@ def estimate_prompt_tokens(agent: ModelHost, messages: Sequence[ModelMessage]) -
         return None
     # No config group → ``chars_to_tokens`` falls back to the shared pessimistic
     # bound, never the harness's 4: an agent without a config group must not size
-    # its payload optimistically.
-    chars_per_token = agent.llm.default_chars_per_token if agent.llm is not None else None
-    return chars_to_tokens(len(payload), chars_per_token=chars_per_token)
+    # its payload optimistically. With a config group and enough measured
+    # samples, the run's own density replaces the floor.
+    if agent.llm is None:
+        return chars_to_tokens(len(payload))
+    density = calibrated_density_for(agent.llm, agent.usage_tracker, agent.model_string)
+    return chars_to_tokens(len(payload), chars_per_token=density)
 
 
 def model_max_output(agent: ModelHost) -> int | None:

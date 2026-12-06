@@ -39,7 +39,7 @@ from kompend.core.paths import rel_to_vault
 from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
-from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget, chars_to_tokens
+from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget, calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
 #: System-prompt template of the reference extraction agent. Its rendered
@@ -325,10 +325,9 @@ def _reference_char_budget(compiler: TwoPhaseRuntime) -> int:
 
     Two bounds apply and the smaller one wins:
 
-    1. *Context* — the discovered context window minus the measured system
+    1. *Context* - the discovered context window minus the estimated system
        prompt, the reserved output and the shared context safety margin.
-       Without it a large section overflowed as ``request (236320 tokens)
-       exceeds the available context size (65536 tokens)``.
+       Without it a large section can exceed the provider's window.
     2. *Output* — the output ceiling divided by
        :data:`_REFERENCE_JSON_EXPANSION`. The parsed reference list
        repeats the raw citation text, so a window whose references do not
@@ -339,8 +338,12 @@ def _reference_char_budget(compiler: TwoPhaseRuntime) -> int:
     :class:`~kompend.llm.request_budget.RequestBudget`, so this stage sizes
     itself the same way every other stage does.
     """
-    cw = compiler._context_window  # noqa: SLF001 — flow/runtime contract
-    chars_per_token = compiler._config.llm.default_chars_per_token  # noqa: SLF001
+    cw = compiler._context_window  # noqa: SLF001 - flow/runtime contract
+    chars_per_token = calibrated_density_for(  # noqa: SLF001
+        compiler._config.llm,
+        compiler._usage_tracker,
+        compiler._model or "",
+    )
     sys_tokens = _reference_system_tokens(chars_per_token)
     out_tokens = _reference_answer_tokens(compiler)
     budget = RequestBudget(

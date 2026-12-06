@@ -136,7 +136,11 @@ Two reasons it is not simply "whatever the measured overhead leaves free":
    with it, so a planned request cannot arrive over the window. A configured
    value above 2.5 is clamped to it (`sizing_density`), so configuration can
    widen the margin but never undo the guarantee; a lower value is honoured
-   and widens the margin at the cost of more requests.
+   and widens the margin at the cost of more requests. Once the run has
+   `density_min_samples` of its own prompts, `calibrated_density_for`
+   replaces the floor with the rate actually measured, never looser than
+   the floor: a model that packs fewer characters into a token gets
+   proportionally smaller batches instead of an over-filled request.
 
 The margin never crops content — the content budget shrinks, so the work
 splits across more batches or segments.

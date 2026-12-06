@@ -41,7 +41,7 @@ from kompend.core.models.enums import CacheDeps
 from kompend.core.text.windows import split_text_windows
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
 from kompend.llm.format import encode_payload
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for, sizing_density
+from kompend.llm.request_budget import RequestBudget, calibrated_density_for
 from kompend.logging import get_logger
 
 #: Failure kinds that say "this request was too much to answer", not "this
@@ -200,10 +200,12 @@ def extract_incremental(
     ones included) so the bar moves with the work.
     """
     compaction_threshold = _digest_thread_tokens(compiler)
-    chars_per_token = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
+    chars_per_token = _runtime_density(compiler)
     # A size correction is evidence about one source, relearned per document:
     # a single transient timeout must not halve every later request in the run.
-    compiler._extract_char_cap = None
+    # The starting cap is what the run's measured density allows, held for the
+    # whole source so repacking never drifts under its own feet.
+    compiler._extract_char_cap = _extract_window_chars(compiler)
     agent: ExtractionAgent | None = None
     pending, results, history = _seed_incremental_state(compiler, source, batches_list, texts, compaction_threshold, chars_per_token)
     #: (text hash, cap) pairs whose answer already misbehaved once; the
@@ -225,6 +227,8 @@ def extract_incremental(
         #: Texts still to extract after the batch cap was halved. ``None``
         #: means this pass finished normally.
         replan: list[str] | None = None
+        #: Size of the batch the provider refused, so the cap halves below it.
+        failed_size: int | None = None
         try:
             for group in groups:
                 combined = "\n\n".join(group)
@@ -295,6 +299,7 @@ def extract_incremental(
                     # The batch did not fit the provider's window. The re-plan
                     # below lowers the window and splits the remaining texts -
                     # the error carries the limit the provider named.
+                    failed_size = len(combined)
                     raise
                 except Exception as exc:  # classified into the failure vocabulary below
                     kind = classify_agent_failure(exc)
@@ -347,7 +352,7 @@ def extract_incremental(
             # only what this batch and the later ones cover. A joined batch has
             # no text boundaries left, but windowing it keeps every character,
             # so both paths recover.
-            pending = _replan_after_overflow(compiler, source, pending[extracted:], exc, history)
+            pending = _replan_after_overflow(compiler, source, pending[extracted:], exc, history, failing_chars=failed_size)
             continue
         if replan is not None:
             # The cap was halved: re-split what is left so a single text that
@@ -444,6 +449,8 @@ def _replan_after_overflow(
     texts: list[str],
     exc: LLMContextOverflowError,
     history: list[ModelMessage] | None = None,
+    *,
+    failing_chars: int | None = None,
 ) -> list[str]:
     """Lower the window to the provider's limit and fit *texts* to it.
 
@@ -460,12 +467,13 @@ def _replan_after_overflow(
     refusal that named none - or one whose limit is the window kompend already
     plans against - halves the batch instead (``_shrink_extract_budget``),
     because re-planning an unchanged budget would resend the identical
-    request. The original error is raised only at the chunk floor, where no
-    smaller request exists.
+    request. ``failing_chars`` is the refused batch's own size, so the new
+    cap lands below it rather than at the first text's size. The original
+    error is raised only at the chunk floor, where no smaller request exists.
     """
     limit = exc.stated_limit
     clamped = limit is not None and compiler._clamp_window(limit, reason=f"provider enforces {limit} tokens")
-    if not clamped and _shrink_extract_budget(compiler, exc, failing_chars=len(texts[0]) if texts else None) is None:
+    if not clamped and _shrink_extract_budget(compiler, exc, failing_chars=failing_chars) is None:
         raise exc
     # The history the re-planned texts thread with travels on every request,
     # so the windowed texts are fit to the payload that leaves room for it.
@@ -631,9 +639,10 @@ def _extract_payload_budget(compiler: TwoPhaseRuntime) -> int:
     The digest thread is bounded by :func:`_digest_thread_tokens` to the slack
     the request planner already leaves unused, so the payload is the full
     content budget (capped by the learned size) whatever the thread holds.
-    The budget must not depend on the live thread or on a measurement: the
-    ``extract`` cache is keyed by the batch text, and any change to the budget
-    re-packs the source into different batches whose keys match nothing.
+    The budget must not depend on the live thread: it does depend on the
+    run's measured density, because the ``extract`` cache is keyed by the
+    batch text and a budget that ignores the measurement would re-pack the
+    source into batches that no longer fit the window.
     """
     return _extract_char_budget(compiler)
 
@@ -654,19 +663,18 @@ def _extract_window_chars(compiler: TwoPhaseRuntime) -> int:
     lives in :class:`~kompend.llm.request_budget.RequestBudget` so every
     stage sizes itself the same way.
 
-    The safety margin matters here: the chars-per-token heuristic undercounts
-    token-dense text (formulas, tables), so a nominally exact-fit batch would
-    overflow a small local model's window
-    (``request (65762 tokens) exceeds the available context size (65536)``).
+    A fixed chars-per-token ratio is only an assumption: a model that packs
+    fewer characters into a token sends more tokens than the ratio implies,
+    so a nominally exact-fit batch overflows the window. The ratio is
+    therefore the density the run itself measured
+    (:func:`_runtime_density`), which is never looser than the sizing floor
+    and tightens as samples accumulate.
     Content is never cropped: a smaller budget splits the source across more
     batches.
 
-    Packing is deterministic by design: batch boundaries are the extract
-    cache key, so they must not depend on run-measured density or throughput.
-    We size with the configured sizing floor, never a tighter measured fit or
-    a time bound; batches that a model cannot answer in time still shrink
-    through the existing timeout/shrink path, but that learned cap is kept
-    out of stable packing so cache reuse stays sound.
+    Packing follows that density, so batch boundaries move while the
+    measurement converges; the caller holds one density for a whole source
+    so repacking never drifts mid-source.
     """
     budget = RequestBudget(
         window=compiler._context_window,
@@ -674,8 +682,16 @@ def _extract_window_chars(compiler: TwoPhaseRuntime) -> int:
         utilization=compiler._config.llm.request_utilization,
     )
     logger.info("TwoPhase: extract budget (%s)", budget.report())
-    chars_per_token = sizing_density(compiler._config.llm.default_chars_per_token)
-    return budget.content_chars(chars_per_token)
+    return budget.content_chars(_runtime_density(compiler))
+
+
+def _runtime_density(compiler: TwoPhaseRuntime) -> float:
+    """The chars-per-token ratio this run has measured for its model."""
+    return calibrated_density_for(
+        compiler._config.llm,
+        compiler._usage_tracker,
+        compiler._model or "",
+    )
 
 
 def _covered_texts(compiler: TwoPhaseRuntime, texts: list[str]) -> tuple[list[str], list[Extraction]]:

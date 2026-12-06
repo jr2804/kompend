@@ -333,18 +333,15 @@ def build_pipeline(
         #
         # Sized through RequestBudget, not `cw.input_budget()`: the answer
         # reserve alone is not enough. The safety margin and the density floor
-        # are what keep a planned request inside the window — a payload built
-        # from the raw input budget arrived at ~78k tokens against a 64k
-        # window, and the compaction loop could not shrink a single pinned
-        # part that large.
+        # are what keep a planned request inside the window; a payload built
+        # from the raw input budget can exceed it, and compaction cannot
+        # shrink a single part that large.
         payload_chars = RequestBudget(window=cw).content_chars(config.llm.default_chars_per_token)
         # A session's payload becomes the history it then reasons over, so it
         # must stay under the compaction trigger: the trigger is where the
         # harness folds the very content it just received, and a payload at
-        # the window's full content budget sits above it (run da2070aa: a
-        # 126 720-char window against a 45 619-token trigger, 16 turns and
-        # 17 s spent on one node, no summary). Half the trigger leaves room
-        # for the system prompt, the plan view and the answers.
+        # the window's full content budget sits above it. Half the trigger
+        # leaves room for the system prompt, the plan view and the answers.
         payload_chars = min(
             payload_chars,
             history_bounded_chars(

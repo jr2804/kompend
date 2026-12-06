@@ -46,7 +46,7 @@ from kompend.core.models.enums import CacheDeps
 from kompend.core.text.windows import split_text_windows
 from kompend.llm.context_window import ContextWindow
 from kompend.llm.overflow import is_context_overflow, stated_context_size
-from kompend.llm.request_budget import RequestBudget, chars_to_tokens
+from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens
 
 #: System part that announces the asset-lookup tools. Module-level so the
 #: budget math and the injected message can never drift apart.
@@ -172,7 +172,11 @@ def extract_agentic(
 
     memory = ExtractionMemory()
     consolidation = _RollingConsolidation()
-    cpt = compiler._config.llm.default_chars_per_token
+    cpt = calibrated_density_for(
+        compiler._config.llm,
+        compiler._usage_tracker,
+        compiler._model or "",
+    )
     static_tokens = compiler._extract_system_tokens + (chars_to_tokens(len(_TOOLS_PREAMBLE), chars_per_token=cpt) if tools else 0)
     batch_retries = compiler._config.llm.batch_retry_attempts
     overall_succeeded = False

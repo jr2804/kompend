@@ -219,25 +219,25 @@ class WiCERCompiler(BaseCompiler):
             if config.llm.default_model
             else None
         )
-        cpt = config.llm.default_chars_per_token
         if cw is not None:
             self._context_window: ContextWindow | None = cw
-            budget = RequestBudget(
+            self._probe_budget: RequestBudget | None = RequestBudget(
                 window=cw,
                 reserved={"prompt": _WICER_PROMPT_RESERVE_TOKENS},
                 utilization=_WICER_CONTEXT_UTILIZATION,
             )
-            self._probe_input_chars = budget.content_chars(cpt)
-            self._eval_input_chars = self._probe_input_chars
-            logger.info("WiCER: probe budget (%s) -> %d chars per probe", budget.report(), self._probe_input_chars)
+            logger.info("WiCER: probe budget (%s)", self._probe_budget.report())
         else:
             self._context_window = None
+            self._probe_budget = None
             fallback_tokens = answer_reserve_tokens(config.llm.fallback_max_input)
-            self._probe_input_chars = tokens_to_chars(fallback_tokens, chars_per_token=cpt)
-            self._eval_input_chars = self._probe_input_chars
+            self._fallback_probe_chars = tokens_to_chars(
+                fallback_tokens,
+                chars_per_token=config.llm.default_chars_per_token,
+            )
             logger.warning(
-                "WiCER: no context window discovered — probe budget falls back to %d chars (answer reserve only)",
-                self._probe_input_chars,
+                "WiCER: no context window discovered - probe budget falls back to %d chars (answer reserve only)",
+                self._fallback_probe_chars,
             )
 
     # ------------------------------------------------------------------
@@ -534,6 +534,22 @@ class WiCERCompiler(BaseCompiler):
         """
         return self._compiler.compile(chunks, trees=trees, pinned_facts=pinned_facts)
 
+    def _input_chars(self) -> int:
+        """Characters one probe or evaluation request may carry.
+
+        Sized with the density the run measured, never a fixed assumption:
+        a model that packs fewer characters into a token sends more tokens
+        than a nominal ratio implies, and the request must still fit.
+        """
+        if self._probe_budget is None:
+            return self._fallback_probe_chars
+        density = calibrated_density_for(
+            self._config.llm,
+            self._usage_tracker,
+            self._config.llm.default_model or "",
+        )
+        return self._probe_budget.content_chars(density)
+
     def _probe_batches(self, chunks: list[ResolvedChunk]) -> list[str]:
         """Group chunk texts into budget-sized probe batches.
 
@@ -542,13 +558,14 @@ class WiCERCompiler(BaseCompiler):
         work cannot drift apart. Every non-empty chunk lands in exactly
         one batch — no content is dropped.
         """
+        budget_chars = self._input_chars()
         batches: list[str] = []
         batch_parts: list[str] = []
         batch_len = 0
         for rc in chunks:
             if not rc.chunk.text:
                 continue
-            if batch_len + len(rc.chunk.text) > self._probe_input_chars and batch_parts:
+            if batch_len + len(rc.chunk.text) > budget_chars and batch_parts:
                 batches.append("\n\n".join(batch_parts))
                 batch_parts = []
                 batch_len = 0
@@ -561,7 +578,7 @@ class WiCERCompiler(BaseCompiler):
     def _generate_probes(self, wiki: CompiledWiki, chunks: list[ResolvedChunk]) -> list[dict]:
         """Step B: generate probe Q&A pairs from source chunks.
 
-        All chunks are processed in batches of ``self._probe_input_chars`` chars
+        All chunks are processed in batches of ``_input_chars()`` characters
         so no source content is dropped.
         """
         all_probes: list[dict] = []
@@ -643,12 +660,13 @@ class WiCERCompiler(BaseCompiler):
         wiki_text = "\n\n".join(n.content for n in wiki.nodes if n.content)
         if not wiki_text:
             return []
-        return [wiki_text[seg_start : seg_start + self._eval_input_chars] for seg_start in range(0, len(wiki_text), self._eval_input_chars)]
+        budget_chars = self._input_chars()
+        return [wiki_text[seg_start : seg_start + budget_chars] for seg_start in range(0, len(wiki_text), budget_chars)]
 
     def _evaluate(self, wiki: CompiledWiki, probes: list[dict]) -> EvalOutcome:
         """Step B: evaluate wiki against probes using LLM-as-judge.
 
-        Wiki content is processed in segments of ``self._eval_input_chars`` chars
+        Wiki content is processed in segments of ``_input_chars()`` characters
         so the full wiki is checked, not just the first few kilobytes.
         A probe is marked correct if it passes in ANY segment.
 

@@ -346,6 +346,29 @@ class TestConfigDrivenDefaults:
         bare = self._agent()._estimate_prompt_tokens(messages)
         assert bare == chars_to_tokens(payload_chars)
 
+    def test_prompt_estimate_uses_the_runs_measured_density(self) -> None:
+        """A model that packs fewer characters per token is priced as it measures."""
+        llm = LLMConfig(default_chars_per_token=2.5)
+        tracker = UsageTracker()
+        agent = self._agent(llm=llm, usage_tracker=tracker)
+        messages = [ModelRequest(parts=[UserPromptPart(content="x" * 1000)])]
+        payload_chars = len(ModelMessagesTypeAdapter.dump_json(cast(list[Any], messages)))
+        floor_estimate = agent._estimate_prompt_tokens(messages)
+
+        for _ in range(llm.density_min_samples):
+            tracker.record(
+                prompt_tokens=1_000,
+                completion_tokens=1,
+                model="ollama/noop",
+                elapsed_s=1.0,
+                prompt_chars=1_680,
+            )
+
+        measured = agent._estimate_prompt_tokens(messages)
+        assert floor_estimate is not None
+        assert measured == chars_to_tokens(payload_chars, chars_per_token=1.68)
+        assert measured > floor_estimate
+
     def test_compaction_tuning_comes_from_the_config(self) -> None:
         """``compile.llm.compaction`` reaches the agent unless the site set it."""
         llm = LLMConfig(compaction=CompactionConfig(keep_tokens=1_024, min_growth_tokens=64))

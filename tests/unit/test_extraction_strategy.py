@@ -49,7 +49,7 @@ from kompend.core.models.enums import CacheDeps
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError, OutputBudgetExceeded
 from kompend.llm.context_window import ContextSource, ContextWindow
-from kompend.llm.request_budget import calibrated_density_for
+from kompend.llm.request_budget import RequestBudget, calibrated_density_for
 from tests.conftest import make_tmp_vault
 
 # ── _batch_texts ─────────────────────────────────────────────────────────
@@ -1102,14 +1102,13 @@ class TestThreadPricedPayload:
 
 
 class TestStableExtractionPacking:
-    """Extraction batch packing is stable, so cache keys stay reusable.
+    """Extraction batch packing is stable within a source.
 
-    The ``extract`` cache is keyed by the batch text. If the payload budget
-    moves with the digest thread, measured density, or measured throughput,
-    the same source repacks into different batches on the next run and every
-    row misses (run 38e2b7b9: 339 cached rows, one hit). The digest thread
-    lives in the request planner's slack; the payload budget is therefore a
-    function of source/config windowing, not of thread growth.
+    The ``extract`` cache is keyed by the batch text, so a budget that moves
+    between the batches of one source repacks it mid-run. The digest thread
+    lives in the request planner's slack and never touches the payload
+    budget; the measured density is held for the whole source, and per-text
+    coverage carries results across packings between runs.
     """
 
     def test_payload_budget_ignores_digest_thread_growth(self) -> None:
@@ -1337,6 +1336,65 @@ class TestHalvingTargetsTheFailingBatch:
         assert units_module._extract_char_budget(compiler) < cap_before
         assert overrun() is not None  # the smaller request starts its own count
         assert len(retried) == 2
+
+
+class TestMeasuredDensitySizing:
+    """Batch sizing follows the density the run measured, not a fixed ratio."""
+
+    def test_a_denser_model_gets_a_smaller_batch(self) -> None:
+        compiler = _make_big_window_compiler()
+        floor_chars = units_module._extract_window_chars(compiler)
+
+        self._record_density(compiler, 1.68)
+
+        assert units_module._extract_window_chars(compiler) < floor_chars
+
+    def test_a_measured_batch_prices_within_the_content_budget(self) -> None:
+        compiler = _make_big_window_compiler()
+        self._record_density(compiler, 1.68)
+
+        cap = units_module._extract_window_chars(compiler)
+        budget = RequestBudget(
+            window=compiler._context_window,
+            reserved={"system": compiler._extract_system_tokens},
+            utilization=compiler._config.llm.request_utilization,
+        )
+
+        assert chars_to_tokens(cap, chars_per_token=1.68) <= budget.content_tokens
+
+    def test_the_source_cap_is_seeded_from_the_measurement(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _make_big_window_compiler()
+        compiler._config.no_cache = True
+        self._record_density(compiler, 1.68)
+        expected = units_module._extract_window_chars(compiler)
+
+        class _StubAgent:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(
+                self,
+                deps: object,
+                message_history: list[ModelMessage] | None = None,
+            ) -> tuple[ExtractionOutput, list[ModelMessage]]:
+                return ExtractionOutput(summary="s", entities=[], concepts=[], tags=[]), []
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _StubAgent)
+        units_module.extract_incremental(compiler, "doc.md", ["text"], "sys", texts=["text"])
+
+        assert compiler._extract_char_cap == expected
+
+    @staticmethod
+    def _record_density(compiler: TwoPhaseCompiler, chars_per_token: float) -> None:
+        samples = compiler._config.llm.density_min_samples
+        for _ in range(samples):
+            compiler._usage_tracker.record(
+                prompt_tokens=1_000,
+                completion_tokens=1,
+                model=compiler._model,
+                elapsed_s=1.0,
+                prompt_chars=int(1_000 * chars_per_token),
+            )
 
 
 def _schema_failure() -> BaseException:
