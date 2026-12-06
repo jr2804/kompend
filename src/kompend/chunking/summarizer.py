@@ -228,9 +228,7 @@ class SummarizerContentPolicy:
         payload may carry (see ``factory.py``). ``summary_window_chars = 0``
         means "derive it", and the window then is a fraction of that budget
         (``_DEFAULT_WINDOW_DIVISOR``): a window that fills the whole request
-        leaves the model no room to reason or to answer, which is how a
-        90k-token window turned into ~74k tokens of content and a 25-minute
-        request that returned nothing (run 9df83a8a). Pinning a smaller
+        leaves the model no room to reason or to answer. Pinning a smaller
         number keeps the old behaviour for a model that answers long prompts
         badly: more windows, more calls, the same content.
 
@@ -240,8 +238,7 @@ class SummarizerContentPolicy:
 
         A configured window larger than the payload budget is clamped to it:
         one window that does not fit the request is not a tuning choice, it is
-        an impossible request (the pyvas run sent ~78k tokens into a 64k
-        window and the compactor could not shrink a single pinned part).
+        an impossible request.
         """
         requested = budget.summary_window_chars
         window = min(requested, payload_chars) if requested else max(1, payload_chars // _DEFAULT_WINDOW_DIVISOR)
