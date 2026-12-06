@@ -319,12 +319,13 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
         if not self._gate_open(pinned):
             return pinned
         trigger = _tiered_target(self.strategy, ctx.model)
-        cap = _per_message_cap(_strategy_window(self.strategy, ctx.model))
+        window = _strategy_window(self.strategy, ctx.model)
+        cap = _per_message_cap(window)
         before = _clamp_oversized(pinned, trigger, self.tokenizer, cap)
         compacted = await self.strategy.compact(before.messages, ctx)
         outcome = _clamp_oversized(compacted, trigger, self.tokenizer, cap).merged_with(before)
         outcome = _escalate(outcome, trigger, self.tokenizer)
-        _warn_if_still_over(outcome, trigger, self.tokenizer, label="Context compaction")
+        _warn_if_still_over(outcome, trigger, self.tokenizer, label="Context compaction", window=window)
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Context compaction")
         self._baseline_tokens = estimate_context_tokens(outcome.messages, self.tokenizer)
         return outcome.messages
@@ -343,7 +344,8 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
         # own escalation target from the request context's model, so a capability
         # that swaps in a smaller-window model must shrink the clamp budget too.
         trigger = _tiered_target(self.strategy, request_context.model)
-        cap = _per_message_cap(_strategy_window(self.strategy, request_context.model))
+        window = _strategy_window(self.strategy, request_context.model)
+        cap = _per_message_cap(window)
         before = _clamp_oversized(pinned, trigger, self.tokenizer, cap)
         if before.dropped:
             ctx.messages[:] = before.messages
@@ -353,7 +355,7 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
         if outcome.dropped:
             ctx.messages[:] = outcome.messages
             request_context = replace(request_context, messages=outcome.messages)
-        _warn_if_still_over(outcome, trigger, self.tokenizer, label="Context compaction")
+        _warn_if_still_over(outcome, trigger, self.tokenizer, label="Context compaction", window=window)
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Context compaction")
         self._baseline_tokens = estimate_context_tokens(outcome.messages, self.tokenizer)
         return request_context
@@ -517,7 +519,8 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
     ) -> list[ModelMessage]:
         """Trim, clamp the tail, then record what was kept, what was dropped, and the cost."""
         trigger = self._trigger_tokens(ctx.model)
-        cap = _per_message_cap(self._window(ctx.model))
+        window = self._window(ctx.model)
+        cap = _per_message_cap(window)
         before = _clamp_oversized(messages, trigger, self.tokenizer, cap)
         # The trim is measured against the post-clamp list: a clamp drop charged
         # to the trim would misname the mechanism, and a clamp-only pass — where
@@ -556,7 +559,14 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
                 after_tokens,
                 self.keep_tokens,
             )
-        _warn_if_still_over(outcome, trigger, self.tokenizer, label="Sliding-window trim", seen=self._still_over_seen)
+        _warn_if_still_over(
+            outcome,
+            trigger,
+            self.tokenizer,
+            label="Sliding-window trim",
+            seen=self._still_over_seen,
+            window=window,
+        )
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Sliding-window trim")
         return compacted
 
@@ -873,12 +883,13 @@ class _LoggedSlidingWindowCompaction(SlidingWindowCompaction):
             fallback_context_window=self.fallback_context_window,
             model=ctx.model,
         )
-        cap = _per_message_cap(self.context_window or resolve_context_window(ctx.model) or self.fallback_context_window)
+        window = self.context_window or resolve_context_window(ctx.model) or self.fallback_context_window
+        cap = _per_message_cap(window)
         before = _clamp_oversized(messages, trigger, self.tokenizer, cap)
         compacted = await super().compact(before.messages, ctx)
         outcome = _clamp_oversized(compacted, trigger, self.tokenizer, cap).merged_with(before)
         logger.warning("Sliding-window fallback kept %d of %d message(s)", len(outcome.messages), len(messages))
-        _warn_if_still_over(outcome, trigger, self.tokenizer, label="Sliding-window fallback")
+        _warn_if_still_over(outcome, trigger, self.tokenizer, label="Sliding-window fallback", window=window)
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Sliding-window fallback")
         return outcome.messages
 
@@ -1492,6 +1503,7 @@ def _warn_if_still_over(
     *,
     label: str,
     seen: set[tuple[int, int]] | None = None,
+    window: int | None = None,
 ) -> None:
     """One line naming what the clamp dropped and the largest survivor.
 
@@ -1499,12 +1511,16 @@ def _warn_if_still_over(
     dropped the oversized part and now fits is a success, while one that kept
     it is a request about to be refused, and only the pair says which happened.
     The largest survivor is also the number to look at when the request is
-    still over budget — the tail is what it is — so the line keeps the wording
+    still over budget - the tail is what it is - so the line keeps the wording
     an operator greps for and takes the severity that matches the outcome.
 
-    A pinned part that alone exceeds the trigger is the one case no
-    later trim can rescue: it is kept, and the warning says the request
-    cannot be saved rather than implying another pass would help.
+    Severity follows *window*, the sendability limit, not *trigger*, the
+    compaction target: a history that missed the target but still fits the
+    window is compacted as far as the tiers can go and is sent as it is, so
+    that line is informational. Only a request the window cannot hold is a
+    warning, and a pinned part in that state is the one case no later trim can
+    rescue - it is kept, and the line says the request cannot be saved rather
+    than implying another pass would help.
 
     A request whose tail cannot shrink logs this line every turn, so
     *seen* dedupes it: a tail described by the same kept count and largest
@@ -1517,20 +1533,24 @@ def _warn_if_still_over(
     largest = max(counts, default=0)
     estimated = estimate_context_tokens(outcome.messages, tokenizer)
     over = estimated > trigger
+    over_window = window is not None and estimated > window
     if not outcome.dropped and not over:
         return
     clamp = ""
     if outcome.dropped:
         clamp = f"dropped the oversized part(s) no trim could fit ({'; '.join(outcome.dropped)}); "
-    if outcome.pinned_over:
-        verdict = "a pinned part alone exceeds it, so this request cannot be saved"
+    if outcome.pinned_over and over_window:
+        verdict = "a pinned part alone exceeds the window, so this request cannot be saved"
+    elif outcome.pinned_over:
+        verdict = "a pinned part sits above the compaction target; the request still fits the window"
     elif outcome.request_over:
         verdict = "the current request alone is over budget; it is protected, so re-plan it"
     elif over:
         verdict = "the retained tail cannot reclaim more"
     else:
         verdict = "it fits now"
-    emit = logger.warning if (over or outcome.pinned_over) else logger.info
+    unsendable = over_window if window is not None else over
+    emit = logger.warning if unsendable else logger.info
     if seen is not None:
         signature = (len(outcome.messages), largest)
         if signature in seen:

@@ -703,7 +703,7 @@ class TestOversizedPartClamp:
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Run 7f0c2b1b: pinned parts under the trigger, a tail over it.
+        """Pinned parts under the trigger, a tail over it: nothing is unsavable.
 
         The per-message cap (16 384 tokens at a 64 000 window) is the history
         budget, not the line no trim can cross: two pinned parts of 30 000
