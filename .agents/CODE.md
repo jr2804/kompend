@@ -21,8 +21,21 @@ hand-order a module and assume it stays.
 State the rule, not its history. A docstring says what the module does and what
 a caller must know; why it was created, what it replaced, and which incident
 prompted it belong in the commit message. Keep the clause that is costly to
-rediscover — a measured limit, a correctness trap — and delete the narrative
+rediscover - a measured limit, a correctness trap - and delete the narrative
 around it.
+
+Banned, in a comment, docstring, or test docstring:
+
+- retelling an incident - "Run 92c86cf7 spent two hours re-asking ...",
+  "the provider then rejected the 119 912-token prompt", any paraphrase of a
+  run log, any "and then" sequence of events;
+- durations, token counts or message excerpts quoted to make that story vivid;
+- a rationale that only says what bug it fixed, without the invariant the code
+  now maintains.
+
+A bare `(run 92c86cf7)` pointer beside an invariant is allowed - it is a
+reference, not a narrative. The story around it is not. Test docstrings say
+what the test pins, never what once went wrong.
 
 ## Antipatterns
 

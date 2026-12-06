@@ -888,8 +888,6 @@ class TestSummarizerWindowing:
     def test_the_default_window_leaves_room_for_the_answer(self) -> None:
         """A window that fills the whole request leaves the model no room.
 
-        Run 9df83a8a put ~74k tokens of content into a 90k window; the model
-        spent the rest on reasoning and returned nothing after 25-35 minutes.
         The derived window is half the payload budget, so every request keeps
         room for reasoning and for the answer.
         """

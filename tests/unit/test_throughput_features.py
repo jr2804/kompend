@@ -946,9 +946,8 @@ class TestAgenticSegmentSizing:
         """A reservation that leaves no room for the smallest segment must
         fail before any LLM call, naming the components.
 
-        Without this the run spent hours upstream and died on the first
-        segment with a message about the conversation outgrowing its
-        reservation.
+        Without it the first segment fails later with a message about the
+        conversation outgrowing its reservation.
         """
         compiler = self._compiler(context_window=8192)
         chunks = [

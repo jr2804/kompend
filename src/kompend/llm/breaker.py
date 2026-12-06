@@ -3,9 +3,8 @@
 A provider allowance that dies mid-run (weekly usage limit, out of credits)
 stays dead for the rest of the run, but the pipeline cannot tell that from a
 per-minute throttle by status alone — both surface as 429. Without a breaker
-every remaining unit burns its full retry budget against the dead model (the
-pyvas run behind knox-dnw3.6 spent five hours doing exactly that), and every
-failure looks like a fresh transient in the logs.
+every remaining unit burns its full retry budget against the dead model, and
+every failure looks like a fresh transient in the logs.
 
 The breaker sits in the request path (:func:`kompend.agents.base.retries.invoke_agent`,
 the only place a request is repeated) and trips per model, per run:

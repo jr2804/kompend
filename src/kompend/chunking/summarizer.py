@@ -63,13 +63,12 @@ _CACHE_LAYER = "summary"
 #: floor scales with the model's window.
 _MIN_WINDOW_DIVISOR: Final[int] = 8
 #: The derived window is this fraction of the payload budget. A window that
-#: fills the whole request leaves the model no room to reason or to answer:
-#: run 9df83a8a put ~74k tokens of content into a 90k window and the model
-#: spent the rest on reasoning, returning nothing after 25-35 minutes.
+#: fills the whole request leaves the model no room to reason or to answer,
+#: so the session returns nothing after spending its budget.
 _DEFAULT_WINDOW_DIVISOR: Final[int] = 2
 #: Consecutive successful sessions before the batch limit goes back up. A
 #: limit that only shrinks makes one oversized node the run's speed for the
-#: rest of the tree (run 9df83a8a: 246/942 nodes in 5h 30m at a limit of 1).
+#: rest of the tree.
 _BATCH_RECOVERY_SESSIONS: Final[int] = 2
 
 #: One clean retry per session when the run dies on an agent/tool error.
