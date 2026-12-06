@@ -25,8 +25,12 @@ from pydantic_ai.messages import (
     TextPart,
     UserPromptPart,
 )
+from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+from pydantic_ai.models.test import TestModel
 
 from kompend.agents.base import retries as _retries
+from kompend.agents.base.input_fit import RequestFitGuard
+from kompend.agents.extraction import ExtractionAgent
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
 from kompend.compilation.flows.extraction import flow as ext_module
 from kompend.compilation.flows.extraction import units as units_module
@@ -204,7 +208,7 @@ class TestOversizedUnitsAreWindowed:
         compiler = _make_compiler()
         compiler._config.no_cache = True
         monkeypatch.setattr(units_module, "ExtractionAgent", _StubExtractionAgent)
-        monkeypatch.setattr(units_module, "_shrink_extract_budget", lambda compiler, exc=None: None)
+        monkeypatch.setattr(units_module, "_shrink_extract_budget", lambda compiler, exc=None, **_: None)
         refusals.append(LLMContextOverflowError("refused", stated_limit=compiler._context_window.max_input))
 
         with pytest.raises(LLMContextOverflowError):
@@ -227,6 +231,75 @@ class TestOversizedUnitsAreWindowed:
         assert len(sent) == 2
         assert all(len(text) <= budget for text in sent)
         assert "".join(sent) == oversized
+
+
+class TestRequestFitGuard:
+    """Every request of a run is priced, not just the first one.
+
+    pydantic-ai retries a rejected answer inside the same run with that
+    answer still in the history, so the retry can outgrow the window. The
+    guard refuses it before the send, and the stage re-plans instead of the
+    provider aborting the run.
+    """
+
+    async def test_a_request_larger_than_the_window_is_refused(self) -> None:
+        guard = RequestFitGuard(agent_name="ExtractionAgent", context_window=WINDOW_TOKENS, tokens_for=lambda messages: WINDOW_TOKENS + 1)
+
+        with pytest.raises(LLMContextOverflowError) as exc_info:
+            await guard.before_model_request(None, self._context([ModelRequest(parts=[UserPromptPart(content="x")])]))
+
+        assert exc_info.value.stated_limit == WINDOW_TOKENS
+        assert "~1001-token prompt" in str(exc_info.value)
+        assert "1000-token window" in str(exc_info.value)
+
+    async def test_a_request_that_fits_is_returned_unchanged(self) -> None:
+        guard = RequestFitGuard(agent_name="ExtractionAgent", context_window=WINDOW_TOKENS, tokens_for=lambda messages: WINDOW_TOKENS)
+        request = self._context()
+
+        assert await guard.before_model_request(None, request) is request
+
+    async def test_an_unmeasurable_request_is_not_a_gate(self) -> None:
+        guard = RequestFitGuard(agent_name="ExtractionAgent", context_window=WINDOW_TOKENS, tokens_for=lambda messages: None)
+        request = self._context()
+
+        assert await guard.before_model_request(None, request) is request
+
+    def test_the_run_wraps_a_refusal_without_losing_its_type(self) -> None:
+        """pydantic-ai may wrap a hook exception; the stage must still see a size verdict."""
+        refusal = LLMContextOverflowError("does not fit", stated_limit=WINDOW_TOKENS)
+        wrapped = RuntimeError("agent run failed")
+        wrapped.__cause__ = refusal
+
+        assert _retries._refused_input(wrapped) is refusal
+
+    @staticmethod
+    def _context(messages: list[ModelMessage] | None = None) -> ModelRequestContext:
+        return ModelRequestContext(
+            model=TestModel(),
+            messages=messages or [],
+            model_settings=None,
+            model_request_parameters=ModelRequestParameters(),
+        )
+
+
+class TestTheGuardIsWiredIntoEveryAgent:
+    """The guard is attached at the Agent, so every request of every run is priced."""
+
+    def test_a_built_agent_prices_each_request(self) -> None:
+        agent = ExtractionAgent(model_string="ollama/test", context_window=WINDOW_TOKENS)
+
+        capabilities = agent._build_agent().root_capability.capabilities
+
+        guards = [capability for capability in capabilities if isinstance(capability, RequestFitGuard)]
+        assert guards, [type(capability).__name__ for capability in capabilities]
+        assert guards[0].context_window == WINDOW_TOKENS
+
+    def test_an_agent_without_a_window_carries_no_guard(self) -> None:
+        agent = ExtractionAgent(model_string="ollama/test", context_window=None)
+
+        capabilities = agent._build_agent().root_capability.capabilities
+
+        assert not [capability for capability in capabilities if isinstance(capability, RequestFitGuard)]
 
 
 # ── extraction: a unit larger than the budget is windowed, never sent whole ──

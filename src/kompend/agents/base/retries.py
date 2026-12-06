@@ -29,6 +29,7 @@ from pydantic_ai import UsageLimits
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 
 from kompend.agents.base.deps import DepsT
+from kompend.agents.base.input_fit import input_fit_refusal
 from kompend.agents.base.protocols import RetryHost
 from kompend.agents.failure import AgentFailureKind, EmptyAnswerError, classify_agent_failure
 from kompend.core.utils.exceptions import (
@@ -200,12 +201,7 @@ def require_input_fit(
     tokens = agent._estimate_prompt_tokens([*(message_history or []), request])
     if tokens is None or tokens <= window:
         return
-    raise LLMContextOverflowError(
-        f"Agent '{type(agent).__name__}' refused to send a ~{tokens}-token prompt to a {window}-token window: "
-        "the input alone does not fit, so the provider would reject it. Nothing was cropped - split the payload "
-        "into smaller requests, or raise the model's context window.",
-        stated_limit=window,
-    )
+    raise input_fit_refusal(type(agent).__name__, tokens, window)
 
 
 def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> LLMOutputError:
@@ -295,8 +291,9 @@ def _map_agent_error(exc: Exception, *, model_string: str, debug_hint: str) -> L
     message = f"Agent failed for model '{model_string}': {exc}{debug_hint}"
     if isinstance(exc, BreakerOpenError):
         return exc
-    if isinstance(exc, LLMContextOverflowError):
-        return exc
+    refused = _refused_input(exc)
+    if refused is not None:
+        return refused
     if isinstance(exc, EmptyAnswerError):
         return EmptyAnswerError(message)
     if is_context_overflow(exc):
@@ -304,6 +301,24 @@ def _map_agent_error(exc: Exception, *, model_string: str, debug_hint: str) -> L
     if is_transient_error(exc):
         return LLMTransientError(message)
     return LLMOutputError(message)
+
+
+def _refused_input(exc: BaseException) -> LLMContextOverflowError | None:
+    """The input-fit refusal inside *exc*, if there is one.
+
+    The per-request guard raises it in the middle of a run, where pydantic-ai
+    may wrap it in the run's own error type. The refusal has to keep its
+    typing through that wrapper: the stage re-plans a size verdict, and
+    mapping it to a plain output error would record the unit as lost.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, LLMContextOverflowError):
+            return current
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def _is_cache_rejection(exc: BaseException) -> bool:

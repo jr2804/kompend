@@ -46,7 +46,7 @@ surface, so importers never name a submodule:
 | `base/deps.py` | `AgentDeps` protocol, `ResultT`/`DepsT` typevars, `resolve_retry_budget()`, the `UNSET_*` sentinels |
 | `base/models.py` | top-level model assembly (failover chain) and output-ceiling arithmetic |
 | `base/context.py` | context-manager and RLM capability assembly, judge resolution, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
-| `base/retries.py` | pre-send input-fit gate, transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
+| `base/retries.py` | pre-send input-fit gate (with `base/input_fit.py`, which prices every request of a run - a retry carries the failed answer), transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
 | `base/protocols.py` | `ContextHost`, `ModelHost`, `RetryHost`, `DeltaRetryHost` — the agent surface each helper reads |
 

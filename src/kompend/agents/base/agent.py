@@ -66,6 +66,7 @@ from kompend.agents.base.deps import (
     ResultT,
     _coerce_type,
 )
+from kompend.agents.base.input_fit import RequestFitGuard
 from kompend.agents.base.models import (
     build_top_level_model,
     ceiling_model_settings,
@@ -652,6 +653,18 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         # finish: the ceiling is the bound, the fit is the plan. Attached
         # unconditionally because the callable falls back to the ceiling.
         capabilities.append(RequestDeadline(self._timeout_for_messages))
+        if self.context_window is not None:
+            # Every request is priced, not just the first one of a run: an
+            # in-run retry carries the failed answer, which can push the
+            # prompt past the window. Appended last so compaction has already
+            # dropped what it can before the price is taken.
+            capabilities.append(
+                RequestFitGuard(
+                    agent_name=type(self).__name__,
+                    context_window=self.context_window,
+                    tokens_for=self._estimate_prompt_tokens,
+                )
+            )
         agent = cast(
             "Agent[DepsT, ResultT]",
             Agent(
