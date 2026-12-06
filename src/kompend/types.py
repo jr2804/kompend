@@ -54,7 +54,7 @@ ConfigValue = JSONValue  # Configuration value (a concrete JSON type)
 #: consumers.
 RawConfigValue = ConfigValue | Path
 
-#: The merged five-layer config before validation (``ResolvedConfig.raw``).
+#: The merged six-layer config before validation (``ResolvedConfig.raw``).
 RawConfigDict = dict[str, RawConfigValue]
 Attributes = dict[str, str]  # Source-level key=value pairs (labels)
 

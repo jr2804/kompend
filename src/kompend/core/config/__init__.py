@@ -1,13 +1,14 @@
 """kompend unified configuration system.
 
-5-layer precedence (highest wins):
+6-layer precedence (highest wins):
 
 1. CLI flags           — explicit per-invocation overrides
 2. Shell env vars      — ``KOMP_*`` per-session overrides
-3. Project config      — ``./kompend.toml`` and ``./.kompend/config.toml``,
+3. Project config      — ``.kompend/config.toml`` and ``kompend.toml``,
                          discovered hierarchically by walking up from cwd
-4. Global config       — ``~/.config/kompend/config.toml`` (per-user)
-5. Built-in defaults   — hard-coded in :data:`DEFAULTS`
+4. User config         — ``~/.config/kompend/config.toml`` (per-user)
+5. System config       — ``/etc/kompend/config.toml`` (per-host)
+6. Built-in defaults   — hard-coded in :data:`DEFAULTS`
 
 See ``kompend.core.config.AGENTS.md`` for coding conventions.
 """

@@ -1,10 +1,14 @@
-"""Configuration engine — 5-layer precedence with provenance tracking.
+"""Configuration engine — 6-layer precedence with provenance tracking.
+
+The file hierarchy, discovery, TOML parsing, and layer merging are provided by
+``config_hierarchy``; the modules below add kompend's schema, provenance, and
+migration rules around it.
 
 Sub-modules (load in dependency order):
 1. _schema — DEFAULTS, env map, validation
-2. _env — env var reading via pydantic-settings
-3. _loading — TOML loading, discovery
-4. _precedence — merge, resolve, provenance
+2. _env — env var reading coerced through the schema
+3. _loading — hierarchy discovery and TOML loading
+4. _precedence — layer merge, resolve, provenance
 5. _overlay — config mutation helpers
 """
 

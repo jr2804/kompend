@@ -1,4 +1,11 @@
-"""5-layer config precedence: merge, resolve, and provenance tracking."""
+"""6-layer config precedence: merge, resolve, and provenance tracking.
+
+Layering is performed by :mod:`config_hierarchy`: the CLI layer uses its helper,
+the environment layer uses its `ConfigFile` origin, project and user files come
+from its discovery, and one overlay call merges them in precedence order. This
+module owns the kompend-specific steps after the merge — schema validation,
+removed and deprecated keys, path resolution, and provenance bookkeeping.
+"""
 
 from __future__ import annotations
 
@@ -7,13 +14,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
+from config_hierarchy import ConfigFile, MergedConfig, cli_layer, cli_origin, env_origin
+
 from kompend.core.config.engine._env import read_env_vars
-from kompend.core.config.engine._loading import (
-    find_all_project_configs,
-    find_global_config,
-    load_toml,
-    wiki_dir_for_discovery,
-)
+from kompend.core.config.engine._loading import discover_configs, load_config_files, wiki_dir_for_discovery
 from kompend.core.config.engine._schema import DEFAULTS, DEPRECATED_ALIASES, REMOVED_KEYS, flat_keys
 from kompend.core.config.models import KompendConfig
 from kompend.core.keys import (
@@ -23,8 +27,8 @@ from kompend.core.keys import (
     PATHS_SOURCES_DIR,
     PATHS_WIKI_DIR,
 )
-from kompend.core.paths import VaultPaths
-from kompend.core.utils.dicts import deep_merge, del_dot, get_dot, nest_flat, set_dot
+from kompend.core.paths import CONFIG_FILE, VaultPaths
+from kompend.core.utils.dicts import deep_merge, del_dot, get_dot, set_dot
 from kompend.llm.user_providers import set_user_providers
 from kompend.logging import get_logger
 from kompend.types import RawConfigDict, RawConfigValue
@@ -45,7 +49,7 @@ logger = get_logger(__name__)
 class ConfigSource:
     """Tracks where each config value came from."""
 
-    path: str  # "default", "global", "project", "env", "cli"
+    path: str  # "default", "global", "project", "system", "env", "cli"
     location: str = ""  # file path or env var name
 
     def __str__(self) -> str:
@@ -105,7 +109,7 @@ def resolve_config(
     config_file: str | Path | None = None,
     base_dir: Path | str | None = None,
 ) -> ResolvedConfig:
-    """Build a fully resolved config by merging all 5 layers.
+    """Build a fully resolved config by merging all 6 layers.
 
     Parameters
     ----------
@@ -125,54 +129,62 @@ def resolve_config(
     """
     provenance: dict[str, ConfigSource] = {}
 
-    # Layer 5: defaults
+    # Layer 6: defaults
     result: dict[str, Any] = deep_merge({}, DEFAULTS)
     for key in flat_keys(DEFAULTS):
         provenance[key] = ConfigSource("default")
 
-    # Layer 4: global config
-    global_file = find_global_config()
-    if global_file is not None:
-        global_data = load_toml(global_file)
-        if global_data:
-            result = _apply_layer(result, global_data, provenance, ConfigSource("global", str(global_file)))
+    explicit = Path(config_file) if config_file is not None else None
+    start_dir = wiki_dir_for_discovery(cli_overrides)
+    if base_dir is not None:
+        # base_dir (from --wiki-dir) selects the vault; discovery must walk
+        # from there, not from the CWD, or the vault's config is skipped.
+        start_dir = VaultPaths(base_dir).base_dir
 
-    # Layer 3: project config
-    project_dir: Path | None = None
-    project_configs: list[Path] = []
-    if config_file is not None:
-        project_dir = Path(config_file)
-        if project_dir.is_file():
-            project_data = load_toml(project_dir)
-            if project_data:
-                result = _apply_layer(result, project_data, provenance, ConfigSource("project", str(project_dir)))
+    locations = discover_configs(start_dir)
+    if explicit is not None:
+        if explicit.is_file():
+            project_paths = [explicit]
         else:
             logger.warning("Config file not found: %s", config_file)
+            project_paths = []
     else:
-        start_dir = wiki_dir_for_discovery(cli_overrides)
-        if base_dir is not None:
-            # base_dir (from --wiki-dir) selects the vault; discovery must walk
-            # from there, not from the CWD, or the vault's config is skipped.
-            start_dir = VaultPaths(base_dir).base_dir
-        project_configs = find_all_project_configs(start_dir)
-        if project_configs:
-            merged_project, project_provenance = _merge_project_configs(project_configs)
-            if merged_project:
-                result = deep_merge(result, merged_project)
-                provenance.update(project_provenance)
+        project_paths = [loc.path for loc in locations if loc.scope == "project"]
+    user_paths = [loc.path for loc in locations if loc.scope == "user"]
+    system_paths = [loc.path for loc in locations if loc.scope == "system"]
 
-    # Layer 2: env vars
+    layers: list[ConfigFile] = []
+    cli = dict(cli_overrides or {})
+    if base_dir is not None:
+        cli[PATHS_WIKI_DIR] = str(VaultPaths(base_dir).base_dir)
+    if cli:
+        layers.extend(cli_layer("kompend", cli))
+
     env_data = read_env_vars()
     if env_data:
-        result = _apply_layer(result, env_data, provenance, ConfigSource("env", "KOMP_*"))
+        layers.append(ConfigFile(path=env_origin("KOMP_"), data=env_data))
 
-    # Layer 1: CLI overrides
-    cli = cli_overrides or {}
-    if base_dir is not None:
-        cli = {**cli, PATHS_WIKI_DIR: str(VaultPaths(base_dir).base_dir)}
-    if cli:
-        cli_nested = nest_flat(cli)
-        result = _apply_layer(result, cli_nested, provenance, ConfigSource("cli"))
+    file_paths = [*project_paths, *user_paths, *system_paths]
+    layers.extend(load_config_files(file_paths))
+
+    overlay = MergedConfig(files=tuple(layers)).overlay()
+    if overlay.data:
+        result = deep_merge(result, dict(overlay.data))
+
+    source_for_path: dict[Path, ConfigSource] = {
+        env_origin("KOMP_"): ConfigSource("env", "KOMP_*"),
+        cli_origin("kompend"): ConfigSource("cli"),
+    }
+    for path in project_paths:
+        source_for_path[path] = ConfigSource("project", str(path))
+    for path in user_paths:
+        source_for_path[path] = ConfigSource("global", str(path))
+    for path in system_paths:
+        source_for_path[path] = ConfigSource("system", str(path))
+    for setting in overlay.settings:
+        source = source_for_path.get(setting.path)
+        if source is not None:
+            provenance[setting.key] = source
 
     _resolve_paths(result, provenance)
     _resolve_deprecated_aliases(result, provenance)
@@ -183,9 +195,9 @@ def resolve_config(
     return ResolvedConfig(
         raw=result,
         provenance=provenance,
-        project_config_file=project_configs[0] if project_configs else project_dir,
-        project_config_paths=project_configs,
-        global_config_file=global_file,
+        project_config_file=project_paths[0] if project_paths else explicit,
+        project_config_paths=project_paths,
+        global_config_file=next((p for p in user_paths if p.name == CONFIG_FILE), None),
     )
 
 
@@ -258,37 +270,6 @@ def _coerce_paths_to_str(obj: Any) -> Any:
     return obj
 
 
-# ── Layer application ────────────────────────────────────────────────────
-
-
-def _apply_layer(
-    result: dict[str, Any],
-    layer: dict[str, Any],
-    provenance: dict[str, ConfigSource],
-    source: ConfigSource,
-) -> dict[str, Any]:
-    """Merge *layer* into *result* and stamp provenance for its keys."""
-    merged = deep_merge(result, layer)
-    for key in flat_keys(layer):
-        if get_dot(layer, key) is not None:
-            provenance[key] = source
-    return merged
-
-
-def _merge_project_configs(
-    project_configs: list[Path],
-) -> tuple[dict[str, Any], dict[str, ConfigSource]]:
-    """Merge a project config hierarchy (farthest-to-closest) into one layer."""
-    merged: dict[str, Any] = {}
-    prov: dict[str, ConfigSource] = {}
-    for config_file in reversed(project_configs):  # closest wins
-        file_data = load_toml(config_file)
-        for key in flat_keys(file_data):
-            prov[key] = ConfigSource("project", str(config_file))
-        merged = deep_merge(merged, file_data)
-    return merged, prov
-
-
 def _resolve_deprecated_aliases(result: dict[str, Any], provenance: dict[str, ConfigSource]) -> None:
     """Migrate deprecated config keys to their canonical replacements.
 
@@ -299,12 +280,12 @@ def _resolve_deprecated_aliases(result: dict[str, Any], provenance: dict[str, Co
 
     The deprecated key is then dropped: the canonical key owns the value, and
     a key that has left the schema would otherwise fail the strict
-    ``KompendConfig`` validation.  The registry is ``DEPRECATED_ALIASES``.
+    ``KompendConfig`` validation. The registry is ``DEPRECATED_ALIASES``.
     """
     for old_key, new_key in DEPRECATED_ALIASES.items():
         old_val = get_dot(result, old_key)
         # A key still in the schema reports its default when unset; a key that
-        # has left it reports None.  Either way, only a non-default value is
+        # has left it reports None. Either way, only a non-default value is
         # worth migrating — and an explicitly set canonical key always wins.
         old_default = get_dot(DEFAULTS, old_key)
         current = provenance.get(new_key, ConfigSource("default"))

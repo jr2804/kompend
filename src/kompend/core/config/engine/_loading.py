@@ -1,212 +1,157 @@
-"""TOML loading, env var expansion, duplicate-key tolerance, config file discovery."""
+"""Config discovery and TOML loading, backed by :mod:`config_hierarchy`.
+
+Discovery is delegated to a single :class:`config_hierarchy.Hierarchy` so the
+file precedence rules (local overlays, parent walk-up, user scope) live in the
+framework instead of being re-implemented here. TOML parsing is likewise the
+framework's; this module only applies kompend's interpolation and string
+normalisation policy on top of it.
+"""
 
 from __future__ import annotations
 
 import os
-import re
-import tomllib
+from dataclasses import replace
 from pathlib import Path
-from tomllib import TOMLDecodeError
 from typing import Any
 
-from kompend.core.config.engine._dedupe import strip_duplicate_keys
+from config_hierarchy import ConfigFile, Hierarchy, Location, load
+
 from kompend.core.keys import PATHS_WIKI_DIR, EnvVar
-from kompend.core.paths import CONFIG_FILE, KOMP_CONFIG_FILE, PROJECT_CONFIG_FILE, VaultPaths
-from kompend.logging import get_logger
-from kompend.types import JSONDict, JSONValue
+from kompend.core.paths import CONFIG_FILE, KOMP_DIR, PROJECT_CONFIG_FILE, VaultPaths
 
-# ── File paths ───────────────────────────────────────────────────────────
+__all__ = [
+    "discover_configs",
+    "find_all_project_configs",
+    "find_global_config",
+    "find_project_config",
+    "get_global_config_file",
+    "get_project_config_file",
+    "load_config_files",
+    "load_toml",
+    "wiki_dir_for_discovery",
+]
 
-_PROJECT_CONFIG_NAMES: tuple[str, ...] = (KOMP_CONFIG_FILE, PROJECT_CONFIG_FILE)
-_GLOBAL_CONFIG_DIR: str = "kompend"
-_GLOBAL_CONFIG_NAME: str = CONFIG_FILE
+# Explicit project files, ordered highest precedence first. Listing the nested
+# local overlay explicitly makes `config_hierarchy` pick up
+# `.kompend/config.local.toml`. The framework also derives hidden local
+# variants such as `.kompend.local.toml`; `discover_configs` filters project
+# entries back to this declared set so kompend's documented layout is exact.
+_PROJECT_FILES: tuple[str, ...] = (
+    str(Path(KOMP_DIR) / f"{Path(CONFIG_FILE).stem}.local.toml"),
+    str(Path(KOMP_DIR) / CONFIG_FILE),
+    f"{Path(PROJECT_CONFIG_FILE).stem}.local.toml",
+    PROJECT_CONFIG_FILE,
+)
 
-logger = get_logger(__name__)
+# Basenames of the declared project files; hidden derived variants are dropped.
+_PROJECT_BASENAMES: frozenset[str] = frozenset(Path(name).name for name in _PROJECT_FILES)
+
+# Names that identify a *shared* config entry (as opposed to a local overlay).
+_SHARED_PROJECT_NAMES: frozenset[str] = frozenset({CONFIG_FILE, PROJECT_CONFIG_FILE})
 
 
 def load_toml(toml_file: Path) -> dict[str, Any]:
-    """Load a TOML file, returning an empty dict on failure.
+    """Load one TOML file into a nested dict.
 
-    Duplicate key assignments are tolerated: the first occurrence wins and
-    later duplicates are dropped with a warning, instead of rejecting the
-    whole file (tomllib raises "Cannot overwrite a value" on any
-    redefinition).
+    Missing files yield ``{}``. ``${VAR}`` and ``${VAR:-default}``
+    interpolation is applied; an unset variable without a default is left
+    verbatim (``strict=False``), matching kompend's historical behaviour.
+    Malformed TOML raises :class:`config_hierarchy.HierarchyError` — a broken
+    config is an error, never silently empty.
     """
-    try:
-        text = toml_file.read_bytes().decode("utf-8")
-    except Exception as exc:
-        logger.warning("Failed to load config %s: %s", toml_file, exc, exc_info=True)
+    if not toml_file.is_file():
         return {}
-    try:
-        data: dict[str, Any] = tomllib.loads(text)
-    except TOMLDecodeError as exc:
-        recovered = _reload_tolerating_duplicates(text, toml_file, exc)
-        if recovered is None:
-            return {}
-        data = recovered
-    data = _expand_env_vars_recursive(data)
-    data = _strip_strings_recursive(data)
-    logger.debug("Loaded config from %s", toml_file)
-    return data
+    merged = load([toml_file], interpolate=True, strict=False)
+    return _strip_strings_recursive(dict(merged.overlay().data))
 
 
-def _reload_tolerating_duplicates(text: str, toml_file: Path, exc: TOMLDecodeError) -> dict[str, Any] | None:
-    """Re-parse *text* with duplicate keys dropped, or ``None`` if unrecoverable.
+def load_config_files(paths: list[Path]) -> list[ConfigFile]:
+    """Load several config files in precedence order, normalising strings.
 
-    Only engages on tomllib's duplicate-key error; any other decode error —
-    and any duplicate pattern the tolerant scanner cannot resolve — falls
-    back to the original failure path.
+    ``paths`` must be ordered highest precedence first. Parsing happens in one
+    framework call so a syntax error names the offending file exactly as the
+    hierarchy does.
     """
-    message = str(exc)
-    if "Cannot overwrite a value" not in message and "Cannot declare" not in message:
-        logger.warning("Failed to load config %s: %s", toml_file, exc, exc_info=True)
-        return None
-    cleaned, dropped = strip_duplicate_keys(text)
-    if not dropped:
-        logger.warning("Failed to load config %s: %s", toml_file, exc, exc_info=True)
-        return None
-    summary = ", ".join(f"{key} (line {lineno})" for key, lineno in dropped)
-    logger.warning(
-        "Config %s contains duplicated keys — kept the first occurrence, dropped: %s",
-        toml_file,
-        summary,
-    )
-    try:
-        cleaned_data: dict[str, Any] = tomllib.loads(cleaned)
-    except TOMLDecodeError as reload_exc:
-        logger.warning("Failed to load config %s: %s", toml_file, reload_exc, exc_info=True)
-        return None
-    return cleaned_data
+    if not paths:
+        return []
+    merged = load(paths, interpolate=True, strict=False)
+    return [ConfigFile(path=file.path, data=_strip_strings_recursive(dict(file.data))) for file in merged.files]
 
 
-def _expand_env_vars_recursive(data: JSONDict) -> JSONDict:
-    """Recursively expand env vars in all string values of a config table."""
-
-    def walk(value: JSONValue) -> JSONValue:
+def _strip_strings_recursive(data: dict[str, Any]) -> dict[str, Any]:
+    """Strip surrounding whitespace from every string leaf, recursively."""
+    result: dict[str, Any] = {}
+    for key, value in data.items():
         if isinstance(value, str):
-            return _expand_env_vars(value)
-        if isinstance(value, dict):
-            return {k: walk(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [walk(v) for v in value]
-        return value
-
-    return {k: walk(v) for k, v in data.items()}
-
-
-# ── Env var expansion ───────────────────────────────────────────────────
-
-
-def _expand_env_vars(value: str) -> str:
-    """Expand ``$VAR`` and ``${VAR}`` patterns in a string."""
-
-    def _replace(match: re.Match) -> str:
-        var = match.group(2) or match.group(1) or ""
-        return os.environ.get(var, match.group(0))
-
-    return re.sub(r"\$(\w+)|\$\{(\w+)\}", _replace, value)
-
-
-def _strip_strings_recursive(data: JSONDict) -> JSONDict:
-    """Recursively strip leading/trailing whitespace from all string values."""
-
-    def walk(value: JSONValue) -> JSONValue:
-        if isinstance(value, str):
-            return value.strip()
-        if isinstance(value, dict):
-            return {k: walk(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [walk(v) for v in value]
-        return value
-
-    return {k: walk(v) for k, v in data.items()}
+            result[key] = value.strip()
+        elif isinstance(value, dict):
+            result[key] = _strip_strings_recursive(value)
+        elif isinstance(value, list):
+            result[key] = [item.strip() if isinstance(item, str) else _strip_strings_recursive(item) if isinstance(item, dict) else item for item in value]
+        else:
+            result[key] = value
+    return result
 
 
 def find_all_project_configs(start_dir: Path | None = None) -> list[Path]:
-    """Walk up from *start_dir* collecting all project config files.
-
-    Per directory, a gitignored local overlay (``<config>.local.toml``,
-    mise-style) is listed before its committed sibling so the closest-wins
-    merge in :func:`_merge_project_configs` applies it last.
-    """
-    current = VaultPaths(start_dir).base_dir
-    found: list[Path] = []
-    seen_dirs: set[Path] = set()
-    for parent in [current] + list(current.parents):
-        if parent in seen_dirs:
-            continue
-        seen_dirs.add(parent)
-        for name in _PROJECT_CONFIG_NAMES:
-            candidate = parent / name
-            if candidate.is_file():
-                local = candidate.with_name(candidate.name.removesuffix(".toml") + ".local.toml")
-                if local.is_file():
-                    found.append(local)
-                found.append(candidate)
-                break
-    return found
-
-
-def find_global_config() -> Path | None:
-    """Return the global config path if it exists.
-
-    Location follows XDG convention: ``$XDG_CONFIG_HOME/kompend/config.toml``.
-    """
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    config_dir = Path(xdg) if xdg else Path.home() / ".config"
-    candidate = config_dir / _GLOBAL_CONFIG_DIR / _GLOBAL_CONFIG_NAME
-    return candidate if candidate.is_file() else None
-
-
-def wiki_dir_for_discovery(cli_overrides: dict[str, Any] | None) -> Path | None:
-    """Return the dir to start project-config discovery from.
-
-    Reflects explicit vault selection (``--wiki-dir`` or ``KOMP_WIKI_DIR``).
-
-    Kept as a direct read rather than delegating to ``vault_paths_from_ctx``:
-    this runs during config discovery, below the CLI layer, so it can't depend
-    on ``ctx``.
-    """
-    raw: str | None = None
-    if cli_overrides:
-        raw = cli_overrides.get(PATHS_WIKI_DIR)
-    if raw is None:
-        # KOMP_WIKI_DIR is the config-map env alias for PATHS_WIKI_DIR; read it
-        # directly here because config discovery needs the dir to start from.
-        raw = os.environ.get(EnvVar.WIKI_DIR)
-    if not raw:
-        return None
-    return Path(raw).expanduser().resolve()
+    """Return existing project config files, closest first."""
+    return [loc.path for loc in discover_configs(start_dir) if loc.scope == "project"]
 
 
 def get_project_config_file(start_dir: Path | None = None) -> Path:
-    """Return the project config file path used by ``kompend config set``."""
-    current = VaultPaths(start_dir).base_dir
-    found = find_project_config(current)
-    if found is not None:
-        return found
-    return VaultPaths(current).config_file
-
-
-# ── Config file discovery ───────────────────────────────────────────────
+    """Return the project config path, falling back to `.kompend/config.toml`."""
+    return find_project_config(start_dir) or VaultPaths(start_dir).config_file
 
 
 def find_project_config(start_dir: Path | None = None) -> Path | None:
-    """Walk up from *start_dir* looking for project config files."""
-    current = VaultPaths(start_dir).base_dir
-    for parent in [current] + list(current.parents):
-        for name in _PROJECT_CONFIG_NAMES:
-            candidate = parent / name
-            if candidate.is_file():
-                return candidate
+    """Return the first existing *shared* project config, if any."""
+    for loc in discover_configs(start_dir):
+        if loc.scope == "project" and loc.path.name in _SHARED_PROJECT_NAMES:
+            return loc.path
     return None
 
 
-def get_global_config_file(*, create: bool = False) -> Path:
-    """Return the global config file path (XDG convention)."""
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    config_dir = Path(xdg) if xdg else Path.home() / ".config"
-    target = config_dir / _GLOBAL_CONFIG_DIR / _GLOBAL_CONFIG_NAME
+def find_global_config() -> Path | None:
+    """Return the shared user config file, if it exists."""
+    for loc in discover_configs():
+        if loc.scope == "user" and loc.path.name == CONFIG_FILE:
+            return loc.path
+    return None
+
+
+def discover_configs(start_dir: Path | None = None) -> list[Location]:
+    """Return every existing config location, highest precedence first.
+
+    Project entries come first (nearest ancestor first), followed by user and
+    system scopes. Only existing files are returned, so the result is directly
+    loadable.
+    """
+    cwd = VaultPaths(start_dir).base_dir
+    return [loc for loc in _hierarchy().locations(cwd=cwd) if loc.path.is_file() and (loc.scope != "project" or loc.path.name in _PROJECT_BASENAMES)]
+
+
+def get_global_config_file(create: bool = False) -> Path:
+    """Return the user-scope config file, optionally creating its directory."""
+    target = _hierarchy().writable_location("user")
+    if target is None:  # pragma: no cover - the user scope always has a dir
+        raise RuntimeError("config hierarchy has no writable user location")
     if create:
         target.parent.mkdir(parents=True, exist_ok=True)
     return target
+
+
+def _hierarchy() -> Hierarchy:
+    """Return kompend's hierarchy: project files, user XDG, system scope."""
+    base = Hierarchy.for_app("kompend", project_files=_PROJECT_FILES)
+    return replace(base, project_dirs=())
+
+
+def wiki_dir_for_discovery(cli_overrides: dict[str, object] | None = None) -> Path:
+    """Resolve the wiki directory used to start hierarchical discovery."""
+    explicit = (cli_overrides or {}).get(PATHS_WIKI_DIR)
+    if explicit is not None:
+        return Path(str(explicit)).expanduser().resolve()
+    env_value = os.environ.get(EnvVar.WIKI_DIR.value)
+    if env_value:
+        return Path(env_value).expanduser().resolve()
+    return VaultPaths().base_dir

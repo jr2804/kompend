@@ -60,7 +60,6 @@ dependencies = [
     "mail-parser>=4.11.0",
     "toon-format>=1.2.0",
     "ison-py>=1.2.0",
-    "pydantic-settings>=2.16.3",
     "py7zr>=1.1.4",
     "unrar2-cffi>=0.5.0",
     "json-repair[schema]>=0.64.9",
@@ -88,6 +87,7 @@ dependencies = [
     # (structure-heavy pages) and web (HTML). Only the heavy MinerU and OCR
     # stacks stay optional.
     "parsecraft[pymupdf,word,docling,web]>=2026.11.8",
+    "config-hierarchy>=2026.12.4",
 ]
 
 [project.scripts]

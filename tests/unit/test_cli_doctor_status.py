@@ -149,7 +149,12 @@ class TestDoctorWikiContext:
         its skip path, and the catalogue refresh stays pinned to the local
         cache.
         """
-        monkeypatch.setattr(_precedence, "find_global_config", lambda: None)
+        discover = _precedence.discover_configs
+        monkeypatch.setattr(
+            _precedence,
+            "discover_configs",
+            lambda start_dir=None: [loc for loc in discover(start_dir) if loc.scope == "project"],
+        )
         monkeypatch.setattr(providers.catalog, "ensure_fresh", lambda ttl_hours=None: False)
 
 
