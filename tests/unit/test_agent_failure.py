@@ -378,6 +378,14 @@ class TestBoundaryLogging:
         assert "failed on '26253-j30_root'" in caplog.text
         assert "spent its request budget" not in caplog.text
 
+    def test_a_size_verdict_is_not_logged_as_a_failure(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The stage halves the payload and logs the remedy; this line is INFO."""
+        with caplog.at_level("INFO"):
+            _retries.failure(self._Host(), LLMContextOverflowError("prompt does not fit", stated_limit=64_000), self._Deps())
+
+        assert "failed on" not in caplog.text
+        assert "needs a smaller payload on '26253-j30_root'" in caplog.text
+
     def _budget_error(self) -> LLMOutputError:
         """The exact chain the boundary produces: LLMOutputError <- UsageLimitExceeded."""
         try:

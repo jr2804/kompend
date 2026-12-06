@@ -53,7 +53,10 @@ _DEFAULT_TRANSIENT_BACKOFF_SECONDS: float = 5.0
 DEFAULT_HEADROOM_FRAC: Final[float] = 1.1
 #: Fixed price of a session: the "no more items" probe and the closing turn.
 DEFAULT_SESSION_OVERHEAD: int = 2
-
+#: Failure kinds the caller remedies by re-planning a smaller payload. The
+#: remedy logs its own line, so the agent reports these at ``INFO`` instead of
+#: a second ``WARNING ... failed`` for the same event.
+_SIZE_VERDICTS: Final[frozenset[AgentFailureKind]] = frozenset({AgentFailureKind.CONTEXT_OVERFLOW, AgentFailureKind.OUTPUT_LIMIT})
 logger = logging.getLogger(__name__)
 
 
@@ -190,9 +193,6 @@ def require_input_fit(
     run: extraction windows the text and halves the batch, generation halves
     the segment. An unknown window, or a payload that cannot be measured,
     passes - the provider's own rejection stays the backstop there.
-
-    Run c9e2ada9: one ~113 911-token prompt went to a 64 000-token window
-    (the provider counted 86 433 of 86 000) and the 400 aborted the compile.
     """
     window = agent.context_window
     if not window:
@@ -217,6 +217,11 @@ def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> LLMOutputError:
     sees. Reporting it as ``WARNING ... failed`` here put two warnings on
     the console for a single event, and the first one claimed a failure
     where the resume contract had worked as designed.
+
+    A size verdict (context overflow, output limit) is the same shape: the
+    stage halves the payload and logs the remedy, so the verdict is
+    ``INFO`` too. ``WARNING`` is reserved for a failure no automatic remedy
+    covers.
     """
     debug_hint = f" (debug: {agent._last_debug_file})" if agent._last_debug_file else ""
     ctx_info = _context_usage_str(agent.usage_tracker)
@@ -233,9 +238,20 @@ def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> LLMOutputError:
             ctx_info,
         )
         return _map_agent_error(exc, model_string=agent.model_string, debug_hint=debug_hint)
-    if classify_agent_failure(exc) is AgentFailureKind.REQUEST_BUDGET:
+    kind = classify_agent_failure(exc)
+    if kind is AgentFailureKind.REQUEST_BUDGET:
         logger.info(
             "Agent '%s' spent its request budget on '%s': %s%s",
+            type(agent).__name__,
+            deps.source_id,
+            exc,
+            ctx_info,
+        )
+    elif kind in _SIZE_VERDICTS:
+        # A size verdict, not a model failure: the stage halves the payload and
+        # logs the remedy, so this line only names the verdict at INFO.
+        logger.info(
+            "Agent '%s' needs a smaller payload on '%s': %s%s",
             type(agent).__name__,
             deps.source_id,
             exc,
