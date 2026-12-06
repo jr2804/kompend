@@ -65,7 +65,7 @@ kompend query "what is the main result?"
 - [Getting Started](guides/cli.md) — CLI setup, compile/query examples
 - [Input Pipeline](guides/input-pipeline.md) — capture/learn/distill/consolidate: turning notes into wiki sources
 - [Initialization](guides/initialization.md) — `kompend init` project scaffolding
-- [Configuration](guides/configuration.md) — 5-layer config system, `kompend config` subcommands
+- [Configuration](guides/configuration.md) — 6-layer config system, `kompend config` subcommands
 - [Basic Principles](concepts/basic-principles.md) — What kompend does and why
 - [Document Extraction](guides/document-extraction.md) — Supported formats, parser selection, framework decisions
 

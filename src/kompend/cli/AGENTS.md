@@ -49,7 +49,7 @@ A module that fits none of those is a sign the concern is new — name it.
 **Why:** eager imports pulled heavy deps (pydantic-ai, parsecraft, MCP SDK)
 into every `kompend` invocation. With lazy registration and registry-rendered
 help, `--help` reads only `_registry.py`, and `--version` never loads the config
-engine (pydantic, `pydantic_settings`). `telemetry.py` owns `import logfire`;
+engine (pydantic). `telemetry.py` owns `import logfire`;
 the callback configures it after the `--version` exit, and `kompend/__init__.py`
 disables logfire's pydantic plugin (`PYDANTIC_DISABLE_PLUGINS`), which pydantic's
 plugin loader would otherwise import when the first model class is defined. The

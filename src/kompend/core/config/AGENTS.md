@@ -55,10 +55,9 @@ through this package — no other module reads config files or env vars directly
     `attachments.py`, `decision.py`
   - `_base.py` — shared pydantic base; `__init__.py` — public re-exports
 - `engine/` — Split resolution engine (discrete stages):
-  - `_env.py` — Env var loading (``KOMP_*``)
-  - `_loading.py` — TOML file loading
-  - `_dedupe.py` — Duplicate-key tolerant TOML rewriting (keeps first occurrence)
-  - `_overlay.py` — Config overlay merging
+  - `_env.py` — Env var loading (``KOMP_*``), coerced through the schema
+  - `_loading.py` — Hierarchy discovery and TOML loading via ``config_hierarchy``
+  - `_overlay.py` — Config value mutation (`kompend config set`)
   - `_precedence.py` — Precedence ordering and final resolution
   - `_schema.py` — Config schema validation; re-exports `DEFAULTS` from
     `models/root.py`
@@ -83,34 +82,36 @@ comment (`key = "value"  # other, values`); the value domains come from
 `list[X]` forms. `_STR_ENUM_CHOICES` is empty and stays empty: a str-typed
 key with a closed domain is a missing `StrEnum`.
 
-`_loading.load_toml()` tolerates duplicated key assignments: tomllib's
-duplicate errors ("Cannot overwrite a value", "Cannot declare … twice")
-trigger `_dedupe.strip_duplicate_keys()`, which drops later
-re-assignments (first occurrence wins) and logs a warning naming each
-dropped key and line number. Only *adjacent* `[table]` re-declarations
-are merged; non-adjacent re-opens and any other TOML error still fall
-through to the hard-failure path (empty config + warning).
+`_loading.load_toml()` delegates TOML parsing and file discovery to
+`config_hierarchy`. Within one ancestor the order is
+`.kompend/config.local.toml`, `.kompend/config.toml`, `kompend.local.toml`,
+`kompend.toml` (nearest ancestor first), then the user scope
+(`~/.config/kompend`, honouring an absolute `$XDG_CONFIG_HOME`) and the system
+scope. `${VAR}` and `${VAR:-default}` interpolation is applied; an unset
+variable without a default stays verbatim. Invalid TOML — duplicate keys
+included — raises `HierarchyError`; a broken config is never silently empty.
 
 ### Precedence order (memorize this)
 
 ```text
-CLI args  >  env vars (KOMP_*)  >  project kompend.toml  >  global config.toml  >  defaults
+CLI args  >  env vars (KOMP_*)  >  project hierarchy  >  user config  >  system config  >  defaults
 ```
 
-When adding a new config key, **all 5 layers must work**. Test each.
+When adding a new config key, **all six layers must work**. Test each.
 
 ### Project config discovery (Layer 3)
 
 `resolve_config` locates the project config file by walking **up** from a
 start dir. The start dir is:
 
-1. **`--config <file>`** → that exact file (replaces discovery entirely).
+1. **`--config <file>`** → that exact file (replaces the project layer; the
+   user and system layers still apply).
 2. **`--wiki-dir <vault>` / `KOMP_WIKI_DIR`** → discover from the vault.
    Operating on a vault means reading *that* vault's config, not the cwd's.
    This is what makes `kompend --wiki-dir vault ...` self-contained.
 3. Otherwise → the **current working directory** (walk up the tree).
 
-Helper: `_wiki_dir_for_discovery()` (`_core.py`). CLI/output-shape/tuning
+Helper: `wiki_dir_for_discovery()` (`engine/_loading.py`). CLI/output-shape/tuning
 values are config-only — override per-run with `--set key=val` (see CLI DOX).
 
 ### Adding a new config key — checklist

@@ -2,14 +2,15 @@
 
 kompend uses a layered configuration system. Values are resolved from multiple sources, with CLI flags taking the highest priority and built-in defaults the lowest.
 
-## 5-Layer Precedence
+## 6-Layer Precedence
 
 ```text
 1. CLI flags (--wiki-dir, --set, model swaps, ...)   ← highest
 2. Environment variables (KOMP_*)
 3. Project config (.kompend/config.toml + kompend.toml) — discovered from --wiki-dir when set
-4. Global config (~/.config/kompend/config.toml)
-5. Built-in defaults                              ← lowest
+4. User config (~/.config/kompend/config.toml)
+5. System config (/etc/kompend/config.toml)
+6. Built-in defaults                              ← lowest
 ```
 
 ### Layer 1: CLI flags
@@ -41,10 +42,10 @@ All environment variables use the `KOMP_` prefix and map to dotted config keys:
 
 ### Layer 3: Project config (hierarchical)
 
-kompend searches for project config files by walking up from the current directory to the filesystem root. Two filenames are recognized:
+kompend searches for project config files by walking up from the current directory to the filesystem root. Two committed filenames are recognized:
 
 - **`.kompend/config.toml`** — the primary project config (created by `kompend init`)
-- **`kompend.toml`** — legacy fallback, supported for backward compatibility
+- **`kompend.toml`** — an alternative project config at the repository root
 
 Each committed config can be overlaid by a **local, gitignored twin** —
 `.kompend/config.local.toml` next to `.kompend/config.toml`, `kompend.local.toml`
@@ -53,7 +54,12 @@ filename). Local values win over the committed config in the same
 directory. Use it for machine-specific secrets like provider API keys;
 `kompend init` ignores these files in the generated `.gitignore`.
 
-If multiple files exist in the hierarchy, they are merged with **closest-to-CWD wins** semantics. Deep merge at the section level; individual keys are overwritten (lists replaced, not concatenated).
+Within one directory the precedence order is
+`.kompend/config.local.toml` > `.kompend/config.toml` >
+`kompend.local.toml` > `kompend.toml`. If multiple files exist in the
+hierarchy, they are merged with **closest-to-CWD wins** semantics. Deep merge
+at the section level; individual keys are overwritten (lists replaced, not
+concatenated).
 
 Example hierarchy:
 
@@ -67,11 +73,20 @@ Example hierarchy:
 
 Running `kompend compile` from `my-wiki/` resolves both files; the child's keys win.
 
-### Layer 4: Global config
+### Layer 4: User config
 
-A single global config file at `~/.config/kompend/config.toml` (or `%APPDATA%\kompend\config.toml` on Windows). Used for machine-wide defaults like LLM model selection.
+A user-wide config file at `~/.config/kompend/config.toml` (honouring an
+absolute `$XDG_CONFIG_HOME`). `config.local.toml` and `conf.d/*.toml`
+drop-ins in the same directory are applied as lower-precedence overlays. Use
+this layer for machine-wide defaults like LLM model selection.
 
-### Layer 5: Defaults
+### Layer 5: System config
+
+An optional system-wide file at `/etc/kompend/config.toml`, with the same
+`config.local.toml` and `conf.d/*.toml` overlay layout. Use it for defaults
+shared by every user on the machine.
+
+### Layer 6: Defaults
 
 Built-in defaults ship with the package. Inspect them via `kompend config list`.
 
@@ -84,7 +99,7 @@ kompend config get compile.output.format
 kompend config get paths.wiki_dir
 ```
 
-Prints the resolved value, respecting all 5 layers.
+Prints the resolved value, respecting all six layers.
 
 ### `kompend config set`
 
@@ -153,14 +168,13 @@ Status legend:
 The exit code is `0` (clean), `1` (only modified), or `2` (errors), so
 this command plugs straight into CI to catch typos in checked-in config.
 
-### Duplicate keys
+### Malformed TOML
 
-A key assigned twice in the same table (a common hand-merge artifact)
-no longer discards the whole file. Kompend keeps the first occurrence,
-drops the later duplicates, and logs a warning naming each dropped key
-and its line number. Adjacent re-declarations of the same `[table]`
-header are merged the same way; any other TOML error still fails the
-file load.
+Config files must be valid TOML. A duplicate key, a re-opened table, or any
+other syntax error raises `HierarchyError` naming the offending file — kompend
+never silently replaces a broken config with empty values. `${VAR}` and
+`${VAR:-default}` interpolation is applied to string values; an unset variable
+without a default stays verbatim.
 
 ### Removed keys
 
