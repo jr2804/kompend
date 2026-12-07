@@ -72,6 +72,8 @@ class ModelHost(_DebugSource, Protocol):
     llm: LLMConfig | None
     context_window: int | None
     usage_tracker: UsageTracker | None
+    #: The agent's output type; ``str`` for a free-text agent.
+    result_type: type
 
     def _estimate_prompt_tokens(self, messages: Sequence[ModelMessage]) -> int | None:
         """Rough token count of a request payload, ``None`` when unknown."""

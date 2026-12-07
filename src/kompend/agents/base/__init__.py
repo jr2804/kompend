@@ -19,6 +19,7 @@ from kompend.agents.base.deps import (
     ResultT,
     resolve_retry_budget,
 )
+from kompend.agents.base.models import request_text_chars
 from kompend.agents.base.retries import (
     DEFAULT_HEADROOM_FRAC,
     DEFAULT_SESSION_OVERHEAD,
@@ -46,6 +47,7 @@ __all__ = [
     "_is_cache_rejection",
     "agent_class",
     "build_agent",
+    "request_text_chars",
     "resolve_retry_budget",
     "session_plan",
 ]

@@ -9,13 +9,16 @@ silently reorder or drop a processor.
 from __future__ import annotations
 
 import pytest
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
+from kompend.compilation.schema import GenerationOutput
 from kompend.llm.postprocess import (
     ResponsePipeline,
     SurrogateScrubber,
     default_pipeline,
     list_registered_processors,
     pipeline_from_registry,
+    repair_pipeline,
 )
 
 
@@ -73,6 +76,28 @@ class TestRegistry:
     def test_pipeline_from_registry_raises_on_unknown_name(self) -> None:
         with pytest.raises(ValueError, match="Unknown post-processor"):
             pipeline_from_registry(["not_a_processor"])
+
+
+class TestRepairPipeline:
+    """The repairs alone, for the response the agent graph assembles from a stream."""
+
+    def test_it_is_the_default_pipeline_without_its_recorders(self) -> None:
+        pipeline = repair_pipeline(schema_resolver=lambda: None)
+
+        assert _processor_types(pipeline) == ["SurrogateScrubber", "ToolCallRepair", "ThinkingPartRepair"]
+
+    def test_an_answer_with_an_invalid_escape_becomes_the_result_call(self) -> None:
+        """LaTeX copied from the source leaves a backslash the JSON cannot hold; the repair salvages it (run ae07d945)."""
+        content = "x " + chr(92) + "left( y"
+        answer = '{"pages": [{"title": "M", "content": "' + content + '"}]}'
+        response = ModelResponse(parts=[TextPart(content=answer)])
+
+        repair_pipeline(schema_resolver=lambda: GenerationOutput)(response)
+
+        part = response.parts[0]
+        assert isinstance(part, ToolCallPart)
+        assert part.tool_name == "final_result"
+        assert part.args == {"pages": [{"title": "M", "content": content}]}
 
 
 def _processor_types(pipeline: ResponsePipeline) -> list[str]:

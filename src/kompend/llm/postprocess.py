@@ -462,3 +462,18 @@ def default_pipeline(
         debug_saver__model_name=model_name,
         debug_saver__messages=messages,
     )
+
+
+def repair_pipeline(*, schema_resolver: Callable[[], type[BaseModel] | None]) -> ResponsePipeline:
+    """The repairs of :func:`default_pipeline`, without its recorders.
+
+    For the response the agent graph assembles from a stream. The model wrapper
+    repairs the response of a plain request, but a streamed one never passes
+    through its pipeline, so an ``after_model_request`` hook applies this one
+    to the copy the graph validates.
+    """
+    return pipeline_from_registry(
+        ["surrogate_scrub", "tool_call_repair", "thinking_part_repair"],
+        tool_call_repair__schema_resolver=schema_resolver,
+        thinking_part_repair__schema_resolver=schema_resolver,
+    )

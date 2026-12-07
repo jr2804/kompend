@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 from unittest.mock import MagicMock
 
 import pytest
+from pydantic import BaseModel
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+from pydantic_ai.capabilities import Hooks
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.models import ModelProfile
+from pydantic_ai.models.test import TestModel
 from pydantic_ai_harness.compaction import (
     CompactOnRequest,
     ContextUsageMeasuredEvent,
@@ -16,9 +21,10 @@ from pydantic_ai_harness.compaction import (
     SummarizingCompaction,
 )
 
-from kompend.agents.base import KompendAgentBase, resolve_retry_budget
+from kompend.agents.base import KompendAgentBase, request_text_chars, resolve_retry_budget
 from kompend.agents.context_manager import GrowthGatedCompaction
 from kompend.agents.deps import PipelineAgentDeps
+from kompend.agents.kompend_model import KompendModel
 from kompend.core.config import CompactionConfig, ContextManagerPreset, ReasoningEffort
 from kompend.core.config._configs import LLMConfig, LlmDataFormat
 from kompend.llm.request_budget import chars_to_tokens
@@ -337,7 +343,8 @@ class TestConfigDrivenDefaults:
         never with a private ratio.
         """
         messages = [ModelRequest(parts=[UserPromptPart(content="x" * 1000)])]
-        payload_chars = len(ModelMessagesTypeAdapter.dump_json(cast(list[Any], messages)))
+        payload_chars = request_text_chars(messages)
+        assert payload_chars is not None
 
         clamped = self._agent(llm=LLMConfig(default_chars_per_token=8.0))._estimate_prompt_tokens(messages)
         assert clamped == chars_to_tokens(payload_chars, chars_per_token=8.0)
@@ -352,7 +359,8 @@ class TestConfigDrivenDefaults:
         tracker = UsageTracker()
         agent = self._agent(llm=llm, usage_tracker=tracker)
         messages = [ModelRequest(parts=[UserPromptPart(content="x" * 1000)])]
-        payload_chars = len(ModelMessagesTypeAdapter.dump_json(cast(list[Any], messages)))
+        payload_chars = request_text_chars(messages)
+        assert payload_chars is not None
         floor_estimate = agent._estimate_prompt_tokens(messages)
 
         for _ in range(llm.density_min_samples):
@@ -368,6 +376,33 @@ class TestConfigDrivenDefaults:
         assert floor_estimate is not None
         assert measured == chars_to_tokens(payload_chars, chars_per_token=1.68)
         assert measured > floor_estimate
+
+    def test_prompt_estimate_counts_the_text_not_its_json_encoding(self) -> None:
+        """The guard measures the text the planner sized; escapes are not characters.
+
+        Run ae07d945: the JSON encoding of a LaTeX-heavy conversation came to
+        about twice its text, so requests the planner had fitted were refused
+        on their first retry (about 42k real tokens against a 64k window).
+        """
+        dense = (chr(92) + chr(34)) * 10 + chr(10)
+        text = dense * 500
+        messages = [ModelRequest(parts=[UserPromptPart(content=text)])]
+
+        estimate = self._agent()._estimate_prompt_tokens(messages)
+
+        assert estimate is not None
+        assert chars_to_tokens(len(text)) <= estimate <= chars_to_tokens(len(text) + 64)
+        assert estimate * 2 <= chars_to_tokens(len(ModelMessagesTypeAdapter.dump_json(cast("list[Any]", messages))))
+
+    def test_tool_call_arguments_count_as_their_text(self) -> None:
+        """A tool call's arguments are JSON text already; they are not escaped a second time."""
+        arguments = "{" + (chr(34) + chr(92) + chr(34)) * 100 + "}"
+        messages = [ModelResponse(parts=[ToolCallPart(tool_name="final_result", args=arguments)])]
+
+        chars = request_text_chars(messages)
+
+        assert chars is not None
+        assert len(arguments) + len("final_result") <= chars <= len(arguments) + 200
 
     def test_compaction_tuning_comes_from_the_config(self) -> None:
         """``compile.llm.compaction`` reaches the agent unless the site set it."""
@@ -450,6 +485,73 @@ class TestToolRetryBudget:
 
         agent = _A(model_string="ollama/noop", retries=4)
         assert agent.tool_retry_budget() == 4
+
+
+class _RepairPage(BaseModel):
+    title: str
+    content: str
+
+
+class _RepairPages(BaseModel):
+    pages: list[_RepairPage]
+
+
+class TestStreamedResponseRepair:
+    r"""A streamed structured answer gets the model wrapper's repairs.
+
+    The agent graph assembles a streamed response itself, out of the
+    wrapper's reach, and every tracked agent streams (the usage gauge
+    listens to events). So an answer whose JSON carries an unescaped
+    backslash — LaTeX copied from the source — reached pydantic-ai's strict
+    parser and was asked for again: in run ae07d945 three answers in a row
+    were rejected for "Invalid \\escape", and each stayed in the
+    conversation until it no longer fit the window.
+    """
+
+    @pytest.mark.parametrize("delta_retry", [False, True])
+    def test_an_answer_with_an_invalid_escape_is_repaired_not_retried(self, monkeypatch: pytest.MonkeyPatch, delta_retry: bool) -> None:
+        content = "x " + chr(92) + "left( y " + chr(92) + "leq 2400"
+        answer = '{"pages": [{"title": "M", "content": "' + content + '"}]}'
+        tracker = UsageTracker()
+        delegate = TestModel()
+        delegate.custom_output_text = answer
+        wrapper = KompendModel(delegate, usage_tracker=tracker)
+        # Ollama serves structured output as prompted text: the answer is JSON in a
+        # text part. The agent prices its requests against the wrapper, so the
+        # wrapper carries the mode too.
+        prompted = ModelProfile(**{**delegate.profile, "default_structured_output_mode": "prompted"})
+        delegate.profile = prompted
+        wrapper.profile = prompted
+
+        class _Streamed(KompendAgentBase[_RepairPages, Any]):
+            pass
+
+        if delta_retry:
+            _Streamed.supports_delta_retry = True
+        monkeypatch.setattr(_Streamed, "model_builder", staticmethod(lambda _model_string: wrapper))
+        agent = _Streamed(
+            model_string="ollama/noop",
+            usage_tracker=tracker,
+            llm=LLMConfig(context_manager="default", delta_retry_enabled=delta_retry),
+        )
+
+        result = agent.run(cast("Any", SimpleNamespace(source_id="src")), user_prompt="ping")
+
+        assert result.pages[0].content == content
+        assert tracker.call_count == 1, "a repaired answer is not asked for again"
+
+    def test_every_structured_agent_carries_the_hook_and_no_free_text_agent_does(self) -> None:
+        class _Structured(KompendAgentBase[_RepairPages, Any]):
+            pass
+
+        class _FreeText(KompendAgentBase[str, Any]):
+            pass
+
+        structured = _Structured(model_string="ollama/noop")._build_agent().root_capability.capabilities
+        free_text = _FreeText(model_string="ollama/noop")._build_agent().root_capability.capabilities
+
+        assert sum(isinstance(capability, Hooks) for capability in structured) == 1
+        assert not [capability for capability in free_text if isinstance(capability, Hooks)]
 
 
 def _summarizer(agent: KompendAgentBase[Any, Any]) -> SummarizingCompaction:

@@ -71,6 +71,7 @@ from kompend.agents.base.models import (
     build_top_level_model,
     ceiling_model_settings,
     estimate_prompt_tokens,
+    make_response_repair_hook,
     model_max_output,
     output_ceiling,
 )
@@ -648,6 +649,12 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             # thread still needs its density measured.
             capabilities.append(ReportContextUsage(context_window=self.context_window))
             capabilities.append(UsageGauge(self._on_usage_update))
+        if self.result_type is not str:
+            # `after_model_request` hooks run in reverse list order, so listing
+            # the repair first runs it after the delta-retry hook and a vault
+            # that enables delta-retry keeps its correction message. Free-text
+            # agents have nothing to repair.
+            capabilities.append(self._make_response_repair_hook())
         if self.delta_retry_enabled and type(self).supports_delta_retry:
             capabilities.append(self._make_delta_retry_hook())
         rlm_capability = self._resolve_rlm_capability(top_model)
@@ -720,6 +727,10 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     def _make_delta_retry_hook(self) -> Hooks:
         """Delegate to :func:`kompend.agents.base.delta_retry.make_delta_retry_hook`."""
         return make_delta_retry_hook(self)
+
+    def _make_response_repair_hook(self) -> Hooks:
+        """Delegate to :func:`kompend.agents.base.models.make_response_repair_hook`."""
+        return make_response_repair_hook(self)
 
     def _resolve_context_capability(self, model: Model) -> AbstractCapability[DepsT] | None:
         """Delegate to :func:`kompend.agents.base.context.resolve_context_capability`."""
