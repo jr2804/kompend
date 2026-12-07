@@ -44,7 +44,7 @@ surface, so importers never name a submodule:
 | `factory.py` | shared agent construction: `build_harness` and `build_session_agent` (used by every agent factory) |
 | `base/spec.py` | `AgentSpec` (data-only agent definition), `agent_class()`, `install_hooks()` and `build_agent()`; the agent modules' `SPEC` constants are the definitions |
 | `base/deps.py` | `AgentDeps` protocol, `ResultT`/`DepsT` typevars, `resolve_retry_budget()`, the `UNSET_*` sentinels |
-| `base/models.py` | top-level model assembly (failover chain) and output-ceiling arithmetic |
+| `base/models.py` | top-level model assembly (failover chain), output-ceiling arithmetic, the request-fit text measure (`request_text_chars`, `estimate_prompt_tokens`) and the streamed-response repair hook (`make_response_repair_hook`) |
 | `base/context.py` | context-manager and RLM capability assembly, judge resolution, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
 | `base/retries.py` | pre-send input-fit gate (with `base/input_fit.py`, which prices every request of a run - a retry carries the failed answer), transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
@@ -206,8 +206,13 @@ sharing this model) never inherits the parent's structured `result_type` —
 only a structured request runs structured repair.
 `request_stream()` mirrors the delegate's stream (pydantic-ai 2.70 routes any run
 whose agent has an `@on_event` listener — the usage gauge — through it): reasoning
-is merged and usage lands in the tracker, but response *repairs* cannot reach the
-graph's own assembly on that path (`FallbackModel` documents the same limitation).
+is merged and usage lands in the tracker, but the wrapper's response *repairs*
+cannot reach the graph's own assembly on that path (`FallbackModel` documents the
+same limitation). So every structured agent carries `make_response_repair_hook`
+(`base/models.py`): an `after_model_request` hook that applies
+`kompend.llm.postprocess.repair_pipeline` to the copy the graph validates, after
+the delta-retry hook. Without it a LaTeX backslash inside a JSON answer reached
+pydantic-ai's strict parser and was asked for again (run ae07d945).
 History compression lives on the Agent layer; the doctrine lives in `templates/compaction/`.
 
 ### Dependency types (`types.py`, `deps.py`)
