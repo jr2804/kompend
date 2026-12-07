@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic_ai import RunContext
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
@@ -25,6 +25,7 @@ from pydantic_ai.settings import ModelSettings
 from kompend.agents.base import KompendAgentBase
 from kompend.agents.failure import EmptyAnswerError
 from kompend.agents.kompend_model import KompendModel
+from kompend.compilation.schema import GenerationOutput
 from kompend.core.config import LLMConfig, ReasoningEffort
 from kompend.core.env import EnvVar
 from kompend.llm.usage import UsageTracker
@@ -171,6 +172,57 @@ class TestDelegation:
         assert result is expected
 
 
+class TestRequestScopedPostprocessing:
+    """A nested text call must not inherit its parent's output schema."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "summary",
+        [
+            '## Artifacts\nExample: [{"title": "IVAS"}]',
+            '## Artifacts\nExample: {"pages": [{"title": "IVAS"}]}',
+        ],
+    )
+    async def test_a_text_request_keeps_a_summary_containing_json(self, summary: str) -> None:
+        delegate = MagicMock(spec=TestModel)
+        delegate.model_name = "test-model"
+        delegate.request = AsyncMock(return_value=_make_response(summary))
+        wrapper = KompendModel(delegate, agent=_parent_agent())
+
+        result = await wrapper.request(_msgs(), None, ModelRequestParameters(output_mode="text"))
+
+        assert len(result.parts) == 1
+        assert isinstance(result.parts[0], TextPart)
+        assert result.parts[0].content == summary
+
+    @pytest.mark.asyncio
+    async def test_a_structured_request_still_converts_json_text(self) -> None:
+        delegate = MagicMock(spec=TestModel)
+        delegate.model_name = "test-model"
+        delegate.request = AsyncMock(return_value=_make_response('{"pages": [{"title": "IVAS"}]}'))
+        wrapper = KompendModel(delegate, agent=_parent_agent())
+
+        result = await wrapper.request(_msgs(), None, ModelRequestParameters(output_mode="tool"))
+
+        assert isinstance(result.parts[0], ToolCallPart)
+        assert result.parts[0].tool_name == "final_result"
+
+    @pytest.mark.asyncio
+    async def test_a_streamed_text_request_keeps_a_summary_containing_json(self) -> None:
+        summary = '## Artifacts\nExample: [{"title": "IVAS"}]'
+        delegate = TestModel()
+        delegate.custom_output_text = summary
+        wrapper = KompendModel(delegate, agent=_parent_agent())
+
+        async with wrapper.request_stream(_msgs(), None, ModelRequestParameters(output_mode="text")) as streamed:
+            async for _event in streamed:
+                pass
+            response = streamed.get()
+
+        assert isinstance(response.parts[0], TextPart)
+        assert response.parts[0].content == summary
+
+
 class TestDebugSaving:
     @pytest.mark.asyncio
     async def test_debug_not_saved_when_no_agent(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -311,6 +363,17 @@ class TestRequestStream:
 
         assert isinstance(result, str)
         assert tracker.call_count == 1
+
+
+def _parent_agent() -> Any:
+    """The parent agent whose structured schema a nested text call must not inherit."""
+    return SimpleNamespace(
+        output_type=GenerationOutput,
+        result_type=GenerationOutput,
+        stage="generation",
+        current_source_id="seg-1",
+        _last_debug_file=None,
+    )
 
 
 def _msgs() -> list[ModelRequest | ModelResponse]:

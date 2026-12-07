@@ -228,6 +228,9 @@ share 429, so the body's quota vocabulary (`QUOTA_BODY_MARKERS`, narrower than
 run, consulted atop every `invoke_agent` attempt (quota trips unconditionally,
 identical failures past one full retry cycle — `transient_retries`, at least a pair,
 refusing with `BreakerOpenError`, never transient, one WARNING on the trip).
+A size verdict (`CONTEXT_OVERFLOW` / `OUTPUT_LIMIT`) is excluded from that
+failure run: it is request-sizing feedback, and the stage halves the payload
+or lowers the window before it plans again.
 
 `kompend.llm.decision` holds the **decision model** vocabulary (TypeSafe SystemOne /
 Jev): `ErrorAction`, `ErrorDecision` (action only — never free text),

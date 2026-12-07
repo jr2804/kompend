@@ -20,7 +20,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from kompend.agents.base import KompendAgentBase
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.core.config._configs import LLMConfig
-from kompend.core.utils.exceptions import LLMOutputError, LLMTransientError, OutputBudgetExceeded
+from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError, OutputBudgetExceeded
 from kompend.llm.breaker import BreakerOpenError, ModelBreaker, breaker_for_tracker
 from kompend.llm.errors import is_quota_refusal, is_transient_error, quota_cause
 from kompend.llm.usage import UsageTracker
@@ -222,6 +222,30 @@ def test_an_answer_limit_never_trips_the_model() -> None:
 def _reserve_error() -> OutputBudgetExceeded:
     """An output-limit abort: the reply outgrew the room the request had."""
     return OutputBudgetExceeded("response exceeded the answer reserve of 8192 token(s) (~8193 generated); the request cannot deliver a complete answer")
+
+
+def test_a_local_context_refusal_never_trips_the_model() -> None:
+    """An input-fit refusal is a size signal, not a dead model.
+
+    Run 266ad50a lost three generation segments to the local request-fit
+    guard. The guard's ``LLMContextOverflowError`` has no HTTP status, so all
+    three signed identically and tripped the model even though generation
+    halves the segment after each one.
+    """
+    tracker = UsageTracker()
+    agent = _ScriptedAgent([_context_overflow()] * 6, llm=_llm(retries=0), usage_tracker=tracker)
+    for _ in range(6):
+        with pytest.raises(LLMOutputError):
+            agent.run(_DEPS, user_prompt="x")
+    assert agent.calls == 6, "every size refusal must reach the stage that shrinks it"
+
+
+def _context_overflow() -> LLMContextOverflowError:
+    """The local request-fit guard's refusal: no provider was contacted."""
+    return LLMContextOverflowError(
+        "Agent 'AgenticGenerationAgent' refused to send a ~65052-token prompt to a 64000-token window",
+        stated_limit=64000,
+    )
 
 
 def test_throttle_keeps_retrying_without_tripping() -> None:

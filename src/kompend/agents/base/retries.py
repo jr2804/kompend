@@ -140,15 +140,16 @@ def invoke_agent(
                     breaker.trip(model_id, quota_cause(exc), stage=deps.source_id)
                     raise failure(agent, breaker.refusal(model_id), deps) from exc
                 would_retry = transient_left > 0 and is_transient_error(exc)
-                if classify_agent_failure(exc) is AgentFailureKind.OUTPUT_LIMIT:
-                    # An answer that outgrew the window (or the provider's
-                    # output limit) is evidence about the request, not the
-                    # model: the stage that sent it shrinks the batch and
-                    # sends again, so this failure neither extends nor resets
-                    # the model's consecutive-failure run. Counting them
-                    # tripped the model for the rest of run 7f0c2b1b after
-                    # three reserve aborts, and every later extraction and
-                    # generation call was refused locally.
+                if classify_agent_failure(exc) in _SIZE_VERDICTS:
+                    # A size verdict is evidence about the request, not the
+                    # model: an answer outgrew its reserve, or an input-fit
+                    # guard refused a payload the stage can split. The stage
+                    # shrinks the batch/segment and sends again, so the
+                    # failure neither extends nor resets the model's
+                    # consecutive-failure run. Counting them tripped the
+                    # model for the rest of runs 7f0c2b1b (three reserve
+                    # aborts) and 266ad50a (three generation segments the
+                    # local request-fit guard refused).
                     pass
                 elif breaker.record_failure(model_id, exc, retry_budget) and would_retry:
                     # The run outlasted a full retry cycle across calls, but

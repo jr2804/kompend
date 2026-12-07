@@ -26,7 +26,7 @@ Failover is handled by wrapping multiple :class:`KompendModel` instances in
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from time import monotonic
 from typing import Any, Final, cast
@@ -164,7 +164,7 @@ class KompendModel(Model):
         _fail_on_empty_answer(response, model_request_parameters)
 
         pipeline = default_pipeline(
-            schema_resolver=self._schema_resolver,
+            schema_resolver=self._schema_resolver_for(model_request_parameters),
             agent=self._agent,
             model_name=self.model_name,
             usage_tracker=self._usage_tracker,
@@ -226,7 +226,7 @@ class KompendModel(Model):
                     await self._cancel_stream(streamed)
                     return
                 pipeline = default_pipeline(
-                    schema_resolver=self._schema_resolver,
+                    schema_resolver=self._schema_resolver_for(model_request_parameters),
                     agent=self._agent,
                     model_name=self.model_name,
                     usage_tracker=self._usage_tracker if streamed.usage.has_values() else None,
@@ -234,6 +234,20 @@ class KompendModel(Model):
                     elapsed_s=monotonic() - started,
                 )
                 pipeline(response)
+
+    def _schema_resolver_for(self, request_parameters: ModelRequestParameters) -> Callable[[], type[BaseModel] | None]:
+        """The output schema of the request being answered, not the parent agent's.
+
+        A nested agent such as the compaction summarizer reuses this model
+        while asking for plain text. Repairing that response against the
+        parent's structured ``result_type`` turns a JSON fragment inside a
+        summary into a ``final_result`` tool call the nested agent does not
+        have, or truncates the summary to the fragment. Structured repair
+        belongs to structured requests only.
+        """
+        if request_parameters.output_mode == _TEXT_OUTPUT_MODE:
+            return _no_output_schema
+        return self._schema_resolver
 
     def _merge_reasoning(self, model_settings: ModelSettings | None) -> ModelSettings | None:
         """Lay the configured reasoning level over *model_settings*.
@@ -271,6 +285,11 @@ class KompendModel(Model):
             await streamed.cancel()
         except Exception as exc:  # pragma: no cover - defensive teardown
             logger.debug("Could not cancel an abandoned stream: %s", exc)
+
+
+def _no_output_schema() -> type[BaseModel] | None:
+    """The output schema of a plain-text request."""
+    return None
 
 
 def _fail_on_empty_answer(response: ModelResponse, request_parameters: ModelRequestParameters) -> None:

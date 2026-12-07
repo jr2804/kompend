@@ -199,7 +199,11 @@ Thin delegate around any native pydantic-ai `Model`. Adds `_merge_reasoning()`
 `_fail_on_empty_answer()` (`EmptyAnswerError` instead of letting a blank
 response burn four output retries), `_save_debug()` (LLM debug log), and
 `_repair_tool_call_args()`/`_repair_text_part()` (`json_repair` before the
-strict validator, for malformed JSON from small local models).
+strict validator, for malformed JSON from small local models). Repair is
+request-scoped: `_schema_resolver_for()` reads the current request's
+`output_mode`, so a nested plain-text caller (the compaction summarizer
+sharing this model) never inherits the parent's structured `result_type` —
+only a structured request runs structured repair.
 `request_stream()` mirrors the delegate's stream (pydantic-ai 2.70 routes any run
 whose agent has an `@on_event` listener — the usage gauge — through it): reasoning
 is merged and usage lands in the tracker, but response *repairs* cannot reach the
