@@ -129,6 +129,35 @@ class TestSplitSources:
         assert content_a
         assert content_b
 
+    def test_a_pair_holding_nearly_all_the_text_is_cut_in_two(self) -> None:
+        """A large block plus a leftover splits into two real halves.
+
+        Run ae07d945: every segment was one block of about 100,000
+        characters plus a leftover of 20-170. Keeping the pairs intact
+        returned (everything, the leftover): the large half overflowed
+        again and the small one paged its concepts from a heading.
+        """
+        block = "x" * 100_000
+        leftover = "### 26253-j30\n\nk_{at"
+        sources = [("26253-j30", block), ("26253-j30", leftover)]
+
+        first, second = split_sources(sources)
+
+        first_chars = sum(len(content) for _, content in first)
+        second_chars = sum(len(content) for _, content in second)
+        assert 45_000 <= first_chars <= 55_000
+        assert 45_000 <= second_chars <= 55_000
+        assert "".join(content for _, content in first + second) == block + leftover
+        assert {label for label, _ in first + second} == {"26253-j30"}
+
+    def test_pairs_stay_intact_when_a_boundary_leaves_a_quarter_each_side(self) -> None:
+        sources = [("a", "x" * 80), ("b", "y" * 30)]
+
+        first, second = split_sources(sources)
+
+        assert first == [("a", "x" * 80)]
+        assert second == [("b", "y" * 30)]
+
     def test_nothing_to_shrink_gives_up(self) -> None:
         assert split_sources([]) == ([], [])
         assert split_sources([("a", "")]) == ([("a", "")], [])

@@ -243,8 +243,10 @@ def segment_sources(
     """Split source content into segments of at most *segment_size* chars.
 
     Returns a list of segments, where each segment is a list of
-    ``(label, content)`` pairs.  No data is dropped — sources that
-    exceed *segment_size* are split across multiple segments.
+    ``(label, content)"" pairs.  No data is dropped — sources that
+    exceed *segment_size* are split across multiple segments. A segment
+    ends at a line break whenever one lies inside its budget, so a line
+    is cut only when it is longer than a whole segment.
     """
     if not sources:
         return []
@@ -267,9 +269,18 @@ def segment_sources(
                 current_len += len(remaining)
                 remaining = ""
             else:
-                # Split at the last newline within budget, or hard-cut.
+                # Cut at the last line break inside the budget. A line that
+                # does not fit the room left in this segment starts the next
+                # one; only a line longer than a whole segment is hard-cut.
+                # Filling the room with its first characters left a stub of a
+                # few characters at the end of the segment (run ae07d945).
                 cut = remaining.rfind("\n", 0, space)
                 if cut <= 0:
+                    if current:
+                        segments.append(current)
+                        current = []
+                        current_len = 0
+                        continue
                     cut = space
                 current.append((label, remaining[:cut]))
                 current_len += cut

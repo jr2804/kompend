@@ -18,9 +18,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Final
 
 from kompend.agents.failure import AgentFailureKind
+
+#: Smallest share of a segment's text the smaller half must carry for the
+#: split to land on a pair boundary. Below it the pair that straddles the
+#: midpoint is cut, because keeping it intact hands one half nearly all the
+#: text and the other a leftover.
+_MIN_HALF_SHARE: Final[float] = 0.25
 
 
 class ShrinkOutcome(StrEnum):
@@ -152,21 +158,33 @@ def split_unit(
 
 
 def split_sources(segment: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Halve a source list by characters, keeping ``(label, content)`` pairs intact.
+    """Halve a segment's text, keeping ``(label, content)`` pairs intact where a pair boundary halves it.
 
-    A single source splits its characters with the label on both halves, so
-    provenance survives. Both halves are non-empty whenever the input holds
-    at least two characters; anything smaller cannot usefully shrink.
+    A boundary between pairs is used when the smaller side keeps at least
+    :data:`_MIN_HALF_SHARE` of the text, so provenance survives untouched.
+    A pair that holds nearly all of it — one large block and a leftover of a
+    few characters — is cut at the midpoint instead, with its label on both
+    halves. Both halves are non-empty whenever the input holds at least two
+    characters; anything smaller cannot usefully shrink.
+
+    Keeping such a pair intact returned (everything, the leftover): the large
+    half overflowed again like the segment it came from, and the small one
+    paged its concepts from a heading (run ae07d945).
     """
     total = sum(len(content) for _, content in segment)
     if total < 2:
         return list(segment), []
-    if len(segment) == 1:
-        label, content = segment[0]
-        cut = max(1, len(content) // 2)
-        if cut >= len(content):
-            return list(segment), []
-        return [(label, content[:cut])], [(label, content[cut:])]
+    first, second = _split_between_pairs(segment, total)
+    if min(_chars(first), _chars(second)) >= total * _MIN_HALF_SHARE:
+        return first, second
+    return _split_through_pairs(segment, total)
+
+
+def _split_between_pairs(
+    segment: list[tuple[str, str]],
+    total: int,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Split at the first pair boundary past the midpoint; whole pairs only."""
     half = total / 2
     running = 0
     for index, (_, content) in enumerate(segment):
@@ -174,6 +192,35 @@ def split_sources(segment: list[tuple[str, str]]) -> tuple[list[tuple[str, str]]
         if running >= half and index < len(segment) - 1:
             return list(segment[: index + 1]), list(segment[index + 1 :])
     return list(segment[:-1]), [segment[-1]]
+
+
+def _split_through_pairs(
+    segment: list[tuple[str, str]],
+    total: int,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Split at the character midpoint, cutting the pair that straddles it."""
+    half = total / 2
+    first: list[tuple[str, str]] = []
+    second: list[tuple[str, str]] = []
+    running = 0
+    for label, content in segment:
+        start = running
+        running += len(content)
+        if running <= half:
+            first.append((label, content))
+        elif start >= half:
+            second.append((label, content))
+        else:
+            cut = max(1, int(half - start))
+            first.append((label, content[:cut]))
+            if content[cut:]:
+                second.append((label, content[cut:]))
+    return first, second
+
+
+def _chars(pairs: list[tuple[str, str]]) -> int:
+    """Characters of text a list of ``(label, content)`` pairs carries."""
+    return sum(len(content) for _, content in pairs)
 
 
 def split_concepts(concepts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

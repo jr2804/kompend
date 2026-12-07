@@ -760,6 +760,23 @@ class TestMergeSimilarConcepts:
 class TestAgenticSegmentSizing:
     """Agentic-aware segment sizing and the request-fit guard."""
 
+    def test_a_line_that_outgrows_the_room_starts_the_next_segment(self) -> None:
+        """A segment ends at a line break; the next line is not cut into its first characters.
+
+        Run ae07d945: after the cut at the last line break inside the budget,
+        the few characters left were filled with the start of the next line.
+        Every segment then carried one block of about 100,000 characters and
+        a leftover of 20-170, which the shrink loop later handed to the model
+        as a "half".
+        """
+        text = "a" * 97 + "\n" + "b" * 50 + "\n" + "c" * 200
+
+        result = segment_sources([("t", text)], 100)
+
+        assert "".join(content for segment in result for _, content in segment) == text
+        assert result[0] == [("t", "a" * 97)]
+        assert result[1] == [("t", "\n" + "b" * 50)]
+
     def test_reserved_tokens_measured_not_hardcoded(self) -> None:
         """The agentic reservation measures the real templates + variables."""
         compiler = self._compiler()
