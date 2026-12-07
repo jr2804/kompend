@@ -59,6 +59,18 @@ class _PrintingChain:
         return _PrintingBackend()
 
 
+class _FlushRecorder(io.StringIO):
+    """A terminal stream that counts the flushes a forwarded frame triggers."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.flushes = 0
+
+    def flush(self) -> None:
+        self.flushes += 1
+        super().flush()
+
+
 def test_a_printed_banner_is_captured_with_attribution(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     terminal_out, terminal_err = io.StringIO(), io.StringIO()
     monkeypatch.setattr("sys.stdout", terminal_out)
@@ -114,6 +126,24 @@ def test_chatty_backends_are_capped_with_a_summary(caplog: pytest.LogCaptureFixt
     assert messages[:3] == [f"backend banner [transformers] s.md: layer {i}" for i in range(3)]
     assert messages[3] == "backend banner [transformers] s.md: … and 2 more banner line(s) over the per-parse cap"
     assert len(messages) == 4
+
+
+def test_a_forwarded_write_is_flushed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refresh thread's frame must leave the buffer during a capture."""
+    terminal = _FlushRecorder()
+    monkeypatch.setattr("sys.stderr", terminal)
+
+    def draw_frame() -> None:
+        sys.stderr.write("frame")
+        sys.stderr.flush()
+
+    with capture_backend_output(BackendBanners(source="s.md", backend="docling")):
+        stranger = threading.Thread(target=draw_frame)
+        stranger.start()
+        stranger.join()
+
+    assert terminal.getvalue() == "frame"
+    assert terminal.flushes == 1
 
 
 def test_carriage_return_progress_becomes_one_line() -> None:

@@ -11,8 +11,9 @@ call and records what the *parsing thread* prints, forwarding it to the run
 log with attribution. Design points, each deliberate:
 
 * **Replace, not tee** — captured banners go to the run log only; the
-  terminal is not flooded. Kompend's own consoles hold references to the
-  real stream objects, so progress output is unaffected by the swap.
+  terminal is not flooded. Writes from unregistered threads — the progress
+  bar's refresh thread among them — pass through to the real stream and are
+  flushed, so progress output is unaffected by the swap.
 * **Per-thread attribution** — the compile pool parses concurrently, and
   ``sys.stdout`` is process-global. Each capture registers its thread, so a
   banner is charged to the parse that printed it. Writes from unregistered
@@ -160,7 +161,14 @@ class _CapturingWriter:
             self.write(line)
 
     def flush(self) -> None:
-        """Flush the fallback; captured output lives in memory, not a pipe."""
+        """Flush the fallback so a forwarded progress frame is not left buffered.
+
+        Captured output lives in memory, but writes from unregistered threads
+        (the refresh thread redraws the bar) are real console output. Swallowing
+        the flush leaves them in the stream's buffer, which reads as a frozen
+        bar for as long as the capture window lasts.
+        """
+        self._fallback.flush()
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._fallback, name)

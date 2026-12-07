@@ -367,6 +367,31 @@ class TestHardenedStreams:
         finally:
             os.close(descriptor)
 
+    def test_a_rebound_descriptor_repairs_to_the_original_console(self, tmp_path: Path) -> None:
+        """A capture that leaves fd 2 on a pipe must not silence the bar.
+
+        The captured cause (2026-12-07): the first heavy parse rebinds descriptor
+        2 for native output and leaves it there. Repairing over the *current*
+        descriptor followed it into the pipe, so every later progress frame went
+        there instead of the console.
+        """
+        console_path = tmp_path / "console.log"
+        hijack_path = tmp_path / "hijack.log"
+        descriptor = os.open(console_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        hijack = os.open(hijack_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+        try:
+            stream = console.HardenedStream(_DeadHandleStream(descriptor=descriptor), name="stderr")
+            os.dup2(hijack, descriptor)
+
+            written = stream.write("after repair\n")
+
+            assert written == len("after repair\n")
+            assert console_path.read_text(encoding="utf-8") == "after repair\n"
+            assert hijack_path.read_text(encoding="utf-8") == ""
+        finally:
+            os.close(hijack)
+            os.close(descriptor)
+
     def test_a_handle_that_never_recovers_is_noted_after_the_repair_budget(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setattr(faults.tempfile, "gettempdir", lambda: str(tmp_path))
         stream = console.HardenedStream(_DeadHandleStream(), name="stderr")

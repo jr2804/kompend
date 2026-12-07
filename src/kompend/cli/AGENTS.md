@@ -187,11 +187,15 @@ into `OSError(9): The handle is invalid`. Logging goes through the console objec
 so the swap buys nothing. `runtime/console.harden_console_streams()` proxies both streams
 at entry for the other cause: a capture window rebinds descriptor 2 around a native
 conversion, and the buffered stream bound to the old handle never recovers — every
-later write raises, the refresh thread dies, and the run ends as CPython's silent
-exit status 120. The proxy reopens a fresh stream over the current descriptor
-(bounded by `_REPAIR_LIMIT`) and absorbs only a descriptor that is really gone;
-any other `OSError` (full disk, a pipe a consumer reads) still propagates. Never
-remove that wrapper to "simplify" output.
+later write raises (or, worse, succeeds into the capture pipe and the bar silently
+vanishes), the refresh thread dies, and the run ends as CPython's silent exit
+status 120. The proxy keeps a duplicate of the descriptor it was built over,
+detects a rebind by comparing file identity, and reopens from that duplicate
+(bounded by `_REPAIR_LIMIT`); it absorbs only a descriptor that is really gone,
+and any other `OSError` (full disk, a pipe a consumer reads) still propagates.
+The capture proxy forwards the refresh thread's writes and flushes them, so a
+capture window cannot bank the bar's frames. Never remove that wrapper to
+"simplify" output.
 
 **Never-silent contract:** a dying thread, an unraisable exception and a native
 abort must each leave a trace. `runtime/faults.py` installs the hooks and enables

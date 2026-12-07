@@ -3,10 +3,10 @@
 Two independent defects live here because both are about the terminal, and both
 are fixed where the process touches it rather than in every writer:
 
-- a console handle that a native library invalidates mid-run: every later write
-  raises ``OSError``, rich's refresh thread dies, and the run ends as CPython's
-  silent exit status 120 (``Py_FinalizeEx`` could not flush) — see
-  :class:`HardenedStream`;
+- a console handle that a native library invalidates or re-points mid-run: every
+  later write either raises ``OSError`` or silently lands in a capture pipe,
+  rich's refresh thread dies, and the run ends as CPython's silent exit status
+  120 (``Py_FinalizeEx`` could not flush) — see :class:`HardenedStream`;
 - an OEM code page that decodes UTF-8 bytes, so glyphs no OEM page holds print
   as ``Ôá╝Ôöü`` — see :func:`ensure_utf8_code_page`.
 """
@@ -17,6 +17,7 @@ import ctypes
 import errno
 import io
 import os
+import stat
 import sys
 import threading
 from typing import Any, Final, Protocol, cast
@@ -56,9 +57,19 @@ class HardenedStream:
         self._noted = False
         self._repairs = 0
         self._lock = threading.Lock()
+        #: A handle to the stream as it was when the run started. Native
+        #: conversions rebind descriptor 2 for their duration; the duplicate
+        #: keeps pointing at the real console, so a repair never follows the
+        #: rebind into a pipe or a temp file.
+        self._stable_fd = self._duplicate_descriptor(raw)
+        self._encoding = getattr(raw, "encoding", None) or "utf-8"
+        self._errors = getattr(raw, "errors", None) or "replace"
 
     def write(self, data: str) -> int:
         """Write, repairing a rebound handle or absorbing a dead one."""
+        if self._descriptor_rebound():
+            with self._lock:
+                self._repair()
         try:
             return self._raw.write(data)
         except OSError as exc:
@@ -80,6 +91,9 @@ class HardenedStream:
         Absorbing here is what prevents exit status 120: ``Py_FinalizeEx``
         flushes the Python-level streams on the way out.
         """
+        if self._descriptor_rebound():
+            with self._lock:
+                self._repair()
         try:
             self._raw.flush()
         except OSError as exc:
@@ -99,26 +113,58 @@ class HardenedStream:
         """Everything else (``isatty``, ``fileno``, ``encoding``, …) is the raw stream."""
         return getattr(self._raw, attribute)
 
+    def _descriptor_rebound(self) -> bool:
+        """True when the stream's descriptor now points somewhere else.
+
+        A native conversion may ``dup2`` descriptor 2 onto a pipe and never
+        restore it. Writes then succeed into the pipe, so no ``OSError`` ever
+        triggers :meth:`_repair`; the bar just disappears. Comparing the
+        descriptor with the duplicate taken at construction catches that silent
+        rebind before the next frame is written.
+        """
+        if self._stable_fd is None:
+            return False
+        try:
+            current = os.fstat(self._raw.fileno())
+            stable = os.fstat(self._stable_fd)
+        except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+            return False
+        return (
+            current.st_dev,
+            current.st_ino,
+            stat.S_IFMT(current.st_mode),
+        ) != (
+            stable.st_dev,
+            stable.st_ino,
+            stat.S_IFMT(stable.st_mode),
+        )
+
     def _repair(self) -> bool:
-        """Rebind to a fresh stream over the stream's *current* descriptor.
+        """Reopen over the *original* descriptor, never a capture-rebound one.
+
+        A native conversion can ``dup2`` descriptor 2 onto a pipe and leave it
+        there for the rest of the run. Reopening over the current descriptor
+        would bind the console to that pipe and silence the progress bar while
+        the run keeps going; the duplicate taken at construction still points at
+        the real console.
 
         Returns ``False`` when the descriptor itself is unusable or the repair
         budget is spent, in which case the caller notes the death and absorbs.
         """
         if self._repairs >= REPAIR_LIMIT:
             return False
-        try:
-            descriptor = self._raw.fileno()
-        except (OSError, ValueError, AttributeError, io.UnsupportedOperation):
-            return False
-        encoding = getattr(self._raw, "encoding", None) or "utf-8"
-        errors = getattr(self._raw, "errors", None) or "replace"
+        descriptor = self._stable_fd
+        if descriptor is None:
+            try:
+                descriptor = self._raw.fileno()
+            except (OSError, ValueError, AttributeError, io.UnsupportedOperation):
+                return False
         try:
             fresh = os.fdopen(
                 os.dup(descriptor),
                 "w",
-                encoding=encoding,
-                errors=errors,
+                encoding=self._encoding,
+                errors=self._errors,
                 buffering=1,
                 closefd=True,
             )
@@ -141,6 +187,18 @@ class HardenedStream:
         except OSError:
             pass
 
+    @staticmethod
+    def _duplicate_descriptor(raw: Any) -> int | None:
+        """Duplicate *raw*'s descriptor so a native rebind cannot take it away.
+
+        Returns ``None`` for a stream without a real descriptor (a test double,
+        a closed pipe), in which case the repair falls back to the current one.
+        """
+        try:
+            return os.dup(raw.fileno())
+        except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+            return None
+
 
 def harden_console_streams() -> None:
     """Wrap stdout/stderr so a dying console handle cannot kill the run.
@@ -156,10 +214,11 @@ def harden_console_streams() -> None:
     native engine output re-points file descriptor 2 with ``os.dup2`` for the
     duration of a conversion, and the C-level stream bound to the old handle
     value never recovers. Python's buffered stream caches its handle at startup,
-    so the proxy reopens a fresh stream over the *current* descriptor — the
-    console comes back instead of going quiet for the rest of the run. If the
-    descriptor is really gone the death is absorbed and noted once; the vault,
-    not the terminal, is the run's real output.
+    so the proxy keeps a duplicate of the descriptor it was built over and
+    reopens a fresh stream from that duplicate — the console comes back even
+    when the capture left descriptor 2 pointing at a pipe. If the descriptor is
+    really gone the death is absorbed and noted once; the vault, not the
+    terminal, is the run's real output.
     """
     if isinstance(sys.stdout, HardenedStream):
         return
