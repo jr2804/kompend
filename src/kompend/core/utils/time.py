@@ -8,9 +8,14 @@ consistent and the timezone source is a single knob.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
+
+#: The precision ``datetime.isoformat`` accepts; naming it keeps the helper's
+#: signature honest without repeating the union at every call site.
+_Timespec = Literal["auto", "hours", "minutes", "seconds", "milliseconds", "microseconds"]
 
 
-def iso_local(*, timespec: str = "seconds") -> str:
+def iso_local(*, timespec: _Timespec = "seconds") -> str:
     """ISO 8601 timestamp in the local timezone, e.g.
     ``2026-07-05T15:23:01+02:00``.
 
