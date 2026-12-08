@@ -48,6 +48,7 @@ from kompend.core.config._configs import (
 from kompend.core.models.enums import CacheDeps
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError, OutputBudgetExceeded
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
 from tests.conftest import make_tmp_vault
@@ -489,6 +490,36 @@ class TestExtractIncrementalHistoryCompaction:
         assert stopped is False
         assert len(results) == 3
         assert [(done, total) for done, total, _ in reports] == [(1, 3), (2, 3), (3, 3)]
+
+    def test_a_breaker_refusal_ends_the_source(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A refusal is run-wide; the remaining batches must not be asked."""
+        compiler = _make_compiler()
+        compiler._config.no_cache = True
+        calls: list[str] = []
+
+        class _RefusingAgent:
+            def __init__(self, **_kwargs: object) -> None:
+                pass
+
+            def run_with_messages(
+                self,
+                deps: object,
+                message_history: list[ModelMessage] | None = None,
+            ) -> tuple[ExtractionOutput, list[ModelMessage]]:
+                calls.append(str(getattr(deps, "text", "")))
+                raise BreakerOpenError("Model 'm' is circuit-broken")
+
+        monkeypatch.setattr(units_module, "ExtractionAgent", _RefusingAgent)
+
+        with pytest.raises(BreakerOpenError):
+            units_module.extract_incremental(
+                compiler,
+                source="doc.md",
+                batches_list=["batch 1", "batch 2", "batch 3"],
+                extraction_system="sys",
+            )
+
+        assert len(calls) == 1
 
 
 class TestExtractionProgressDetail:
@@ -1252,6 +1283,17 @@ class TestExtractionFailurePolicy:
 
         assert result is None
         assert len(calls) == 2
+
+    def test_a_breaker_refusal_ends_the_batch_immediately(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The model is tripped for the run: a batch retry cannot succeed."""
+        compiler = self._compiler(batch_retries=2)
+        calls: list[str] = []
+        self._stub_agent(monkeypatch, BreakerOpenError("Model 'm' is circuit-broken"), calls)
+
+        with pytest.raises(BreakerOpenError):
+            units_module.extract_one(compiler, "doc.md", "body text", "sys")
+
+        assert len(calls) == 1
 
     def test_the_skip_warning_names_the_classified_cause(
         self,

@@ -40,6 +40,7 @@ from kompend.core.config._configs import ExtractionStrategy
 from kompend.core.models.enums import CacheDeps
 from kompend.core.text.windows import split_text_windows
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.format import encode_payload
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
 from kompend.logging import get_logger
@@ -163,7 +164,7 @@ def extract_one(compiler: TwoPhaseRuntime, source: str, combined: str, extractio
     return result
 
 
-def extract_incremental(
+def extract_incremental(  # noqa: PLR0915 — batch loop + breaker guard; long by design
     compiler: TwoPhaseRuntime,
     source: str,
     batches_list: list[str],
@@ -300,6 +301,11 @@ def extract_incremental(
                     # below lowers the window and splits the remaining texts -
                     # the error carries the limit the provider named.
                     failed_size = len(combined)
+                    raise
+                except BreakerOpenError:
+                    # The model is tripped for the rest of this run. The
+                    # remaining batches would all be refused before sending,
+                    # so stop the source and let the compiler report the cause.
                     raise
                 except Exception as exc:  # classified into the failure vocabulary below
                     kind = classify_agent_failure(exc)

@@ -17,7 +17,8 @@ from unittest.mock import patch
 
 import pytest
 
-from kompend.compilation.two_phase import ExtractionSet, TwoPhaseCompiler
+from kompend.compilation.schema import Concept
+from kompend.compilation.two_phase import Extraction, ExtractionSet, TwoPhaseCompiler
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, CompiledWiki, ElementType, ExtractionStats, ResolvedChunk, WikiField, WikiNode
 from kompend.core.models.enums import NodeType
@@ -122,7 +123,11 @@ def _make_chunks(vault: Path) -> list[ResolvedChunk]:
 
 
 def _stub_extract(compiler: TwoPhaseCompiler) -> Callable[..., ExtractionSet]:
-    """Extraction that records its calls the way the agents do."""
+    """Extraction that records its calls the way the agents do.
+
+    One concept is enough: the stub exercises the accounting, not the
+    empty-extraction guard (which fails the run before generation).
+    """
 
     def _extract(chunks: list[ResolvedChunk], *, trees: object = None) -> ExtractionSet:
         for _ in range(_EXTRACT_CALLS):
@@ -132,7 +137,7 @@ def _stub_extract(compiler: TwoPhaseCompiler) -> Callable[..., ExtractionSet]:
                 model="test-model",
             )
         compiler._extraction_stats.append(ExtractionStats(source="doc.md", duration_s=1.0))
-        return ExtractionSet()
+        return ExtractionSet(extractions=[Extraction(source="doc.md", concepts=[Concept(name="Kompend", definition="A documentation compiler.")])])
 
     return _extract
 

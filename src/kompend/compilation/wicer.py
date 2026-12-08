@@ -33,6 +33,7 @@ from kompend.core.config import ContextManagerPreset
 from kompend.core.models import ChunkTree, CompiledWiki, MetadataField, ResolvedChunk, WikiField
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.templates.loader import get_template_loader
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextWindow, answer_reserve_tokens, discover_context_window
 from kompend.llm.format import encode_for_llm, encode_payload
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
@@ -646,6 +647,10 @@ class WiCERCompiler(BaseCompiler):
             if cache is not None:
                 cache.set(_PROBE_CACHE_LAYER, deps, cast("JSONDict", {"probes": probes}))
             return probes
+        except BreakerOpenError:
+            # Run-wide refusal, not a per-batch failure: returning no probes
+            # would let the loop "converge" without a single measurement.
+            raise
         except Exception as exc:
             logger.warning("WiCER: probe generation failed: %s", exc, exc_info=True)
             return []
@@ -838,6 +843,10 @@ class WiCERCompiler(BaseCompiler):
                     {"verdicts": {str(index): verdict for index, verdict in judged.items()}},
                 )
             return judged
+        except BreakerOpenError:
+            # Nothing can be judged while the model refuses requests; a
+            # "no refusals" result here would be a fabricated convergence.
+            raise
         except Exception as exc:
             kind = classify_agent_failure(exc)
             failure_kinds[kind.value] = failure_kinds.get(kind.value, 0) + 1

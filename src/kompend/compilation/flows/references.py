@@ -39,6 +39,7 @@ from kompend.core.paths import rel_to_vault
 from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget, calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
@@ -95,7 +96,7 @@ class ReferenceResolver(Protocol):
     ) -> ReferenceResolutionOutput: ...
 
 
-def run_reference_extraction(
+def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long by design
     compiler: TwoPhaseRuntime,
     chunks: list[ResolvedChunk],
     store: ReferenceStore,
@@ -227,6 +228,12 @@ def run_reference_extraction(
                     return [Reference.model_validate(item) for item in cached_refs], None
             try:
                 result = agent.run(PipelineAgentDeps(text=text, source_id=source))
+            except BreakerOpenError:
+                # The model is tripped for the rest of this run: every later
+                # window would be refused before it left the process. Halving
+                # and re-asking spends the retry only to collect the same
+                # refusal, so the stage stops here instead.
+                raise
             except Exception as exc:
                 halves = _halve_window(text)
                 if depth >= _MAX_WINDOW_DEPTH or halves is None:

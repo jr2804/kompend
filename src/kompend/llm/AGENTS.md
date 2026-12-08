@@ -228,6 +228,8 @@ share 429, so the body's quota vocabulary (`QUOTA_BODY_MARKERS`, narrower than
 run, consulted atop every `invoke_agent` attempt (quota trips unconditionally,
 identical failures past one full retry cycle — `transient_retries`, at least a pair,
 refusing with `BreakerOpenError`, never transient, one WARNING on the trip).
+A refusal is run-wide state, not a unit failure: stages re-raise it so they stop
+instead of retrying every remaining unit against an open breaker.
 A size verdict (`CONTEXT_OVERFLOW` / `OUTPUT_LIMIT`) is excluded from that
 failure run: it is request-sizing feedback, and the stage halves the payload
 or lowers the window before it plans again.

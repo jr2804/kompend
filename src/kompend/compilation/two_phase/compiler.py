@@ -50,6 +50,8 @@ from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.templates import get_template_loader
 from kompend.core.text.density import conservative_tokens
 from kompend.core.text.matching import cosine as cosine_similarity
+from kompend.core.utils.exceptions import LLMOutputError
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextWindow, discover_context_window
 from kompend.llm.request_budget import EffectiveWindow
 from kompend.llm.usage import UsageTracker
@@ -176,6 +178,11 @@ class TwoPhaseCompiler(BaseCompiler):
         ref_start = time.monotonic()
         try:
             run_reference_extraction(self, chunks, ref_store)
+        except BreakerOpenError:
+            # A tripped model cannot serve the main pass either. Stop with the
+            # breaker's cause instead of logging "non-fatal" and failing every
+            # extraction batch behind it.
+            raise
         except Exception as exc:  # reference extraction is non-fatal: the main pass still runs
             logger.warning("TwoPhase: reference extraction failed (non-fatal): %s", exc)
         ref_elapsed = time.monotonic() - ref_start
@@ -226,6 +233,17 @@ class TwoPhaseCompiler(BaseCompiler):
                 extract_usage.calls,
                 extract_usage.prompt_tokens,
                 extract_usage.completion_tokens,
+            )
+
+        # An extraction that produced no concepts cannot yield a wiki: every
+        # page is concept-driven, so generation would write an empty corpus
+        # and the run would still report success. Fail here, after the
+        # extraction numbers are logged, instead of caching an empty result
+        # the next run would happily reuse.
+        if not extractions.concept_pages():
+            detail = f" ({self._batch_tracker.failed}/{self._batch_tracker.total} batch(es) failed)" if self._batch_tracker.total else ""
+            raise LLMOutputError(
+                f"extraction produced no concepts for {num_sources} source(s){detail}; the wiki would be empty — fix the model stage and re-run"
             )
 
         gen_deps = gen_cache_deps(self, extractions, pinned_facts=pinned_facts)

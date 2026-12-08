@@ -77,6 +77,7 @@ from kompend.core.utils.exceptions import (
     LLMOutputError,
     LLMTransientError,
 )
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.decision import DecisionState, ErrorAction
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
@@ -176,6 +177,11 @@ def run_generation(
                     exc,
                 )
                 raise
+        except BreakerOpenError:
+            # The model is circuit-broken for the rest of this run: every
+            # remaining segment would be refused without a call. Stop here
+            # instead of recording one refusal per segment.
+            raise
         except LLMOutputError:
             # Generation produced no pages for at least one segment. The step
             # store keeps every segment transcript; a re-run recovers finished
@@ -776,6 +782,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     gen_output = None
                     last_error = str(exc)
                     break
+                raise
+            except BreakerOpenError:
+                # Run-wide refusal: the next segment would be refused too.
                 raise
             except (LLMTransientError, LLMOutputError) as exc:
                 kind = classify_agent_failure(exc)

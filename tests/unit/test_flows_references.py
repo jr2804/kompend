@@ -28,6 +28,7 @@ from kompend.core.models.references import Reference
 from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.text.windows import split_text_windows
 from kompend.core.utils.exceptions import LLMOutputError
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import RequestBudget
 
@@ -226,6 +227,28 @@ def test_a_failing_window_is_retried_as_two_smaller_windows(
     assert len(store.saved[SOURCE]) >= 2  # both halves contributed
     assert agent.window_chars
     assert max(agent.window_chars) < len(text)
+
+
+def test_a_breaker_refusal_stops_the_whole_stage(
+    flow_env: Callable[[FakeAgent], FakeStore],
+) -> None:
+    """A tripped model refuses every later window; stop instead of halving each one."""
+
+    class _RefusingAgent(FakeAgent):
+        def run(self, deps) -> FakeOutput:  # noqa: ANN001 — test stub
+            self.calls += 1
+            raise BreakerOpenError("Model 'ollama/test' is circuit-broken for this run (empty answer)")
+
+    agent = _RefusingAgent()
+    store = flow_env(agent)
+    text = "\n".join(f"Reference entry number {i} with some detail." for i in range(400))
+    compiler = _compiler(max_input=8_192)
+
+    with pytest.raises(BreakerOpenError):
+        run_reference_extraction(compiler, _chunks(text), store)
+
+    assert agent.calls == 1
+    assert store.saved == {}
 
 
 def test_agent_receives_configured_limits(flow_env: Callable[[FakeAgent], FakeStore]) -> None:

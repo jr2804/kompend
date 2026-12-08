@@ -44,7 +44,7 @@ from kompend.compilation.two_phase.state import _FAILURE_THRESHOLD_MIN
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, Citation, CompiledWiki, ElementType, ResolvedChunk, WikiNode, extract_citations, merge_duplicate_citations
 from kompend.core.models.enums import NodeType
-from kompend.core.models.metadata import meta_dict_list, meta_int
+from kompend.core.models.metadata import meta_dict_list
 from kompend.core.paths import KOMP_DIR, REVIEW_DIR, STATE_FILE
 from kompend.core.pipeline.config import Tier
 from kompend.core.pipeline.orchestrator import (
@@ -67,6 +67,7 @@ from kompend.core.pipeline.state import (
 from kompend.core.store import open_store
 from kompend.core.store.schema import PRIVATE_PAGES_TABLE, PROVENANCE_TABLE, VERIFICATION_TABLE
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
+from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import RequestBudget
 from kompend.provenance import annotate_wiki_with_provenance
@@ -1184,8 +1185,8 @@ class TestTwoPhaseCompiler:
         assert wiki.metadata["two_phase"] is True
         assert wiki.nodes == []
 
-    def test_extraction_failure_skips_source(self) -> None:
-        """When extraction LLM fails for a source, the source is skipped — pipeline continues."""
+    def test_extraction_failure_fails_the_run(self) -> None:
+        """An extraction that yields nothing must fail, not write an empty wiki."""
         config = PipelineConfig(
             source_dir=make_tmp_vault(),
             output_dir=make_tmp_vault(),
@@ -1206,14 +1207,14 @@ class TestTwoPhaseCompiler:
                 )
             )
         ]
-        with patch("kompend.compilation.flows.extraction.units.try_pydanticai_extraction", side_effect=_validated_side_effect([None])):
-            wiki = compiler.compile(chunks)
-        # Extraction failed → no concepts → generation has nothing → empty wiki
-        assert wiki.metadata.get("generation_skipped") is True
-        assert len(wiki.nodes) == 0
+        with (
+            patch("kompend.compilation.flows.extraction.units.try_pydanticai_extraction", side_effect=_validated_side_effect([None])),
+            pytest.raises(LLMOutputError, match="no concepts"),
+        ):
+            compiler.compile(chunks)
 
-    def test_compile_flags_incomplete_on_high_failure_rate(self) -> None:
-        """When most batches fail (after retries), compile stops early and flags incomplete."""
+    def test_all_batches_failing_fails_the_run(self) -> None:
+        """When every batch fails, the run fails instead of returning an empty wiki."""
         config = PipelineConfig(
             source_dir=make_tmp_vault(),
             output_dir=make_tmp_vault(),
@@ -1237,13 +1238,12 @@ class TestTwoPhaseCompiler:
             )
             for i in range(n_sources)
         ]
-        # Every extraction batch fails.
-        with patch("kompend.compilation.flows.extraction.units.try_pydanticai_extraction", return_value=None):
-            wiki = compiler.compile(chunks)
-        # Threshold fired → flagged incomplete, failures recorded.
-        assert wiki.metadata.get("compile_incomplete") is True
-        assert meta_int(wiki.metadata.get("batch_failures")) >= _FAILURE_THRESHOLD_MIN
-        assert meta_int(wiki.metadata.get("batch_total")) >= _FAILURE_THRESHOLD_MIN
+        # Every extraction batch fails → nothing to write a wiki from.
+        with (
+            patch("kompend.compilation.flows.extraction.units.try_pydanticai_extraction", return_value=None),
+            pytest.raises(LLMOutputError, match=r"extraction produced no concepts for 6 source\(s\)"),
+        ):
+            compiler.compile(chunks)
 
     def test_extract_returns_extractions(self) -> None:
         config = PipelineConfig(
@@ -1493,6 +1493,26 @@ class TestStepStoreRecovery:
         conversation = generation_conversation(compiler._active_gen_deps)
         assert calls[0]["conversation_id"] == conversation
         assert calls[0]["run_id"] == pass_run_id(segment_run_prefix(conversation, 0), 1, 1)
+
+    def test_a_breaker_refusal_ends_generation_instead_of_skipping(self) -> None:
+        compiler = self._compiler()
+        compiler._active_gen_deps = {"MODEL": "test/model", "EXTRACTIONS": "seed"}
+        calls: list[dict[str, object]] = []
+
+        def _refusing_factory(**_kwargs: object) -> object:
+            agent = MagicMock()
+            agent.result_type = GenerationOutput
+
+            def _run(_deps: object, **run_kwargs: object) -> GenerationOutput:
+                calls.append(dict(run_kwargs))
+                raise BreakerOpenError("Model 'test/model' is circuit-broken for this run (empty answer)")
+
+            agent.run = _run
+            return agent
+
+        with pytest.raises(BreakerOpenError, match="circuit-broken"):
+            self._run_generation(compiler, _refusing_factory)
+        assert len(calls) == 1
 
     def _compiler(self) -> TwoPhaseCompiler:
         vault = make_tmp_vault()
