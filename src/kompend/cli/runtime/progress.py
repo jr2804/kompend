@@ -145,10 +145,17 @@ class PipelineProgress:
         no-op sentinel ("don't change"), so it can *never* switch a task
         to indeterminate. To actually change the total we recreate the
         task via the proper ``add_task`` API.
+
+        The old task is removed and the region repainted *before* the new
+        one is added, so the finished phase's rows are erased rather than
+        left under the new bar. Both bars sharing rows made a phase change
+        look like two different displays fighting for the same line.
         """
         ft = self._file_tracker
         if ft and ft._progress and ft._overall_task is not None:
             ft._progress.remove_task(ft._overall_task)
+            ft._overall_task = None
+            ft._progress.refresh()
             ft._overall_task = ft._progress.add_task(description, total=total)
             ft._progress.refresh()
 

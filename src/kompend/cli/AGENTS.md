@@ -213,6 +213,9 @@ captioning burst inside resolve) emits a sentinel `(0, n, "<phase_name>")` then
 **Determinate vs indeterminate:** bars with a known `total` (parse, summary,
 resolve, image-captioning) fill as units complete; the rest (compile, output)
 are indeterminate and convey activity via description, never a faked percentage.
+A phase change — `reset_for_phase` — removes the task and repaints the region
+before adding the new one, so the previous phase's rows are erased instead of
+sharing the screen with the new bar.
 
 ### Cooperative cancel (double-ESC)
 

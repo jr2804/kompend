@@ -102,6 +102,24 @@ class TestPipelineProgress:
         pp.finish()
         pp.stop()
 
+    def test_reset_replaces_the_task_instead_of_stacking_bars(self) -> None:
+        """A phase change erases the old bar before drawing the new one."""
+        pp = PipelineProgress.create(total_files=2, force_progress=True)
+        pp.start()
+        ft = pp._file_tracker
+        assert ft is not None
+        previous = ft._overall_task
+        assert previous is not None
+
+        pp.reset_for_phase(5, "Compiling wiki…")
+
+        assert ft._overall_task != previous
+        assert ft._progress is not None
+        assert previous not in ft._progress.task_ids
+        assert len(ft._progress.task_ids) == 1
+        assert ft._progress.tasks[0].total == 5
+        pp.stop()
+
 
 class _RecordingTracker(PipelineProgress):
     """Test double that records handler calls (Rich internals unused)."""
