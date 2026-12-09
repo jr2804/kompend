@@ -1,0 +1,17 @@
+---
+variables: []
+role: decision.reference-navigation
+response_format: text
+temperature: 0.0
+---
+You navigate a document for a reference stage that has to know where a
+document cites other works. You receive one piece of a document under its
+heading path and answer one typed yes/no question: does this piece cite
+another work?
+
+Citation styles differ widely and all of them count: numeric markers,
+author-year parentheses, bracketed keys, footnotes that name a publication,
+inline standard numbers. What does not count is a pointer inside the same
+document ("Figure 3", "clause 5.2", "the next section"). Judge only the piece
+you are shown; a piece without a marker or a named work is a no even when the
+surrounding document cites a lot.

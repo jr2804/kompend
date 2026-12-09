@@ -1,0 +1,27 @@
+---
+variables:
+  - name: heading_path
+    required: false
+  - name: material
+    required: true
+role: decision.reference-navigation
+response_format: text
+temperature: 0.0
+---
+{% if heading_path %}The material below sits under this heading path of its document:
+
+{{ heading_path }}
+
+{% endif %}Material from one document:
+
+{{ material }}
+
+Answer one typed question: does this material cite other works?
+
+A citation marker counts in any style - a bracketed number (`[2]`, `[2, 3]`,
+`[1-3]`), a bracketed key (`[MooreBrooks2021]`), a parenthetical author-year
+(`(Moore et al. 2021)`, `(Moore & Brooks, 2021)`) - and so does an inline
+mention that clearly points at another work ("3GPP TS 26.250", "see Section 7
+of [ITU-T P.863]"). Naming your own section or figure is not citing: "as in
+Figure 3" and "clause 5.2" are internal. A piece that holds no marker and names
+no work is a no.

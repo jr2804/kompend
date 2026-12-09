@@ -1,0 +1,28 @@
+---
+variables:
+  - name: heading_path
+    required: false
+  - name: material
+    required: true
+role: decision.reference-navigation
+response_format: text
+temperature: 0.0
+---
+{% if heading_path %}The material below sits under this heading path of its document:
+
+{{ heading_path }}
+
+{% endif %}Material from one document:
+
+{{ material }}
+
+Answer one typed question: is this material, or does it contain, a list of
+bibliographic entries - works cited, references, bibliography - that name
+other documents with authors, titles, standards, DOIs or URLs?
+
+A list of entries is a yes, even when it starts or ends inside the material.
+Prose is a no: text that discusses a topic, a table of contents, a section body
+that merely mentions "references", an index of terms, and a list of figures or
+tables are all no. Numbered section headings alone are not entries; an entry
+names a work. When the material is a piece of a longer passage, judge what it
+says, not what it leaves out - a piece that holds no entry is a no.

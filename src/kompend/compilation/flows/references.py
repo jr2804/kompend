@@ -4,8 +4,11 @@ Extracted from :class:`TwoPhaseCompiler` to keep :mod:`flows` as the home
 for all compilation flow logic. Runs before the main extraction phase:
 
 1. Concatenate all chunks for a source into full text.
-2. Run :func:`~kompend.compilation.reference_excision.excise_references`
-   to split into ``(body, ref_section)``.
+2. Locate the pieces that carry bibliographic entries with
+   :func:`~kompend.compilation.reference_navigation.locate_regions` - the
+   decision model answers a typed yes/no per piece (heading path included),
+   and an oversized piece is split, never truncated. There is no regex:
+   citation styles and section positions do not share a spelling.
 3. If a reference section is found, run
    :class:`~kompend.agents.reference_extraction.ReferenceExtractionAgent`
    on it (split into context-window-sized windows when the section
@@ -31,7 +34,12 @@ from pydantic_ai.messages import ModelMessage
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.failure import UnitFailureLog
 from kompend.agents.reference_extraction import ReferenceExtractionAgent
-from kompend.compilation.reference_excision import excise_references
+from kompend.compilation.reference_navigation import (
+    DecisionModelJudge,
+    NavigationQuestion,
+    cache_identity,
+    locate_regions,
+)
 from kompend.compilation.two_phase.core import tokens_to_chars
 from kompend.compilation.two_phase.state import TwoPhaseRuntime
 from kompend.core.cache.store import CacheStore
@@ -43,6 +51,7 @@ from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
 from kompend.llm.breaker import BreakerOpenError
+from kompend.llm.context_window import discover_context_window
 from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget, calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
@@ -106,9 +115,9 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
 ) -> None:
     """Extract bibliographic references from each source.
 
-    For each source, concatenate its chunks into full text, excise the
-    reference section, parse references with the LLM agent, and store
-    results. Mutates *store* in place.
+    For each source, navigate its chunks with the decision model, parse the
+    located pieces with the LLM agent, and store results. Mutates *store* in
+    place.
 
     Oversized sections are split into line-aligned windows that fit the
     discovered context-window budget (see ``_reference_char_budget``) and
@@ -168,16 +177,37 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
             logger.warning("ReferenceExtractionAgent init failed: %s — skipping reference extraction", exc)
             return
 
+    if agent is None:
+        logger.debug("TwoPhase: no model configured - reference extraction skipped")
+        return
+
+    decision = compiler._config.decision
+    if decision.resolved_model() is None:
+        # Without a decision model there is no navigation, and a regex is not
+        # a fallback (see reference_navigation). Extract nothing and say why.
+        logger.warning(
+            "TwoPhase: no decision model configured - reference navigation cannot run, so no references are extracted (enable [decision] with a model)"
+        )
+        return
+    judge = DecisionModelJudge(decision, fallback_models=compiler._config.llm.fallback_chain)
+    material_budget = _navigation_material_chars(compiler)
+    verdict_identity = cache_identity(decision, ignore_model=compiler._config.cache_ignore_model)
+    nav_cache = None if compiler._config.no_cache else compiler._cache_store
+
     for source_idx, (source, source_chunks) in enumerate(by_source.items(), start=1):
         compiler._report(source_idx - 1, num_sources, f"references · {Path(source).name}")
-        full_text = "\n\n".join(rc.chunk.text for rc in source_chunks if rc.chunk.text)
-        if not full_text:
-            continue
-
-        body, ref_section = excise_references(full_text)
+        regions = locate_regions(
+            source_chunks,
+            judge=judge,
+            material_budget=material_budget,
+            cache=nav_cache,
+            cache_identity=verdict_identity,
+            question=NavigationQuestion.REFERENCE_LIST,
+        )
+        ref_section = "\n\n".join(region.text for region in regions)
 
         if not ref_section:
-            logger.debug("TwoPhase: no reference section found in '%s'", source)
+            logger.info("TwoPhase: navigation found no reference list in '%s'", source)
             continue
 
         logger.info(
@@ -187,10 +217,6 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
             Path(source).name,
             len(ref_section),
         )
-
-        if agent is None:
-            logger.debug("TwoPhase: no model configured — reference section detected but not parsed")
-            continue
 
         windows = [ref_section] if len(ref_section) <= max_window_chars else split_text_windows(ref_section, max_window_chars)
         if len(windows) > 1:
@@ -321,6 +347,46 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
     failures.check()
     if failures.failures:
         logger.warning("%s", failures.summary())
+
+
+def _navigation_material_chars(compiler: TwoPhaseRuntime) -> int:
+    """Characters one navigation question may carry.
+
+    The judge reads the material plus its own prompt, so the material is
+    what a :class:`~kompend.llm.request_budget.RequestBudget` leaves of the
+    judge model's window after the system prompt and the answer reserve.
+    A window that cannot be discovered degrades to the run's window - the
+    cascade then splits more, which costs calls but loses nothing.
+    """
+    decision = compiler._config.decision  # noqa: SLF001 - flow/runtime contract
+    model = decision.resolved_model()
+    if model is None:
+        return 0
+    try:
+        cw = discover_context_window(model, llm_config=compiler._config.llm)  # noqa: SLF001
+    except (ValueError, LookupError):
+        cw = compiler._context_window  # noqa: SLF001 - the run's window is the honest fallback
+    chars_per_token = calibrated_density_for(  # noqa: SLF001
+        compiler._config.llm,
+        compiler._usage_tracker,
+        model,
+    )
+    budget = RequestBudget(
+        window=cw,
+        reserved={"system": _navigation_system_tokens(chars_per_token)},
+    )
+    return budget.content_chars(chars_per_token)
+
+
+@functools.lru_cache(maxsize=1)
+def _navigation_system_tokens(chars_per_token: float = DEFAULT_CHARS_PER_TOKEN) -> int:
+    """Estimated token cost of the larger navigation system prompt."""
+    loader = get_template_loader()
+    prompts = (
+        loader.get_body("decision/reference_navigation_list_system.md.j2"),
+        loader.get_body("decision/reference_navigation_citation_system.md.j2"),
+    )
+    return chars_to_tokens(max(len(prompt) for prompt in prompts), chars_per_token=chars_per_token)
 
 
 def _halve_window(text: str) -> list[str] | None:

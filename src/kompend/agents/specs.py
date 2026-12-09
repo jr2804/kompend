@@ -31,6 +31,8 @@ class AgentName(StrEnum):
     ADAPTATION = "adaptation"
     QUERY_INTENT = "query_intent"
     FIGURE_RELEVANCE = "figure_relevance"
+    REFERENCE_NAVIGATION_LIST = "reference_navigation_list"
+    REFERENCE_NAVIGATION_CITATION = "reference_navigation_citation"
     DECISION_PROBE = "decision_probe"
     DISTILL = "distill"
     DOCTOR = "doctor"
@@ -67,6 +69,8 @@ _MODULES: dict[AgentName, str] = {
     AgentName.ADAPTATION: "kompend.agents.decision",
     AgentName.QUERY_INTENT: "kompend.agents.decision",
     AgentName.FIGURE_RELEVANCE: "kompend.agents.decision",
+    AgentName.REFERENCE_NAVIGATION_LIST: "kompend.agents.decision",
+    AgentName.REFERENCE_NAVIGATION_CITATION: "kompend.agents.decision",
     AgentName.DECISION_PROBE: "kompend.agents.decision_probe",
     AgentName.DISTILL: "kompend.agents.distill",
     AgentName.DOCTOR: "kompend.agents.doctor",

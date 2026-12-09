@@ -91,6 +91,18 @@ class UnitAdaptationOutcome:
     decision: ErrorDecision | None = None  #: set only when ``state`` is ANSWERED.
 
 
+@dataclass(frozen=True)
+class NavigationOutcome:
+    """What the decision model said about one piece of a document, and whether it spoke.
+
+    ``verdict`` is ``None`` unless ``state`` is ``ANSWERED``: an unjudged piece is
+    not a negative one, and a caller that confuses the two silently drops content.
+    """
+
+    state: DecisionState
+    verdict: bool | None = None
+
+
 class ErrorDecision(BaseModel):
     """A decision model's verdict on a failed pipeline step."""
 
@@ -133,6 +145,42 @@ class CandidateVerdict(BaseModel):
     relevant: bool = Field(description="True when the chunk contains material that answers the query.")
 
 
+class ReferenceListVerdict(BaseModel):
+    """Whether a piece of a document is, or contains, a list of bibliographic entries.
+
+    The navigation question for reference extraction. One boolean, like every
+    judge verdict: the decision grammar carries a single narrow answer per
+    request, and the entries themselves are produced by the extraction agent,
+    never by the judge.
+    """
+
+    has_list: bool = Field(
+        description=(
+            "True when the material is, or contains, a list of bibliographic entries "
+            "(works cited, references, bibliography) - entries that name other documents "
+            "with authors, titles, standards, DOIs or URLs. False for prose, tables of "
+            "contents, section text that merely mentions references, and anything else."
+        )
+    )
+
+
+class CitationPresenceVerdict(BaseModel):
+    """Whether a piece of a document cites other works.
+
+    The second navigation question: material that points at a work (``[2]``,
+    ``MooreBrooks2021``, ``(Moore et al. 2021)``) even when the list itself is
+    elsewhere. One boolean.
+    """
+
+    cites: bool = Field(
+        description=(
+            "True when the material cites other works - by number, key or author-year "
+            "marker, or by naming a standard or publication inline. False for material "
+            "that mentions no work beyond itself."
+        )
+    )
+
+
 #: Every result type kompend hands to a decision model, with the stable label
 #: the doctor reports it under. One registry, one place: a decision grammar
 #: that refuses a type makes that type's tier silently degrade to a fallback,
@@ -143,6 +191,8 @@ DECISION_RESULT_TYPES: Final[tuple[tuple[str, type[BaseModel]], ...]] = (
     ("query-intent", QueryIntentDecision),
     ("figure-relevance", FigureRelevanceDecision),
     ("source-search-verdict", CandidateVerdict),
+    ("reference-list-verdict", ReferenceListVerdict),
+    ("citation-presence-verdict", CitationPresenceVerdict),
 )
 
 

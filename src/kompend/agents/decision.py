@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Final
+from typing import Any, ClassVar, Final
 
 from kompend.agents.base import AgentSpec, KompendAgentBase
 from kompend.compilation.adaptation import AdaptationSignal
@@ -25,12 +25,15 @@ from kompend.core.config._configs import DecisionConfig
 from kompend.core.utils.exceptions import LLMTransientError
 from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.decision import (
+    CitationPresenceVerdict,
     DecisionState,
     ErrorActionOutcome,
     ErrorDecision,
     FigureRelevanceDecision,
+    NavigationOutcome,
     QueryIntentDecision,
     QueryIntentVerdict,
+    ReferenceListVerdict,
     UnitAdaptationOutcome,
     decision_model_string,
 )
@@ -149,6 +152,26 @@ class FigureRelevanceDeps:
     context: str = ""
     source_id: str = "vlm-relevance"
     timeout: float = 10.0
+
+
+@dataclass
+class ReferenceNavigationDeps:
+    """Deps for one reference-navigation judgement: one piece of a document.
+
+    Attributes:
+        material: The text being judged - a section under its heading path, or
+            a window of one when the section is longer than the judge budget.
+            Never truncated by the caller: an oversized piece is split first.
+        heading_path: The document's own heading path for the material, empty
+            when the piece has none.
+        timeout: Per-call timeout in seconds.
+        source_id: Log/provenance label.
+    """
+
+    material: str
+    heading_path: str = ""
+    timeout: float = 30.0
+    source_id: str = "reference-navigation"
 
 
 class QueryIntentAgent(KompendAgentBase[QueryIntentDecision, QueryIntentDeps]):
@@ -296,6 +319,110 @@ def decide_unit_adaptation(
         return UnitAdaptationOutcome(state=DecisionState.ANSWERED, decision=decision)
     logger.warning("Decision model unavailable (%s) - falling back to the deterministic path", last_exc)
     return UnitAdaptationOutcome(state=DecisionState.UNAVAILABLE)
+
+
+SPEC_REFERENCE_LIST: Final[AgentSpec] = AgentSpec(
+    name="reference_navigation_list",
+    result_type=ReferenceListVerdict,
+    deps_type=ReferenceNavigationDeps,
+    template_name="reference_navigation_list.md.j2",
+    system_template_name="reference_navigation_list_system.md.j2",
+    template_prefix="decision/",
+    temperature=0.0,
+    model_builder=build_decision_model,
+)
+
+
+SPEC_CITATION_PRESENCE: Final[AgentSpec] = AgentSpec(
+    name="reference_navigation_citation",
+    result_type=CitationPresenceVerdict,
+    deps_type=ReferenceNavigationDeps,
+    template_name="reference_navigation_citation.md.j2",
+    system_template_name="reference_navigation_citation_system.md.j2",
+    template_prefix="decision/",
+    temperature=0.0,
+    model_builder=build_decision_model,
+)
+
+
+class ReferenceListAgent(KompendAgentBase[ReferenceListVerdict, ReferenceNavigationDeps]):
+    """Decision model that says whether a piece of a document holds bibliographic entries."""
+
+    spec: ClassVar[AgentSpec | None] = SPEC_REFERENCE_LIST
+
+
+class CitationPresenceAgent(KompendAgentBase[CitationPresenceVerdict, ReferenceNavigationDeps]):
+    """Decision model that says whether a piece of a document cites other works."""
+
+    spec: ClassVar[AgentSpec | None] = SPEC_CITATION_PRESENCE
+
+
+def decide_reference_list(
+    config: DecisionConfig | None,
+    *,
+    material: str,
+    heading_path: str = "",
+    fallback_models: Sequence[str] | None = None,
+) -> NavigationOutcome:
+    """Ask the decision model whether *material* holds bibliographic entries.
+
+    Returns a :class:`NavigationOutcome`: ``ANSWERED`` carries the verdict,
+    ``NOT_CONFIGURED`` means the sidecar is off, ``UNAVAILABLE`` means one
+    was configured but none answered. A caller must treat the last two as
+    "unjudged", never as a negative answer.
+    """
+    return _decide_navigation(ReferenceListAgent, config, material=material, heading_path=heading_path, fallback_models=fallback_models, field="has_list")
+
+
+def decide_citation_presence(
+    config: DecisionConfig | None,
+    *,
+    material: str,
+    heading_path: str = "",
+    fallback_models: Sequence[str] | None = None,
+) -> NavigationOutcome:
+    """Ask the decision model whether *material* cites other works.
+
+    Same three states as :func:`decide_reference_list`.
+    """
+    return _decide_navigation(CitationPresenceAgent, config, material=material, heading_path=heading_path, fallback_models=fallback_models, field="cites")
+
+
+def _decide_navigation(
+    agent_cls: type[KompendAgentBase[Any, ReferenceNavigationDeps]],
+    config: DecisionConfig | None,
+    *,
+    material: str,
+    heading_path: str,
+    fallback_models: Sequence[str] | None,
+    field: str,
+) -> NavigationOutcome:
+    """Run one navigation question on the decision model, with the failover chain.
+
+    The verdict field is read by name from the typed result, so the two
+    questions share one path instead of two near-identical functions.
+    """
+    model_string = decision_model_string(config)
+    if model_string is None or config is None:
+        return NavigationOutcome(state=DecisionState.NOT_CONFIGURED)
+    models = [model_string, *_failover_candidates(model_string, fallback_models)]
+    last_exc: Exception | None = None
+    for position, candidate in enumerate(models):
+        agent = agent_cls(model_string=candidate, timeout=config.timeout, retries=0)
+        try:
+            verdict = agent.run(ReferenceNavigationDeps(material=material, heading_path=heading_path, timeout=config.timeout))
+        except Exception as exc:  # ponytail: a sidecar failure must never break the pipeline
+            last_exc = exc
+            if _is_dead_model_error(exc) and position + 1 < len(models):
+                logger.warning("Decision model '%s' is dead (%s) - failing over to '%s'", candidate, exc, models[position + 1])
+                continue
+            logger.warning("Decision model unavailable (%s) - leaving the piece unjudged", exc)
+            return NavigationOutcome(state=DecisionState.UNAVAILABLE)
+        if position > 0:
+            logger.info("Decision model failed over to '%s'", candidate)
+        return NavigationOutcome(state=DecisionState.ANSWERED, verdict=bool(getattr(verdict, field)))
+    logger.warning("Decision model unavailable (%s) - leaving the piece unjudged", last_exc)
+    return NavigationOutcome(state=DecisionState.UNAVAILABLE)
 
 
 def _failover_candidates(primary: str, fallback_models: Sequence[str] | None) -> list[str]:

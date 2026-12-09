@@ -67,7 +67,14 @@ class TestDecisionSchemaCheck:
     def test_the_registry_names_are_the_documented_ones(self) -> None:
         names = [label for label, _ in DECISION_RESULT_TYPES]
 
-        assert names == ["error-triage", "query-intent", "figure-relevance", "source-search-verdict"]
+        assert names == [
+            "error-triage",
+            "query-intent",
+            "figure-relevance",
+            "source-search-verdict",
+            "reference-list-verdict",
+            "citation-presence-verdict",
+        ]
 
     def test_a_refused_result_type_fails_with_the_grammars_cause(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(

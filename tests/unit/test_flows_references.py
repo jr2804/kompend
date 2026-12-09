@@ -21,8 +21,10 @@ import pytest
 from kompend.agents.reference_extraction import ReferenceExtractionAgent
 from kompend.compilation.flows import references as ref_flow
 from kompend.compilation.flows.references import run_reference_extraction
+from kompend.compilation.reference_navigation import NavigationUnit
 from kompend.compilation.two_phase import TwoPhaseRuntime
 from kompend.core.cache.store import CacheStore
+from kompend.core.config._configs import DecisionConfig
 from kompend.core.models import Chunk, ElementType, ResolvedChunk
 from kompend.core.models.references import Reference
 from kompend.core.pipeline.references import ReferenceStore
@@ -271,6 +273,47 @@ def test_a_breaker_refusal_stops_the_whole_stage(
     assert store.saved == {}
 
 
+def test_only_the_located_text_is_windowed(flow_env: Callable[[FakeAgent], FakeStore], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The navigation decides what the extraction agent reads, not the whole source."""
+    agent = FakeAgent()
+    store = flow_env(agent)
+    chunks = _chunks("unrelated body\n\nReference entry one\n\nmore body")
+    monkeypatch.setattr(
+        ref_flow,
+        "locate_regions",
+        lambda chunks, **kwargs: [NavigationUnit(heading_path="9 / References", text="Reference entry one")],
+    )
+
+    run_reference_extraction(_compiler(max_input=8_192), chunks, store)
+
+    assert agent.window_chars == [len("Reference entry one")]
+    assert [ref.raw for ref in store.saved[SOURCE]] == ["Reference entry one"[:20]]
+
+
+def test_no_located_region_makes_no_llm_call(flow_env: Callable[[FakeAgent], FakeStore], monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = FakeAgent()
+    store = flow_env(agent)
+    monkeypatch.setattr(ref_flow, "locate_regions", lambda chunks, **kwargs: [])
+
+    run_reference_extraction(_compiler(max_input=8_192), _chunks("prose only"), store)
+
+    assert agent.calls == 0
+    assert store.saved == {}
+
+
+def test_no_decision_model_extracts_nothing_and_says_why(flow_env: Callable[[FakeAgent], FakeStore], caplog: pytest.LogCaptureFixture) -> None:
+    agent = FakeAgent()
+    store = flow_env(agent)
+    compiler = _compiler(max_input=8_192)
+    compiler._config.decision = DecisionConfig(enabled=False)  # noqa: SLF001 - the sidecar is off
+
+    with caplog.at_level(logging.WARNING):
+        run_reference_extraction(compiler, _chunks("Reference entry"), store)
+
+    assert agent.calls == 0
+    assert "no decision model configured" in caplog.text
+
+
 def test_agent_receives_configured_limits(flow_env: Callable[[FakeAgent], FakeStore]) -> None:
     agent = FakeAgent()
     store = flow_env(agent)
@@ -356,7 +399,14 @@ def flow_env(monkeypatch: pytest.MonkeyPatch) -> Callable[[FakeAgent], FakeStore
     """Bypass heading detection and agent construction; returns a store factory."""
 
     def install(agent: FakeAgent) -> FakeStore:
-        monkeypatch.setattr(ref_flow, "excise_references", lambda text: ("", text))
+        # The navigation is judged by the decision model; stub it to return the
+        # whole source so these tests keep exercising windowing and caching.
+        monkeypatch.setattr(
+            ref_flow,
+            "locate_regions",
+            lambda chunks, **kwargs: [NavigationUnit(heading_path="", text="\n\n".join(rc.chunk.text for rc in chunks))],
+        )
+        monkeypatch.setattr(ref_flow, "_navigation_material_chars", lambda compiler: 1_000)
 
         def factory(**kwargs) -> FakeAgent:  # noqa: ANN003 — test stub mirrors the agent constructor
             agent.init_kwargs = kwargs
@@ -369,7 +419,6 @@ def flow_env(monkeypatch: pytest.MonkeyPatch) -> Callable[[FakeAgent], FakeStore
 
 
 def test_no_model_detected_but_not_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ref_flow, "excise_references", lambda text: ("", text))
     compiler = _compiler()
     compiler._model = ""  # noqa: SLF001 — no model configured
     store = FakeStore()
@@ -428,10 +477,12 @@ def _compiler(
                     delta_retry_enabled=True,
                     batch_failure_threshold_ratio=failure_ratio,
                     batch_failure_threshold_min=failure_min,
+                    fallback_chain=[],
                 ),
                 paths=SimpleNamespace(base_dir=Path(".")),
                 no_cache=False,
                 cache_ignore_model=False,
+                decision=DecisionConfig(enabled=True, model="typesafe/test"),
             ),
             _usage_tracker=None,
             _cache_store=cache_store if cache_store is not None else _NoCache(),
