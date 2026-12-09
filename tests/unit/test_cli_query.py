@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import json
 
+import pytest
 import toon_format as _toon
 
 from kompend.cli.query.render import encode_raw_results, encode_structured, structured_answer
+from kompend.cli.query.synthesize import synthesize_and_output
+from kompend.core.config import resolve_config
 from kompend.core.config._configs import LlmDataFormat
-from kompend.core.models import ImageRef
+from kompend.core.models import CompiledWiki, ImageRef
+from kompend.core.models.references import Author, Reference
 from kompend.search.retriever import SearchResult, SynthesisResult
+from tests.conftest import make_tmp_vault
 
 
 class TestStructuredAnswer:
@@ -50,6 +55,70 @@ class TestStructuredAnswer:
                 "figures": [],
             }
         ]
+
+    def test_the_bibliography_is_its_own_key(self) -> None:
+        reference = Reference(
+            id="evs",
+            title="Codec for Enhanced Voice Services (EVS); General Overview",
+            author=[Author(literal="3GPP")],
+            issued="2024",
+            doi="10.1/evs",
+        )
+
+        payload = structured_answer(_synth(), bibliography=[reference])
+
+        assert payload["citations"]  # wiki citations are unchanged
+        assert payload["bibliography"] == [
+            {
+                "entry": "3GPP. *Codec for Enhanced Voice Services (EVS); General Overview*. 2024. doi:[10.1/evs](https://doi.org/10.1/evs)",
+                "id": "evs",
+                "doi": "10.1/evs",
+                "url": "",
+            },
+        ]
+
+    def test_no_bibliography_key_without_entries(self) -> None:
+        assert "bibliography" not in structured_answer(_synth())
+
+
+class TestMarkdownAnswer:
+    def test_the_bibliography_follows_the_wiki_sources(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        vault = make_tmp_vault()
+        cfg = resolve_config(base_dir=vault)
+        monkeypatch.setattr(
+            "kompend.cli.query.synthesize.synthesize_results",
+            lambda *args, **kwargs: SynthesisResult(
+                answer="An answer.",
+                citations=[{"article": "Page", "article_id": "page", "source": "s", "snippet": "", "score": 1.0}],
+            ),
+        )
+        reference = Reference(
+            id="evs",
+            title="Codec for Enhanced Voice Services (EVS); General Overview",
+            author=[Author(literal="3GPP")],
+            issued="2024",
+        )
+
+        synthesize_and_output(
+            "codec",
+            [SearchResult(article_id="page", title="Page", source_file="s", snippet="", score=1.0)],
+            LlmDataFormat.MARKDOWN,
+            None,
+            None,
+            CompiledWiki(nodes=[], edges=[], toc=[]),
+            "model",
+            None,
+            False,
+            vault / ".kompend",
+            cfg,
+            bibliography=[reference],
+        )
+
+        out = capsys.readouterr().out
+        assert "Sources:" in out
+        assert "Bibliography:" in out
+        assert "3GPP. *Codec for Enhanced Voice Services (EVS); General Overview*. 2024." in out
+        assert out.index("Sources:") < out.index("Bibliography:")
 
 
 class TestEncodeStructured:

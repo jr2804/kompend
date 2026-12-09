@@ -34,6 +34,7 @@ __all__ = [
     "RewriteResult",
     "build_reference_key_index",
     "format_bibliography_entry",
+    "format_reference_line",
     "rewrite_citation_links",
     "rewrite_source_references",
 ]
@@ -168,6 +169,43 @@ def format_bibliography_entry(ref: Reference, number: int = 0) -> str:
     body = "\n   ".join(body_parts) if body_parts else ref.raw or ref.id
 
     return f'<a id="{anchor}"></a>{prefix}{body}\n'
+
+
+def format_reference_line(ref: Reference) -> str:
+    """Format one reference as a single Markdown line for answer output.
+
+    Unlike :func:`format_bibliography_entry`, this carries no anchor and no
+    citing sources: it names the work itself, so a query answer can list the
+    bibliography behind it without turning into a second references page.
+    """
+    parts: list[str] = []
+    authors = ref.display_authors()
+    if authors:
+        parts.append(f"{authors}.")
+    if ref.title:
+        parts.append(f"*{ref.title}*.")
+    venue_parts: list[str] = []
+    if ref.container_title:
+        venue_parts.append(f"*{ref.container_title}*")
+    if ref.volume and ref.number:
+        venue_parts.append(f"{ref.volume}({ref.number})")
+    elif ref.volume:
+        venue_parts.append(ref.volume)
+    if ref.pages:
+        venue_parts.append(ref.pages)
+    if venue_parts:
+        parts.append(", ".join(venue_parts) + ".")
+    if ref.publisher:
+        author_literal = ref.author[0].literal if ref.author and ref.author[0].literal else ""
+        if ref.publisher != author_literal:
+            parts.append(ref.publisher + ".")
+    if ref.issued:
+        parts.append(f"{ref.issued}.")
+    if ref.doi:
+        parts.append(f"doi:[{ref.doi}](https://doi.org/{ref.doi})")
+    elif ref.url:
+        parts.append(f"[{ref.url}]({ref.url})")
+    return " ".join(parts).strip() or ref.raw or ref.id
 
 
 def rewrite_source_references(

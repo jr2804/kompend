@@ -6,6 +6,7 @@ query memory.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from kompend.agents.types import QuerySearchProtocol
@@ -21,11 +22,13 @@ from kompend.cli.query.render import (
 from kompend.core.config import ResolvedConfig, RlmConfig
 from kompend.core.config._configs import DisplayConfig, LlmDataFormat
 from kompend.core.models import CompiledWiki
+from kompend.core.models.references import Reference
 from kompend.core.paths import DEFAULT_OUTPUT_DIR_NAME
 from kompend.core.trust.actor import resolve_actor
 from kompend.llm.context_window import ContextWindow
 from kompend.logging import get_console, get_err_console, get_logger
 from kompend.memory import MemoryStore
+from kompend.output.reference_links import format_reference_line
 from kompend.search.pipeline import EnhancedRetriever
 from kompend.search.retriever import (
     SearchResult,
@@ -47,12 +50,15 @@ def synthesize_and_output(  # noqa: PLR0917
     remember: bool,
     state_dir: Path,
     cfg: ResolvedConfig,
+    bibliography: Sequence[Reference] = (),
 ) -> None:
     """Synthesize results and output the answer.
 
     *retriever* is the raw search surface the query session's tools use
     for follow-up investigation; the caller keeps its backing store open
-    for the duration of the call.
+    for the duration of the call. *bibliography* names the external works
+    behind the answer, whether or not the corpus contains them; it is
+    printed after the wiki sources and never replaces them.
     """
     results = [r for r in results if not is_captured_source(r.source_file)]
     if not results:
@@ -103,8 +109,13 @@ def synthesize_and_output(  # noqa: PLR0917
             get_console().print(f"  [{i}] {c['article']} — {ref}", markup=False)
             for figure in c.get("figures", []):
                 get_console().print(f"        Figure: {figure_line(figure)}", markup=False)
+        if bibliography:
+            get_console().print("")
+            get_console().print("Bibliography:")
+            for i, ref in enumerate(bibliography, 1):
+                get_console().print(f"  [{i}] {format_reference_line(ref)}", markup=False)
     else:
-        get_console().print(encode_structured(structured_answer(synthesis, wiki), format))
+        get_console().print(encode_structured(structured_answer(synthesis, wiki, bibliography), format))
 
     if remember:
         save_query_memory(

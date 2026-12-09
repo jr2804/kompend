@@ -7,12 +7,15 @@ presentation.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.models import CompiledWiki, ImageRef, NodeType
+from kompend.core.models.references import Reference
 from kompend.core.paths import DEFAULT_OUTPUT_DIR_NAME, PROTECTED_SOURCE_SUBDIRS
 from kompend.llm.format import encode_for_llm
 from kompend.logging import get_console, get_logger
+from kompend.output.reference_links import format_reference_line
 from kompend.output.vault import VaultWriter
 from kompend.search.retriever import (
     SearchResult,
@@ -39,10 +42,19 @@ def is_captured_source(source_file: str | None) -> bool:
     return bool(source_file) and any(sub in source_file.replace("\\", "/") for sub in PROTECTED_SOURCE_SUBDIRS)
 
 
-def structured_answer(synthesis: SynthesisResult, wiki: CompiledWiki | None = None) -> JSONDict:
-    """Build the structured ``{answer, citations}`` payload for agent output."""
+def structured_answer(
+    synthesis: SynthesisResult,
+    wiki: CompiledWiki | None = None,
+    bibliography: Sequence[Reference] = (),
+) -> JSONDict:
+    """Build the structured ``{answer, citations}`` payload for agent output.
+
+    *bibliography* is rendered as its own key, never merged into
+    ``citations``: the wiki pages a reader can open and the external works
+    behind the answer are different things.
+    """
     node_types = node_type_index(wiki)
-    return {
+    payload: JSONDict = {
         "answer": synthesis.answer,
         "citations": [
             {
@@ -56,6 +68,17 @@ def structured_answer(synthesis: SynthesisResult, wiki: CompiledWiki | None = No
             for c in synthesis.citations
         ],
     }
+    if bibliography:
+        payload["bibliography"] = [
+            {
+                "entry": format_reference_line(ref),
+                "id": ref.id,
+                "doi": ref.doi,
+                "url": ref.url,
+            }
+            for ref in bibliography
+        ]
+    return payload
 
 
 def node_type_index(wiki: CompiledWiki | None) -> dict[str, str]:

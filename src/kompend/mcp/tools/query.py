@@ -9,10 +9,13 @@ from kompend.cli.cmds.pipeline.status import collect_stats
 from kompend.core.config import RlmConfig, resolve_config
 from kompend.core.models import load_wiki_from_files
 from kompend.core.paths import VECTORS_DB_FILE, vault_paths
+from kompend.core.pipeline.references import ReferenceStore
 from kompend.llm.messages import NO_MODEL_CONFIGURED_MESSAGE
 from kompend.logging import get_logger
 from kompend.mcp.tools._helpers import ToolStatus
+from kompend.output.reference_links import format_reference_line
 from kompend.rag.sqlite_vec_store import SqliteVecWikiStore
+from kompend.search.bibliography import search_bibliography
 from kompend.search.filters import matches_attr_filter
 from kompend.search.retrieval.synthesis import synthesize_results
 from kompend.search.retriever import HybridRetriever, KeywordRetriever
@@ -108,12 +111,14 @@ def query_wiki(
                     rlm=RlmConfig.model_validate(cfg.kompend.compile.llm.rlm or {}),
                     llm=cfg.kompend.compile.llm,
                 )
+                bibliography = [format_reference_line(hit.reference) for hit in search_bibliography(query, ReferenceStore(vp.references_file).all_references())]
                 return {
                     "status": ToolStatus.OK,
                     "results": result_dicts,
                     "raw": False,
                     "synthesis": {
                         "answer": synthesis.answer,
+                        "bibliography": bibliography,
                         "citations": [
                             {
                                 "article": c.get("article", ""),

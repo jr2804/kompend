@@ -48,10 +48,12 @@ from kompend.core.config import resolve_config
 from kompend.core.config._configs import DecisionConfig, LlmDataFormat
 from kompend.core.models import load_wiki_from_files
 from kompend.core.paths import vault_paths
+from kompend.core.pipeline.references import ReferenceStore
 from kompend.llm.context_window import discover_context_window
 from kompend.llm.messages import NO_MODEL_CONFIGURED_MESSAGE
 from kompend.logging import get_console, get_err_console, get_logger
 from kompend.output.pages.log import log_stage
+from kompend.search.bibliography import search_bibliography
 from kompend.search.classifier import classify
 from kompend.search.retriever import HybridRetriever, KeywordRetriever
 
@@ -158,7 +160,21 @@ def query_cmd(  # noqa: PLR0917 — one parameter per CLI option
             else KeywordRetriever(wiki, display=cfg.kompend.display)
         )
         enhanced = build_enhanced_retriever(wiki, vector_store, state_dir, cfg, model) if has_enhanced else None
-        synthesize_and_output(query, results, format, enhanced, tools_retriever, wiki, model, cw, remember, state_dir, cfg)
+        bibliography = [hit.reference for hit in search_bibliography(query, ReferenceStore(vp.references_file).all_references())]
+        synthesize_and_output(
+            query,
+            results,
+            format,
+            enhanced,
+            tools_retriever,
+            wiki,
+            model,
+            cw,
+            remember,
+            state_dir,
+            cfg,
+            bibliography=bibliography,
+        )
     finally:
         if vector_store is not None:
             vector_store.close()

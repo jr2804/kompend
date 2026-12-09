@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ import pytest
 from kompend.cli.app import app as cli_app
 from kompend.cli.app import register_all_commands
 from kompend.core.config import REDACTED_VALUE, ReasoningEffort, resolve_config
+from kompend.core.models.references import Author, Reference
 from kompend.core.paths import KOMP_DIR
 from kompend.mcp.server import compile_wiki, parse_document
 from kompend.mcp.server import server as mcp_server
@@ -292,6 +294,34 @@ def test_query_wiki_forwards_synthesis_settings(tmp_path: Path, monkeypatch: pyt
     assert captured["reasoning_effort"] is ReasoningEffort.HIGH
     assert captured["reasoning_effort"] == llm.reasoning_effort
     assert captured["llm"] == llm
+
+
+def test_query_wiki_names_the_bibliography(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = _vault_with_one_page(tmp_path)
+    (vault / KOMP_DIR / "config.toml").write_text(
+        '[compile.llm]\ndefault_model = "openai/gpt-4o"\n',
+        encoding="utf-8",
+    )
+    reference = Reference(
+        id="evs",
+        title="Codec for Enhanced Voice Services (EVS); General Overview",
+        author=[Author(literal="3GPP")],
+        issued="2024",
+    )
+    monkeypatch.setattr(
+        "kompend.mcp.tools.query.ReferenceStore",
+        lambda *args, **kwargs: SimpleNamespace(all_references=lambda: [reference]),
+    )
+    monkeypatch.setattr(
+        "kompend.mcp.tools.query.synthesize_results",
+        lambda *args, **kwargs: SynthesisResult(answer="pinned", citations=[]),
+    )
+
+    result = query_wiki("transformers codec", wiki_dir=str(vault))
+
+    assert result["synthesis"]["bibliography"] == [
+        "3GPP. *Codec for Enhanced Voice Services (EVS); General Overview*. 2024.",
+    ]
 
 
 def _vault_with_one_page(tmp_path: Path) -> Path:
