@@ -23,7 +23,7 @@ persistence, and standalone ingestion.
 | `stages/compile.py`           | Tier 4 compilation + Tier 5 output orchestration |
 | `config.py`                   | re-exports `Tier`, `Compiler`, `TierInfo` from `core.config`; `PipelineConfig` (the parse memory budget travels in `ParserOptions`, not here) |
 | `state.py`                    | `TierStateStore`, `TierState`, `SourceState`, `CompileStatus`, `classify_compile_status` |
-| `references.py`               | `ReferenceStore` — JSON-backed bibliographic reference persistence |
+| `references.py`               | `ReferenceStore` — SQLite-backed (`bib_references`) bibliographic persistence; `record_in_text_keys` merges the markers a page used into each reference and leaves saving to the caller |
 | `ingest.py`                   | `ingest_documents`, `parse_cache_name`, `preserve_cached_metadata`, `parse_target_path`, `IngestResult` |
 | `parse_cache.py`              | Dolt-free DB layer for parsed documents: `cache_key` (the `<stem>-<hash8>` rule), `content_hash_prefix`, `parse_cache_is_current`, `PARSE_CACHE_PARSER_KEY`, `read_document`/`write_document` |
 | `parallelism.py`              | `gil_enabled`, `describe_parallelism` — interpreter parallelism facts for `compile.workers` |

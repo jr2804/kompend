@@ -24,6 +24,7 @@ builds the wiki index page and serves wiki page previews.
 | ``page.py`` | ``OkfPageMixin`` (canonical OKF v0.2 frontmatter, description cap, node quality) + body conversion (wikilinks, inline citations → footnotes, source/asset footnote definitions, provenance → ``sources``) |
 | ``page_paths.py`` | Page layout vocabulary: ``PageLayoutMixin`` (``_KIND_FOLDERS`` / ``_folder_for_kind`` / ``_folder_for_doc``), ``is_asset_stub`` (attachment stubs quarantine into ``assets/``), ``bundle_path``, ``page_stem`` |
 | ``surfaces.py`` | ``GeneratedSurfaceMixin`` — per-source summary pages (``summaries/``), ``references.md``, ``quality.md`` |
+| ``reference_links.py`` | In-text citation markers → reference links (``rewrite_citation_links`` / ``rewrite_source_references`` return a ``RewriteResult``: text plus the markers that resolved), key index construction, and ``format_bibliography_entry`` |
 | ``json_writer.py`` | ``JsonWriter`` — JSON output |
 | ``csl_bibtex.py`` | ``CSL_TO_BIBTEX_TYPE`` / ``DEFAULT_BIBTEX_ENTRY`` — the CSL type → BibTeX entry-type table, read-only data from a foreign specification (not a kompend vocabulary; do not turn it into an enum) |
 | ``bibtex.py`` | ``reference_to_bibtex_entry`` / ``references_to_bibtex`` — BibTeX rendering, reading the table from ``csl_bibtex.py`` |
@@ -107,6 +108,13 @@ User-facing guide: `docs/concepts/open-knowledge-format.md`.
   wikilinks stay as ``[[target]]`` so broken cross-links remain visible.
 - Footnote definitions are emitted only for ids actually referenced in the
   body, ordered by first reference (MD066/MD067-clean).
+- In-text citation markers become reference links only through
+  ``reference_links.rewrite_citation_links``. It reports the markers that
+  resolved, and ``VaultWriter`` records them as ``Reference.in_text_keys``
+  (one store save per output pass, after the page loop). Numeric ``[1]``
+  markers resolve by position only on a page drawn from one source; a page
+  combining sources leaves them untouched — there is no single numbering —
+  while key and author-year markers resolve across the union.
 - Importing this package auto-registers all built-in writers via
   ``BaseOutputWriter`` subclass registration.
 - ``VaultWriter._load_verification`` reads the latest ``verification`` row from
