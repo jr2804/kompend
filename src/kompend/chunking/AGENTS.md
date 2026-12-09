@@ -124,9 +124,11 @@ each model's auto-detected context window. Atomic elements are never split.
   prompt names ``next_node``/``summarize_node`` as the only tools the task
   uses, so the notebook tools the harness registers stay out of the way.
 - Progress is counted by eligible summary nodes, not by documents or agent
-  turns. ``NodeSummarizer.on_progress`` reports completed/total nodes and
-  measured sessions/min; the pipeline aggregates offsets across trees so a
-  large tree contributes proportionally more of the bar.
+  turns. ``NodeSummarizer.on_progress`` reports completed/total nodes, how
+  many of them the cache answered, and measured sessions/min; the pipeline
+  aggregates offsets across trees so a large tree contributes
+  proportionally more of the bar. The cached share keeps a mostly-cached
+  phase from reading as a full re-run.
 - The summarizer's numbers live in ``compile.budget`` only:
   ``SummarizerContentPolicy.from_config(budget, payload_chars=...)`` and
   ``SummarizerSessionPolicy`` carry them into the summarizer. Never repeat a

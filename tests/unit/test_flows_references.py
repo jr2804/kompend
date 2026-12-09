@@ -135,6 +135,26 @@ class TestReferenceCache:
         assert first_agent.calls == 1
         assert changed_agent.calls == 1
 
+    def test_a_budget_change_still_hits_the_section_cache(self, flow_env: Callable[[FakeAgent], FakeStore], tmp_path: Path) -> None:
+        """A re-split section is the same reference text, so it is not paid twice."""
+        cache = CacheStore(tmp_path / "cache")
+        text = "\n".join(f"Reference entry number {i} with some detail." for i in range(120))
+
+        first_agent = FakeAgent()
+        first_store = flow_env(first_agent)
+        run_reference_extraction(_compiler(max_input=1_500, cache_store=cache), _chunks(text), first_store)
+        assert first_agent.calls > 1
+
+        # A larger window splits the same section differently, so every window
+        # hash differs; the section cache answers the whole source from the
+        # first run's merged result without a model call.
+        replay_agent = FakeAgent()
+        replay_store = flow_env(replay_agent)
+        run_reference_extraction(_compiler(max_input=3_000, cache_store=cache), _chunks(text), replay_store)
+
+        assert replay_agent.calls == 0
+        assert [ref.id for ref in replay_store.saved[SOURCE]] == [ref.id for ref in first_store.saved[SOURCE]]
+
 
 def test_small_section_runs_in_one_window(flow_env: Callable[[FakeAgent], FakeStore]) -> None:
     agent = FakeAgent()

@@ -270,6 +270,8 @@ class _WindowState:
 
     entry_ids: dict[str, list[str]] = field(default_factory=dict)
     summaries: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: Window ids the cache answered, so progress can name the cached share.
+    cached_entries: set[str] = field(default_factory=set)
 
     def ids_for(self, node_id: str) -> list[str]:
         """All payload ids of ``node_id`` (empty when the node has none)."""
@@ -464,15 +466,16 @@ class NodeSummarizer:
 
         return self._summarize_tree(tree)
 
-    def _report_progress(self, current: int, total: int, label: str, *, started: float, sessions: int) -> None:
-        """Publish node progress plus measured session throughput."""
+    def _report_progress(self, current: int, total: int, label: str, *, started: float, sessions: int, cached: int = 0) -> None:
+        """Publish node progress, the cached share, and measured session throughput."""
         self._progress_log.report(current, total)
         if self.on_progress is None:
             return
         elapsed_minutes = (monotonic() - started) / 60
         rate = sessions / elapsed_minutes if elapsed_minutes > 0 else 0.0
         rate_text = f" · {rate:.1f} sessions/min" if rate else ""
-        self.on_progress(current, total, f"{label} · {current}/{total} nodes{rate_text}")
+        cached_text = f" · {cached} cached" if cached else ""
+        self.on_progress(current, total, f"{label} · {current}/{total} nodes{cached_text}{rate_text}")
 
     def _eligible_nodes(self, tree: ChunkTree) -> list[ChunkNode]:
         """Internal nodes awaiting a summary, bottom-up.
@@ -694,6 +697,7 @@ class NodeSummarizer:
         agent = self._agent
         order = [node.id for node in eligible]
         pending: set[str] = set(order)
+        cached_nodes: set[str] = set()
         strikes: dict[str, int] = {}
         state = _WindowState()
         batch_size = self._session_policy.batch_size if self._session_policy else None
@@ -739,7 +743,15 @@ class NodeSummarizer:
                 # abandoned every node behind a full budget (run 5861db13
                 # lost 2 nodes this way, with no log line naming them).
                 pending.difference_update(node.id for node in window if state.is_complete(node.id))
-                self._report_progress(len(order) - len(pending), len(order), label, started=started, sessions=sessions)
+                cached_nodes.update(self._fully_cached_nodes(window, state, cached_nodes))
+                self._report_progress(
+                    len(order) - len(pending),
+                    len(order),
+                    label,
+                    started=started,
+                    sessions=sessions,
+                    cached=len(cached_nodes),
+                )
                 if not payload:
                     continue
 
@@ -775,7 +787,14 @@ class NodeSummarizer:
                         break
                     if kind is not AgentFailureKind.REQUEST_BUDGET:
                         logger.warning("Agentic summarizer failed: %s", failure)
-                self._report_progress(len(order) - len(pending), len(order), label, started=started, sessions=sessions)
+                self._report_progress(
+                    len(order) - len(pending),
+                    len(order),
+                    label,
+                    started=started,
+                    sessions=sessions,
+                    cached=len(cached_nodes),
+                )
                 if progressed:
                     last_session_recorded = True
                     # The session produced something: the nodes that are
@@ -1156,6 +1175,7 @@ class NodeSummarizer:
                 cached = self._cached_summary(window, heading_chain)
                 if cached is not None:
                     done[entry_id] = cached
+                    state.cached_entries.add(entry_id)
                     continue
                 if budget and payload and chars_used + len(window) > budget:
                     # The payload is full: this window is asked in the next
@@ -1428,6 +1448,22 @@ class NodeSummarizer:
     def _base_node_id(entry_id: str) -> str:
         """Node id behind a payload entry id (``id#wN`` → ``id``)."""
         return entry_id.split("#w", 1)[0]
+
+    @staticmethod
+    def _fully_cached_nodes(window: list[ChunkNode], state: _WindowState, already: set[str]) -> set[str]:
+        """Nodes whose every window was answered by the cache.
+
+        ``already`` holds the nodes counted by an earlier pass; a node is only
+        counted once, and only when the cache answered *all* of its windows —
+        a node whose second window still needs the model is model work.
+        """
+        found: set[str] = set()
+        for node in window:
+            if node.id in already or node.id in found or not state.is_complete(node.id):
+                continue
+            if all(entry_id in state.cached_entries for entry_id in state.ids_for(node.id)):
+                found.add(node.id)
+        return found
 
     @staticmethod
     def _merge_window_summaries(done: dict[str, str], entry_ids: list[str]) -> str:

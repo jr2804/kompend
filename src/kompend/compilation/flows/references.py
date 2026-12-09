@@ -10,7 +10,10 @@ for all compilation flow logic. Runs before the main extraction phase:
    :class:`~kompend.agents.reference_extraction.ReferenceExtractionAgent`
    on it (split into context-window-sized windows when the section
    exceeds the discovered budget) and store results in
-   :class:`~kompend.core.pipeline.references.ReferenceStore`.
+   :class:`~kompend.core.pipeline.references.ReferenceStore`. A section
+   whose windows all answered is cached as one unit, so a later run that
+   splits it differently reuses the merged result; a section with a failed
+   window is not cached.
 4. Strip the reference section from the chunks so the extraction phase
    sees only substantive content.
 """
@@ -203,6 +206,22 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
         refs: list[Reference] = []
         cache_store = None if compiler._config.no_cache else compiler._cache_store
         ignore_model = compiler._config.cache_ignore_model
+        # The section is the cache unit, not the window: a window is derived
+        # from the model's context/output budget, so a model or budget change
+        # re-splits the section and every window hash would miss even though
+        # the reference text is unchanged (run 5e1af15a re-read 426 windows
+        # that an earlier 538-window run had already parsed).
+        section_deps = None if cache_store is None else _reference_cache_deps(source, ref_section, model_string, ignore_model=ignore_model)
+        section_cached = cache_store.get_dict(_REFERENCE_CACHE_LAYER, section_deps) if cache_store is not None and section_deps else None
+        cached_section_refs: object = section_cached.get("references") if isinstance(section_cached, dict) else None
+        source_from_cache = isinstance(cached_section_refs, list)
+        if source_from_cache:
+            refs = [Reference.model_validate(item) for item in cached_section_refs]
+            logger.info(
+                "TwoPhase: references for '%s' served from the section cache (%d references)",
+                source,
+                len(refs),
+            )
 
         def _attempt(
             text: str,
@@ -260,13 +279,25 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
                 )
             return list(result.references), None
 
-        for win_idx, window in enumerate(windows, start=1):
-            failures.attempted()
-            parsed, failure = _attempt(window, f"{source}#{win_idx}", 0)
-            refs.extend(parsed)
-            if failure is not None:
-                # One failed planned window, however many retries it took.
-                failures.record(unit=f"{source}#{win_idx}", exc=failure)
+        source_failed = False
+        if not source_from_cache:
+            for win_idx, window in enumerate(windows, start=1):
+                failures.attempted()
+                parsed, failure = _attempt(window, f"{source}#{win_idx}", 0)
+                refs.extend(parsed)
+                if failure is not None:
+                    source_failed = True
+                    # One failed planned window, however many retries it took.
+                    failures.record(unit=f"{source}#{win_idx}", exc=failure)
+
+        if not source_from_cache and not source_failed and cache_store is not None and section_deps is not None:
+            # Only a complete section is worth storing: a partially answered
+            # one would be served next run as if all its windows had passed.
+            cache_store.set(
+                _REFERENCE_CACHE_LAYER,
+                section_deps,
+                {"references": [ref.model_dump() for ref in refs]},
+            )
 
         # Stamp each reference with the citing source
         for ref in refs:

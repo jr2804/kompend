@@ -376,6 +376,21 @@ class TestSummarizerProgress:
         assert "nodes" in events[-1][2]
         assert "sessions/min" in events[-1][2]
 
+    def test_progress_names_the_cached_share(self, sample_tree: ChunkTree) -> None:
+        """A fully cached tree says so on the bar instead of looking like work."""
+        mock_llm = _session_llm("Fresh summary.")
+        mock_cache = MagicMock()
+        mock_cache.get.return_value = "Cached summary."
+        summarizer = NodeSummarizer(agent=mock_llm, cache_store=mock_cache, content_policy=_policy())
+        events: list[tuple[int, int, str]] = []
+        summarizer.on_progress = lambda current, total, detail: events.append((current, total, detail))
+
+        summarizer.summarize(sample_tree)
+
+        mock_llm.run.assert_not_called()
+        assert events[-1][0:2] == (summarizer.progress_units(sample_tree),) * 2
+        assert f"{summarizer.progress_units(sample_tree)} cached" in events[-1][2]
+
 
 class TestSummarizerAgenticResume:
     """Regression (p863 ``ITU-T_P_863__03_2018__root``): one agentic session
