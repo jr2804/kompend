@@ -19,6 +19,7 @@ from sqlalchemy import delete, literal_column, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from kompend.core.models.references import Reference
+from kompend.core.pipeline.reference_identity import group_references
 from kompend.core.store import core_connection, open_store, vault_db_path
 from kompend.core.store.tables import bib_references
 from kompend.core.text.matching import cosine
@@ -36,9 +37,9 @@ logger = get_logger(__name__)
 
 
 class ReferenceStore:
-    """JSON-backed store of bibliographic references per source.
+    """SQLite-backed store of bibliographic references per source.
 
-    File shape::
+    Row shape::
 
         {
           "sources/example_paper.pdf": [
@@ -202,27 +203,15 @@ class ReferenceStore:
         return changed
 
     def all_references(self) -> list[Reference]:
-        """Return all references across all sources (deduped by label).
+        """Return all references across all sources, grouped by work identity.
 
-        When the same reference appears in multiple sources, the first
-        occurrence is kept and its ``citing_source`` is updated to include
-        all sources that cite it.
+        Copies that name the same work — by DOI, URL, or normalized
+        title/year/creator — are merged, so ``citing_source`` and
+        ``in_text_keys`` carry every source that cited it. A display label is
+        not an identity: two different works can both read "Smith 2020".
         """
-        seen: dict[str, Reference] = {}
-        for source in sorted(self._data):
-            for ref in self.get_source(source):
-                label = ref.short_label()
-                if label:
-                    if label in seen:
-                        # Merge citing sources from duplicate
-                        existing = seen[label]
-                        existing_sources = [s.strip() for s in existing.citing_source.split(";") if s.strip()]
-                        new_sources = [s.strip() for s in ref.citing_source.split(";") if s.strip()]
-                        merged = list(dict.fromkeys(existing_sources + new_sources))
-                        existing.citing_source = "; ".join(merged)
-                    else:
-                        seen[label] = ref
-        return list(seen.values())
+        references = [ref for source in sorted(self._data) for ref in self.get_source(source)]
+        return [_merge_ref_group(group) for group in group_references(references)]
 
     def total_count(self) -> int:
         """Total number of references across all sources."""
@@ -250,7 +239,7 @@ class ReferenceStore:
         Returns the number of references removed.
         """
         all_refs = self.all_references()
-        before = len(all_refs)
+        before = self.total_count()
         if before <= 1:
             return 0
 
@@ -323,39 +312,14 @@ def merge_similar_references(
 
 
 def _exact_dedup_references(references: list[Reference]) -> list[Reference]:
-    """Deduplicate references by DOI or short-label match.
+    """Deduplicate references by work identity.
 
+    Identity is a set of keys (DOI, URL, normalized title/year/creator) — see
+    :mod:`kompend.core.pipeline.reference_identity` — not the display label.
     Returns merged references where duplicates are combined via
     :func:`_merge_ref_group`.
     """
-    exact_groups: list[list[Reference]] = []
-    seen_doi: dict[str, int] = {}
-    seen_label: dict[str, int] = {}
-
-    for ref in references:
-        matched_idx: int | None = None
-
-        doi = ref.doi.strip().lower()
-        if doi and doi in seen_doi:
-            matched_idx = seen_doi[doi]
-
-        if matched_idx is None:
-            label = ref.short_label()
-            if label and label in seen_label:
-                matched_idx = seen_label[label]
-
-        if matched_idx is not None:
-            exact_groups[matched_idx].append(ref)
-        else:
-            exact_groups.append([ref])
-            idx = len(exact_groups) - 1
-            if doi:
-                seen_doi[doi] = idx
-            label = ref.short_label()
-            if label:
-                seen_label[label] = idx
-
-    return [_merge_ref_group(g) for g in exact_groups]
+    return [_merge_ref_group(group) for group in group_references(references)]
 
 
 def _fuzzy_dedup_references(
