@@ -21,7 +21,7 @@ this package is the **only** layer that talks to pydantic-ai `Agent` directly.
 ### Class hierarchy
 
 Every agent is a registered `AgentSpec`; the typed class is its facade and
-extends `KompendAgentBase[ResultT, DepsT]`. The 32 specs cover every pipeline
+extends `KompendAgentBase[ResultT, DepsT]`. The 34 specs cover every pipeline
 stage from extraction to write. Each concrete agent declares one
 `SPEC: AgentSpec` (name, `result_type`, `deps_type`, templates, delta-retry
 and streaming flags, prompt hooks); `build_agent("name", ...)` materialises
