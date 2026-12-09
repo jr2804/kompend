@@ -66,32 +66,32 @@ class TestBuildReferenceKeyIndex:
 class TestRewriteBracketNumeric:
     def test_single_numeric(self, sample_refs: list[Reference]) -> None:
         text = "Some claim [1] is important."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert "[1]" not in result
         assert "#smith2020" in result or "#smith-2020" in result
 
     def test_multiple_numeric(self, sample_refs: list[Reference]) -> None:
         text = "See [1, 2] for details."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert "[1, 2]" not in result
         assert "smith2020" in result or "smith-2020" in result
         assert "jones2019" in result or "jones-2019" in result
 
     def test_numeric_range(self, sample_refs: list[Reference]) -> None:
         text = "As shown [1-3]."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert "[1-3]" not in result
         assert "smith2020" in result or "smith-2020" in result
         assert "brown2021" in result or "brown-2021" in result
 
     def test_out_of_range_number_left_untouched(self, sample_refs: list[Reference]) -> None:
         text = "Rare ref [99]."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert result == text
 
     def test_no_refs_returns_unchanged(self) -> None:
         text = "No citations here [1]."
-        result = rewrite_citation_links(text, [])
+        result = rewrite_citation_links(text, []).text
         assert result == text
 
 
@@ -103,20 +103,20 @@ class TestRewriteBracketNumeric:
 class TestRewriteBracketKey:
     def test_key_match(self, sample_refs: list[Reference]) -> None:
         text = "See [smith2020] for more."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         # Marker is rewritten into a Markdown link pointing at the anchor.
         assert "[smith2020]" not in result.split("(")[0] or "#smith2020" in result
         assert "#smith2020" in result or "#smith-2020" in result
 
     def test_key_with_page_number(self, sample_refs: list[Reference]) -> None:
         text = "See [smith2020, p. 42]."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert "[smith2020, p. 42]" not in result
         assert "#smith2020" in result or "#smith-2020" in result
 
     def test_unknown_key_left_untouched(self, sample_refs: list[Reference]) -> None:
         text = "See [unknown2025]."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert result == text
 
 
@@ -128,13 +128,13 @@ class TestRewriteBracketKey:
 class TestRewriteParenAuthorYear:
     def test_simple_author_year(self, sample_refs: list[Reference]) -> None:
         text = "As noted (Smith, 2020)."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert "(Smith, 2020)" not in result
         assert "#smith2020" in result or "#smith-2020" in result
 
     def test_unknown_author_year_left_untouched(self, sample_refs: list[Reference]) -> None:
         text = "As noted (Nobody, 1999)."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert result == text
 
 
@@ -145,19 +145,32 @@ class TestRewriteParenAuthorYear:
 
 class TestRewriteEdgeCases:
     def test_empty_text(self, sample_refs: list[Reference]) -> None:
-        assert rewrite_citation_links("", sample_refs) == ""
+        assert rewrite_citation_links("", sample_refs).text == ""
 
     def test_mixed_citations(self, sample_refs: list[Reference]) -> None:
         text = "Both [1] and (Jones, 2019) agree."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         assert "[1]" not in result
         assert "(Jones, 2019)" not in result
 
     def test_non_citation_brackets_untouched(self, sample_refs: list[Reference]) -> None:
         text = "The array [0, 1] is binary."
-        result = rewrite_citation_links(text, sample_refs)
+        result = rewrite_citation_links(text, sample_refs).text
         # [0] is out of range (1-indexed), so should be left alone
         assert "[0, 1]" in result
+
+    def test_numeric_replacement_is_not_rewritten_a_second_time(self, sample_refs: list[Reference]) -> None:
+        result = rewrite_citation_links("See [1].", sample_refs)
+        assert result.text == "See [smith2020](#smith2020)."
+
+    def test_resolved_markers_are_reported_per_reference(self, sample_refs: list[Reference]) -> None:
+        result = rewrite_citation_links("See [1, 3].", sample_refs)
+        assert result.keys_by_id() == {"smith2020": {"[1, 3]"}, "brown2021": {"[1, 3]"}}
+
+    def test_numeric_markers_can_be_left_to_a_shared_bibliography(self, sample_refs: list[Reference]) -> None:
+        result = rewrite_citation_links("See [1].", sample_refs, allow_numeric=False)
+        assert result.text == "See [1]."
+        assert result.keys_by_id() == {}
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +184,7 @@ class TestRewriteSourceReferences:
         ref_store: ReferenceStore,
     ) -> None:
         text = "See [1] for details."
-        result = rewrite_source_references(text, "sources/paper.pdf", ref_store)
+        result = rewrite_source_references(text, "sources/paper.pdf", ref_store).text
         assert "[1]" not in result
 
     def test_no_refs_for_source_returns_unchanged(
@@ -179,8 +192,15 @@ class TestRewriteSourceReferences:
         ref_store: ReferenceStore,
     ) -> None:
         text = "See [1] for details."
-        result = rewrite_source_references(text, "sources/nonexistent.pdf", ref_store)
+        result = rewrite_source_references(text, "sources/nonexistent.pdf", ref_store).text
         assert result == text
+
+    def test_wrapper_reports_the_reference_ids_it_linked(
+        self,
+        ref_store: ReferenceStore,
+    ) -> None:
+        result = rewrite_source_references("See [1].", "sources/paper.pdf", ref_store)
+        assert result.keys_by_id() == {"smith2020": {"[1]"}}
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +278,53 @@ class TestMarkdownWriterReferencesPage:
         page = output_dir / "references.md"
         assert page.exists()
         assert "_(none extracted yet)_" in page.read_text(encoding="utf-8")
+
+    def test_single_source_page_records_the_markers_it_linked(self, tmp_path: Path) -> None:
+        ref_file = tmp_path / ".kompend" / "references.json"
+        ref_file.parent.mkdir(parents=True)
+        store = ReferenceStore(ref_file)
+        store.add_source("sources/paper.pdf", [_ref()])
+        store.save()
+
+        writer = MarkdownWriter(vault_mode=True, references_file=ref_file)
+        writer.write(_make_wiki(), tmp_path / "wiki")
+
+        reloaded = ReferenceStore(ref_file)
+        assert reloaded.get_source("sources/paper.pdf")[0].in_text_keys == ["[1]"]
+
+    def test_multi_source_page_leaves_numeric_markers_alone(self, tmp_path: Path) -> None:
+        ref_file = tmp_path / ".kompend" / "references.json"
+        ref_file.parent.mkdir(parents=True)
+        store = ReferenceStore(ref_file)
+        store.add_source("sources/paper.pdf", [_ref(id="smith2020")])
+        store.add_source("sources/other.pdf", [_ref(id="jones2019", family="Jones", issued="2019")])
+        store.save()
+
+        wiki = CompiledWiki(
+            nodes=[
+                WikiNode(
+                    id="combined-page",
+                    title="Combined Page",
+                    content="Cites [1] and [Smith2020].",
+                    node_type=NodeType.CONCEPT,
+                    source_chunks=["c1"],
+                    metadata={
+                        "heading_level": 1,
+                        "frontmatter": {"sources": ["paper", "other"]},
+                        "provenance": ["sources/paper.pdf", "sources/other.pdf"],
+                    },
+                ),
+            ],
+            edges=[],
+            toc=[],
+            metadata={"title": "Test Wiki"},
+        )
+        writer = MarkdownWriter(vault_mode=True, references_file=ref_file)
+        writer.write(wiki, tmp_path / "wiki")
+
+        page = (tmp_path / "wiki" / "concepts" / "combined-page.md").read_text()
+        assert "Cites [1]" in page
+        assert "#smith2020" in page
 
 
 class TestOkfWriterReferencesPage:

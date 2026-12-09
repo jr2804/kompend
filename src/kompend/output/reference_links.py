@@ -12,12 +12,15 @@ Supported citation marker patterns:
 - **Superscript-numeric** (as plain digits): ``\u00b9``, ``\u00b2\u00b3`` (best-effort)
 
 The rewriter is conservative: it only rewrites markers that match a known
-reference in the store. Unknown markers are left untouched.
+reference in the store. Unknown markers are left untouched. It also reports
+which markers resolved, so the caller can record them in the reference
+store's ``in_text_keys``.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from kompend.core.models.references import YEAR_DIGITS, Reference
 from kompend.core.pipeline.references import ReferenceStore
@@ -27,9 +30,12 @@ from kompend.logging import get_logger
 __all__ = [
     "REFERENCE_PAGE_SLUG",
     "REFERENCE_PAGE_TITLE",
+    "CitationLink",
+    "RewriteResult",
     "build_reference_key_index",
     "format_bibliography_entry",
     "rewrite_citation_links",
+    "rewrite_source_references",
 ]
 
 #: Slug and title for the generated references page.
@@ -56,6 +62,30 @@ _PAREN_AUTHOR_YEAR_RE = re.compile(
 _ANCHOR_TITLE_MAX = 60
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class CitationLink:
+    """One resolved citation marker and the reference it cites."""
+
+    reference: Reference
+    marker: str
+
+
+@dataclass(frozen=True)
+class RewriteResult:
+    """Rewritten text plus every marker that resolved to a reference."""
+
+    text: str
+    citations: tuple[CitationLink, ...] = ()
+
+    def keys_by_id(self) -> dict[str, set[str]]:
+        """Group the used markers by reference id; id-less references are skipped."""
+        used: dict[str, set[str]] = {}
+        for citation in self.citations:
+            if citation.reference.id:
+                used.setdefault(citation.reference.id, set()).add(citation.marker)
+        return used
 
 
 def format_bibliography_entry(ref: Reference, number: int = 0) -> str:
@@ -144,22 +174,25 @@ def rewrite_source_references(
     body: str,
     source: str,
     store: ReferenceStore,
-) -> str:
+) -> RewriteResult:
     """Rewrite citation markers in *body* using references for *source*.
 
     Convenience wrapper: loads references for a specific source from the
-    store, then calls :func:`rewrite_citation_links`.
+    store, then calls :func:`rewrite_citation_links`. Returns its
+    :class:`RewriteResult`.
     """
     refs = store.get_source(source)
     if not refs:
-        return body
+        return RewriteResult(text=body)
     return rewrite_citation_links(body, refs)
 
 
 def rewrite_citation_links(
     text: str,
     refs: list[Reference],
-) -> str:
+    *,
+    allow_numeric: bool = True,
+) -> RewriteResult:
     r"""Rewrite in-text citation markers in *text* to reference links.
 
     Parameters
@@ -168,38 +201,27 @@ def rewrite_citation_links(
         Wiki page body text (Markdown).
     refs:
         Ordered list of references for this source.
+    allow_numeric:
+        Resolve ``[1]``-style markers by their position in *refs*. A page
+        drawn from several sources has no single numbering, so its caller
+        turns this off and numeric markers stay untouched.
 
     Returns:
     -------
-    The text with citation markers replaced by ``[label](#anchor)`` links.
+    :class:`RewriteResult` — the text with markers replaced by
+    ``[label](#anchor)`` links, plus the markers that resolved.
     Unknown markers are left untouched.
     """
     if not refs or not text:
-        return text
+        return RewriteResult(text=text)
 
     key_index = build_reference_key_index(refs)
+    citations: list[CitationLink] = []
 
-    # -- Pass 1: bracketed numeric [1], [2, 3], [1-3] --
-    def _replace_bracket_numeric(m: re.Match[str]) -> str:
-        spec = m.group(1)
-        nums = _expand_numeric_range(spec)
-        if not nums:
-            return m.group(0)
-        links: list[str] = []
-        all_found = True
-        for num in nums:
-            ref = _find_numeric_ref(num, refs)
-            if ref is None:
-                all_found = False
-                break
-            links.append(_format_ref_link(ref))
-        if not all_found or not links:
-            return m.group(0)
-        return "[" + ", ".join(links) + "]"
+    def _record(ref: Reference, marker: str) -> None:
+        citations.append(CitationLink(reference=ref, marker=marker))
 
-    text = _BRACKET_NUMERIC_RE.sub(_replace_bracket_numeric, text)
-
-    # -- Pass 2: bracketed key [Smith2020], [smith2020, p. 42] --
+    # -- Pass 1: bracketed key [Smith2020], [smith2020, p. 42] --
     def _replace_bracket_key(m: re.Match[str]) -> str:
         raw = m.group(1)
         # Strip ", p. N" page suffix
@@ -207,11 +229,12 @@ def rewrite_citation_links(
         ref = key_index.get(key)
         if ref is None:
             return m.group(0)
+        _record(ref, m.group(0))
         return _format_ref_link(ref)
 
     text = _BRACKET_KEY_RE.sub(_replace_bracket_key, text)
 
-    # -- Pass 3: parenthetical author-year (Smith, 2020) --
+    # -- Pass 2: parenthetical author-year (Smith, 2020) --
     def _replace_paren_author_year(m: re.Match[str]) -> str:
         author_part = m.group(1)
         year = m.group(2)
@@ -221,12 +244,37 @@ def rewrite_citation_links(
         for candidate in (f"{first_word}{year}", first_word):
             ref = key_index.get(candidate)
             if ref is not None:
+                _record(ref, m.group(0))
                 return _format_ref_link(ref)
         return m.group(0)
 
     text = _PAREN_AUTHOR_YEAR_RE.sub(_replace_paren_author_year, text)
 
-    return text
+    # -- Pass 3: bracketed numeric [1], [2, 3], [1-3] --
+    # Last, so a label the earlier passes wrote (``[smith2020]``) is
+    # never read back as citation syntax.
+    def _replace_bracket_numeric(m: re.Match[str]) -> str:
+        spec = m.group(1)
+        nums = _expand_numeric_range(spec)
+        if not nums:
+            return m.group(0)
+        matched: list[Reference] = []
+        for num in nums:
+            ref = _find_numeric_ref(num, refs)
+            if ref is None:
+                return m.group(0)
+            matched.append(ref)
+        marker = m.group(0)
+        for ref in matched:
+            _record(ref, marker)
+        # One link per reference: nested brackets would put a link inside
+        # a link, which Markdown does not allow.
+        return ", ".join(_format_ref_link(ref) for ref in matched)
+
+    if allow_numeric:
+        text = _BRACKET_NUMERIC_RE.sub(_replace_bracket_numeric, text)
+
+    return RewriteResult(text=text, citations=tuple(citations))
 
 
 def build_reference_key_index(

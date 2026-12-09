@@ -125,6 +125,32 @@ class TestAggregation:
 
 
 # ---------------------------------------------------------------------------
+# In-text keys
+# ---------------------------------------------------------------------------
+
+
+class TestInTextKeys:
+    def test_markers_are_merged_and_survive_a_reload(self, tmp_path: Path) -> None:
+        ref_file = tmp_path / "refs.json"
+        store = ReferenceStore(ref_file)
+        store.add_source("s.pdf", [_make_ref()])
+
+        assert store.record_in_text_keys({"smith2020": {"[1]"}}) == 1
+        assert store.record_in_text_keys({"smith2020": {"[1]", "[2]"}}) == 1
+        store.save()
+
+        reloaded = ReferenceStore(ref_file)
+        assert reloaded.get_source("s.pdf")[0].in_text_keys == ["[1]", "[2]"]
+
+    def test_unknown_reference_is_left_alone(self, tmp_path: Path) -> None:
+        store = ReferenceStore(tmp_path / "refs.json")
+        store.add_source("s.pdf", [_make_ref()])
+
+        assert store.record_in_text_keys({"no-such-id": {"[9]"}}) == 0
+        assert store.get_source("s.pdf")[0].in_text_keys == []
+
+
+# ---------------------------------------------------------------------------
 # Malformed entries
 # ---------------------------------------------------------------------------
 

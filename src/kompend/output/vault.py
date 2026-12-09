@@ -49,7 +49,7 @@ from kompend.output.frontmatter import OKF_VERSION
 from kompend.output.models import Document
 from kompend.output.page import OkfPageMixin
 from kompend.output.page_paths import ASSET_FOLDER, PageLayoutMixin, bundle_path, page_stem
-from kompend.output.reference_links import rewrite_source_references
+from kompend.output.reference_links import rewrite_citation_links
 from kompend.output.surfaces import GeneratedSurfaceMixin
 
 # OKF spec version every vault writer targets.
@@ -226,6 +226,7 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         if self._references_file is not None:
             ref_store = ReferenceStore(self._references_file)
 
+        citations_recorded = 0
         for doc in docs:
             folder = self._folder_for_doc(doc)
             target_dir = output_dir / folder if folder else output_dir
@@ -235,19 +236,20 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
             # Rewrite in-text citation markers to reference links (shared).
             body = doc.body
             if ref_store is not None:
-                # Determine the source file from provenance metadata.
                 source_files = doc.frontmatter.get("source_files") or []
                 if source_files:
-                    # Try each source stem against the store's keys.
-                    for source_key in self._candidate_source_keys(source_files, ref_store):
-                        rewritten = rewrite_source_references(body, source_key, ref_store)
-                        if rewritten != body:
-                            body = rewritten
-                            break
+                    body, recorded = self._rewrite_citations(body, source_files, ref_store)
+                    citations_recorded += recorded
 
             related = [] if doc.asset_page else related_edges.get(doc.page_slug, [])
             rendered = self._render_document(doc, body, related, wiki, slug_targets)
             (target_dir / filename).write_text(rendered, encoding="utf-8")
+
+        if ref_store is not None and citations_recorded:
+            # One write for the whole pass: the markers are query and
+            # bibliography metadata, and a per-page save would rewrite the
+            # database once per page.
+            ref_store.save()
 
         # References page is always generated — an empty bibliography is
         # information too (signals reference extraction found nothing).
@@ -295,6 +297,37 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         except ValueError:
             return None
         return rel if rel.parts and rel.parts[0] == KOMP_DIR else None
+
+    @classmethod
+    def _rewrite_citations(
+        cls,
+        body: str,
+        source_files: list[str],
+        store: ReferenceStore,
+    ) -> tuple[str, int]:
+        """Rewrite a page's citation markers and record the resolved ones.
+
+        A page drawn from one source uses that source's reference list, so
+        numeric markers resolve by position. A page that combines several
+        sources has no single numbering, so its numeric markers stay
+        untouched; string keys and author-year markers still resolve across
+        them.
+
+        Returns the rewritten body and the number of references whose
+        ``in_text_keys`` gained a marker.
+        """
+        keys: list[str] = []
+        for source in source_files:
+            for key in cls._candidate_source_keys([source], store):
+                if store.get_source(key):
+                    keys.append(key)
+                    break
+        keys = list(dict.fromkeys(keys))
+        if not keys:
+            return body, 0
+        refs = [ref for key in keys for ref in store.get_source(key)]
+        result = rewrite_citation_links(body, refs, allow_numeric=len(keys) == 1)
+        return result.text, store.record_in_text_keys(result.keys_by_id())
 
     @staticmethod
     def _attachment_owner_rel(img: ImageRef, base_dir: Path) -> str | None:

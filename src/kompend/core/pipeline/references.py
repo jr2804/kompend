@@ -127,6 +127,35 @@ class ReferenceStore:
                 logger.debug("ReferenceStore: skipping malformed entry in %s: %s", source, exc)
         return out
 
+    def record_in_text_keys(self, keys_by_id: dict[str, set[str]]) -> int:
+        """Merge in-text citation markers into the references they cite.
+
+        *keys_by_id* maps a reference id to the markers a page used for it.
+        A reference present in several sources is updated wherever it
+        appears. Nothing is saved here: the caller saves once after the
+        whole output pass, so a page loop does not rewrite the database per
+        page.
+
+        Returns the number of references whose ``in_text_keys`` changed.
+        """
+        if not keys_by_id:
+            return 0
+        updated = 0
+        for refs in self._data.values():
+            for raw in refs:
+                ref_id = raw.get("id")
+                markers = keys_by_id.get(ref_id) if isinstance(ref_id, str) else None
+                if not markers:
+                    continue
+                existing = raw.get("in_text_keys")
+                current = [key for key in existing if isinstance(key, str)] if isinstance(existing, list) else []
+                merged = list(dict.fromkeys([*current, *sorted(markers)]))
+                if merged == current and isinstance(existing, list):
+                    continue
+                raw["in_text_keys"] = merged
+                updated += 1
+        return updated
+
     def unresolved_indices(self, source: str | None = None) -> list[tuple[str, int]]:
         """Return ``(source, index)`` pairs for stored refs lacking DOI and URL.
 
