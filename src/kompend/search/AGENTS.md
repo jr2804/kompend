@@ -22,10 +22,20 @@ selection, query classification, budget management, and tag filtering.
 | ``adaptive_retriever.py`` | ``AdaptiveRetriever`` — multi-strategy retriever with auto-selection |
 | ``classifier.py`` | ``classify`` → ``ClassificationResult`` — is the message knowledge, greeting, gratitude, help or off-topic? Regex rules answer the obvious cases for free; the optional ``decision`` sidecar (``[decision]``) classifies only the queries the rules leave as knowledge |
 | ``budget.py`` | ``SearchBudget`` — per-query token and time budget tracking |
+| ``bibliography.py`` | ``search_bibliography`` — BM25 over the stored bibliography entries; names the works behind an answer, including works the corpus does not contain (no model, no threshold) |
 | ``pipeline.py`` | ``EnhancedRetriever`` — HybridRetriever + pluggable RAG steps |
 
 ## Rules
 
+- **The bibliography list is ranked lexically, and it is not a second result
+  list.** ``search_bibliography`` scores each stored entry's own text with
+  BM25 and omits entries that share no term with the query — an unrelated
+  reference is worse than none. It never consults a model, never applies a
+  probability threshold, and never replaces the wiki citations: answer
+  output keeps them in separate sections. Ranking reads the entry's own
+  text (title, creators, venue, year, DOI/URL, raw citation), the list is
+  capped at ``BIBLIOGRAPHY_LIMIT``, and each line is rendered by
+  ``output.reference_links.format_reference_line``.
 - Import: ``from kompend.search.retriever import HybridRetriever``,
   ``from kompend.search.pipeline import EnhancedRetriever``.
 - Retrieval stages live in ``search/retrieval/`` (``__init__.py`` is the stage
