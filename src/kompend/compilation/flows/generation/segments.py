@@ -150,16 +150,16 @@ def prepare_source_segments(
     compiler: TwoPhaseRuntime,
     chunks: list[ResolvedChunk],
     *,
-    budget: RequestBudget | None = None,
+    budget: RequestBudget,
 ) -> list[list[tuple[str, str]]]:
     """Build source segments sized to the context window.
 
     *budget* is the fixed per-request conversation cost that is NOT the
     segment content: system prompt + rendered user prompt (template + the
     known_titles head + pinned_facts) + tool-call framing + the
-    fetch_concepts result + the safety margin. The agentic flow passes the measured budget
-    so the segment budget = window - reserved - answer reserve, guaranteeing
-    the full request (segment + output) fits.
+    fetch_concepts result + the safety margin. The caller must pass the
+    measured budget, so the segment budget = window - reserved - answer
+    reserve, guaranteeing the full request (segment + output) fits.
     Content is preserved: oversized sources are split across more
     segments by :func:`segment_sources` — nothing is cropped.
     """
@@ -188,14 +188,6 @@ def prepare_source_segments(
     # the per-segment request-fit guard and the run would abort after all
     # upstream work — fail here instead, naming the components.
     min_floor_tokens = compiler._config.llm.min_segment_tokens
-    if budget is None:
-        # Legacy template path: only the system template is pre-known; the
-        # content block IS the prompt, so no other reservation applies.
-        budget = RequestBudget(
-            window=cw,
-            reserved={"system": compiler._gen_system_tokens},
-            utilization=compiler._config.llm.request_utilization,
-        )
     if budget.available_tokens - label_overhead_tokens < min_floor_tokens:
         raise LLMOutputError(
             f"Segment sizing impossible: {budget.report()} + source labels ({label_overhead_tokens})"

@@ -82,7 +82,7 @@ class ExtractionOutput(BaseModel):
     tags: list[str] = Field(default_factory=list)
 
 
-# ── Generation (generation_prompt.md.j2) ─────────────────────────────────
+# ── Generation (generation_agentic_prompt.md.j2) ─────────────────────────
 
 
 class GenerationPage(BaseModel):
@@ -103,7 +103,7 @@ class GenerationPage(BaseModel):
 
 
 class GenerationOutput(BaseModel):
-    """LLM output schema for ``compilation/generation_prompt.md.j2``.
+    """LLM output schema for ``compilation/generation_agentic_prompt.md.j2``.
 
     The generation prompt asks the LLM to produce one wiki page per concept,
     returned as ``{"pages": [...]}``.

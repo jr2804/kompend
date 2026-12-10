@@ -807,16 +807,17 @@ class TestAgenticSegmentSizing:
                 )
             )
         ]
-        empty = prepare_source_segments(compiler, chunks)
+        lean = _agentic_budget(compiler, [], 0, [])
         budget = _agentic_budget(compiler, [f"Title {i}" for i in range(300)], 4000, [])
+        loose = prepare_source_segments(compiler, chunks, budget=lean)
         sized = prepare_source_segments(compiler, chunks, budget=budget)
-        empty_chars = sum(len(c) for seg in empty for _, c in seg)
+        loose_chars = sum(len(c) for seg in loose for _, c in seg)
         sized_chars = sum(len(c) for seg in sized for _, c in seg)
         # No data loss either way — the content is fully preserved (the
         # +2 per source is the "\n\n" separator the segmenter adds).
-        assert empty_chars == sized_chars
+        assert loose_chars == sized_chars
         # The reservation must actually shrink the per-segment budget.
-        assert len(sized) >= len(empty)
+        assert len(sized) >= len(loose)
 
     def test_request_fit_guard_raises_when_a_segment_exceeds_the_window(self) -> None:
         """A segment that cannot fit beside the answer reserve must fail loudly

@@ -227,7 +227,6 @@ class TwoPhaseRuntime(Protocol):
     _asset_store: AssetStore | None
     _active_gen_deps: dict[str, str]
     _extract_system_tokens: int
-    _gen_system_tokens: int
     _extract_char_cap: int | None
     _usage_tracker: UsageTracker
 

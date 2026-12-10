@@ -155,33 +155,6 @@ def _fake_compiler(base_dir: Path) -> SimpleNamespace:
 # ── Prompt template (kompend-oumw) ─────────────────────────────────────────
 
 
-def test_generation_prompt_renders_known_titles() -> None:
-    """The prompt template lists canonical titles verbatim when provided."""
-    loader = get_template_loader()
-    rendered = loader.render(
-        "compilation/generation_prompt.md.j2",
-        concepts_json="[]",
-        content="source text",
-        pinned_facts=[],
-        known_titles=["POLQA (Perceptual Objective Listening Quality Analysis)"],
-    )
-    assert "KNOWN PAGE TITLES" in rendered
-    assert "- POLQA (Perceptual Objective Listening Quality Analysis)" in rendered
-
-
-def test_generation_prompt_omits_known_titles_when_empty() -> None:
-    """Without known titles the section is absent (backward compatible)."""
-    loader = get_template_loader()
-    rendered = loader.render(
-        "compilation/generation_prompt.md.j2",
-        concepts_json="[]",
-        content="source text",
-        pinned_facts=[],
-        known_titles=[],
-    )
-    assert "KNOWN PAGE TITLES" not in rendered
-
-
 def test_agentic_prompt_pages_titles_instead_of_cropping_them() -> None:
     """The titles the prompt does not inline stay reachable via the tool.
 
@@ -215,10 +188,3 @@ def test_agentic_prompt_omits_the_paging_note_when_all_titles_fit() -> None:
         known_titles_prompt=["Alpha", "Beta"],
     )
     assert "list_known_titles" not in rendered
-
-
-def test_generation_system_instructs_exact_titles() -> None:
-    """The system prompt tells the LLM to use exact full titles in wikilinks."""
-    loader = get_template_loader()
-    system = loader.get_body("compilation/generation_system.md.j2")
-    assert "EXACT full title" in system

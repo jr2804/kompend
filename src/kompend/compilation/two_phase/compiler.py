@@ -127,12 +127,10 @@ class TwoPhaseCompiler(BaseCompiler):
         self._window = EffectiveWindow(cw)
 
         extraction_system = _loader.get_body("compilation/extraction_system.md.j2")
-        generation_system = _loader.get_body("compilation/generation_system.md.j2")
         # Counted at the density floor, not at an assumed 4 chars/token: the
         # system prompt is subtracted from the window, so an optimistic count
         # hands the content budget tokens the prompt itself needs.
         self._extract_system_tokens = conservative_tokens(extraction_system)
-        self._gen_system_tokens = conservative_tokens(generation_system)
         #: Per-batch extraction content cap in characters. ``None`` means the
         #: window budget applies; the extraction flow lowers it when a request
         #: proves bigger than the model can answer inside ``compile.llm.request_ceiling_s``.

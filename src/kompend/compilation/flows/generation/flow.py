@@ -688,10 +688,11 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 seg_label,
                 _resumed_history_tokens,
             )
-        segment_budget = budget or RequestBudget(
-            window=compiler._context_window,
-            reserved={"system": compiler._gen_system_tokens},
-            utilization=compiler._config.llm.request_utilization,
+        segment_budget = budget or _agentic_budget(
+            compiler,
+            known_titles_prompt or [],
+            known_titles_page_chars,
+            list(pinned_facts),
         )
         try:
             segment_budget.require(
