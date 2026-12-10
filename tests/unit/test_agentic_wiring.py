@@ -541,7 +541,7 @@ class TestOtherAgenticSessionLimits:
         deps = ToolGenerationDeps(source_id="seg_0", concept_broker=broker)
         limits = agent._usage_limits_for(deps)  # noqa: SLF001
         assert limits is not None
-        assert limits.request_limit == math.ceil((3 * 3 + 2 + self._RETRIES) * 1.1)  # 17
+        assert limits.request_limit == math.ceil((3 * 4 + 2 + self._RETRIES) * 1.1)  # 20
 
     def test_generation_without_a_broker_keeps_the_default(self) -> None:
         agent = make_agentic_generation_agent(model_string="ollama/gpt-oss:20b")

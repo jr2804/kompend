@@ -1,6 +1,7 @@
 """Failure-path behaviour of the agentic generation pass loop.
 
-One pass = one agent run. An empty answer ends that pass, not the
+One pass = one agent run. An empty answer, a context overflow, or a
+session that spent its own request budget ends that pass, not the
 segment: the next pass asks again with the material it has, so a model
 that returned nothing once does not cost the whole segment. Every other
 failure keeps the old behaviour - the segment stops and the compile
@@ -21,6 +22,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord, SqliteStepStore
 
@@ -61,6 +63,33 @@ class TestAgenticPassLoop:
             EmptyAnswerError("the model returned nothing"),
             _page_output(),
         ]
+
+        with (
+            patch.object(compiler, "extract", return_value=_extraction_set()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+        ):
+            wiki = compiler.compile(_chunks())
+
+        assert agent.run.call_count == 2
+        assert any(node.title == "Listening Effort" for node in wiki.nodes)
+
+    def test_a_spent_session_budget_does_not_abort_the_segment(self) -> None:
+        """A fresh pass gets a fresh request budget; the concepts still wait."""
+        compiler = _compiler()
+        agent = MagicMock()
+        calls = 0
+
+        def _run(*args: object, **kwargs: object) -> GenerationOutput:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                try:
+                    raise UsageLimitExceeded("The next request would exceed the request_limit of 50.")
+                except UsageLimitExceeded as exc:
+                    raise LLMOutputError("Agent failed for model 'test': request limit") from exc
+            return _page_output()
+
+        agent.run.side_effect = _run
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),

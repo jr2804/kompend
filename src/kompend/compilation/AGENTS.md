@@ -251,6 +251,14 @@ merging and an optional iterative WiCER refinement loop.
   names the verdict, the pass count and the cap, and the run continues —
   while a segment whose request died still fails the compile. A run that
   produced no page at all still fails (`Generation failed: 0 of …`).
+- **A spent session request budget ends the pass, not the segment**
+  (`flows/generation/`). Pydantic-ai's per-run request budget is arithmetic,
+  not a model judgment: `_PASS_CONTINUATION_KINDS` includes `REQUEST_BUDGET`,
+  `_shrink_and_requeue` declines it without splitting, and `_failure_action`
+  retries without consulting the decision tier. The next pass gets a fresh
+  budget while the broker still holds the concepts the spent pass did not
+  reach; `requests_per_concept` counts the fetch/read/title/write rounds so a
+  12-concept segment does not start at the implicit 50-request cap.
 - **A decision model that never answered is a hole, not a run-ending error**
   (`flows/generation/`, `llm/decision.py`): the sidecar has three states —
   `answered`, `not_configured`, `unavailable` — and a caller that cannot

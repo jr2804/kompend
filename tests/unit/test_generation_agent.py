@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import MagicMock
 
 from pydantic_ai import RunContext
 
@@ -45,6 +46,22 @@ class TestOneCompactionStack:
 
         assert "SlidingWindowCompaction" not in names
         assert "ClampOversizedMessages" not in names
+
+
+class TestGenerationUsageLimits:
+    def test_request_limit_scales_with_segment_concepts(self) -> None:
+        """A 12-concept pass must not die on pydantic-ai's implicit 50 requests."""
+        agent = make_agentic_generation_agent(model_string="ollama/gpt-oss:20b")
+        broker = MagicMock()
+        broker.remaining.return_value = 12
+        deps = ToolGenerationDeps(source_id="seg", concept_broker=broker)
+
+        limits = agent._usage_limits_for(deps)  # noqa: SLF001
+
+        assert limits is not None
+        assert limits.request_limit is not None
+        assert limits.request_limit > 50
+        assert limits.request_limit >= 12 * agent.requests_per_concept
 
 
 class TestReadSegmentWindow:

@@ -98,6 +98,28 @@ class TestHistoryOverflow:
         assert broker.remaining(seg_id) == len(CONCEPTS)
 
 
+class TestRequestBudgetContinuation:
+    def test_a_spent_session_budget_continues_without_splitting(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix="prefix", seg_idx=0, depth=0)
+
+        outcome = segments_module._shrink_and_requeue(
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            pending,
+            unit,
+            start_remaining=2,
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.REQUEST_BUDGET,
+            err="request_limit of 50",
+        )
+
+        assert outcome is ShrinkOutcome.DECLINED
+        assert not pending
+
+
 class TestSignalEvidence:
     @pytest.mark.parametrize(
         ("tokens", "budget", "expected"),

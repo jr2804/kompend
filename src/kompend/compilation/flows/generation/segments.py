@@ -12,7 +12,7 @@ from typing import Final, NamedTuple
 
 from kompend.agents.context.report import ContextCause
 from kompend.agents.decision import decide_error_action, decide_unit_adaptation
-from kompend.agents.failure import AgentFailureKind
+from kompend.agents.failure import AgentFailureKind, classify_agent_failure
 from kompend.compilation.adaptation import AdaptationSignal, ShrinkOutcome, plan_adaptation, split_unit
 from kompend.compilation.concept_broker import ConceptBroker
 from kompend.compilation.two_phase import TwoPhaseRuntime, segment_sources, tokens_to_chars
@@ -31,12 +31,15 @@ from kompend.rag.embedding_pydantic import make_provider
 _COVER_SIMILARITY_THRESHOLD = 85.0
 
 
-#: Failure kinds that end one pass but not the segment. An empty answer (or
-#: a request the provider refused for size) says nothing about the next
-#: pass: that pass carries different material — the broker's remaining
-#: concepts and a fresh prompt — so the segment keeps asking instead of
-#: reporting one empty pass as a failed segment.
-_PASS_CONTINUATION_KINDS: Final[frozenset[AgentFailureKind]] = frozenset({AgentFailureKind.EMPTY_ANSWER, AgentFailureKind.CONTEXT_OVERFLOW})
+#: Failure kinds that end one pass but not the segment. An empty answer, a
+#: request the provider refused for size, or a session that spent its own
+#: request budget says nothing about the next pass: that pass carries
+#: different material — the broker's remaining concepts and a fresh prompt —
+#: so the segment keeps asking instead of reporting one spent pass as a
+#: failed segment.
+_PASS_CONTINUATION_KINDS: Final[frozenset[AgentFailureKind]] = frozenset(
+    {AgentFailureKind.EMPTY_ANSWER, AgentFailureKind.CONTEXT_OVERFLOW, AgentFailureKind.REQUEST_BUDGET}
+)
 
 
 #: Cosine threshold for the T3 semantic tier — catches paraphrases and
@@ -266,12 +269,22 @@ def _shrink_and_requeue(
         answer_reserve=compiler._context_window.answer_reserve,
         last_error=err,
     )
-    if cause in (ContextCause.PINNED, ContextCause.FIXED_OVERHEAD):
-        logger.warning(
-            "TwoPhase: agentic %s cannot shrink (%s) — not splitting; the caller decides the failure.",
-            unit.label,
-            cause.value,
-        )
+    if kind is AgentFailureKind.REQUEST_BUDGET or cause in (ContextCause.PINNED, ContextCause.FIXED_OVERHEAD):
+        # A spent session budget is not the segment's content: the next pass
+        # gets a fresh budget and the broker still holds the concepts this
+        # pass did not reach. The other two causes cannot shrink at all.
+        if kind is AgentFailureKind.REQUEST_BUDGET:
+            logger.warning(
+                "TwoPhase: agentic %s spent its session request budget (%s) — continuing with the remaining concepts",
+                unit.label,
+                err,
+            )
+        elif cause is not None:
+            logger.warning(
+                "TwoPhase: agentic %s cannot shrink (%s) — not splitting; the caller decides the failure.",
+                unit.label,
+                cause.value,
+            )
         return ShrinkOutcome.DECLINED
 
     if cause in (ContextCause.HISTORY, ContextCause.TOOL_ROUND) and unit.depth < max_splits:
@@ -423,6 +436,10 @@ def _failure_action(
     things: only the model's skip is a deliberate "stop spending passes
     here", and only that one may end a segment without failing the run.
     """
+    if classify_agent_failure(exc) is AgentFailureKind.REQUEST_BUDGET:
+        # A spent session budget is arithmetic, not a judgment: the decision
+        # model would only spend the next pass's budget on the same question.
+        return FailureVerdict(action=ErrorAction.RETRY, from_model=False, decision_state=DecisionState.NOT_CONFIGURED)
     decided = decide_error_action(
         compiler._config.decision,
         error=str(exc),

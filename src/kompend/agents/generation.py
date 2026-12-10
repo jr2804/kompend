@@ -81,9 +81,11 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
     #: section, so a fold at a natural break beats a fold at a threshold.
     compact_on_request: ClassVar[bool] = True
 
-    #: Requests one concept costs: ``fetch_concepts()``, ``read_segment()``,
-    #: and the page write.
-    requests_per_concept: ClassVar[int] = 3
+    #: Requests one concept costs: the fetch round, the source windows it
+    #: reads, the title pages it consults, and the page write. The windowed
+    #: source and paged titles are per segment, but a model spends them while
+    #: working the first concepts; counting four per concept leaves that room.
+    requests_per_concept: ClassVar[int] = 4
 
     def _usage_limits_for(self, deps: ToolGenerationDeps) -> UsageLimits | None:
         """Budget the one session that generates a segment's concepts.
