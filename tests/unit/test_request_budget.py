@@ -112,6 +112,24 @@ def test_reserved_payloads_are_summed_and_named() -> None:
     assert "known_titles=4000" in budget.report()
 
 
+def test_next_turn_reserve_reduces_content_and_history_target() -> None:
+    window = _window(max_input=64_000)
+    base = RequestBudget(window=window)
+    reserved = RequestBudget(window=window, next_turn_reserve=5_000)
+
+    assert reserved.content_tokens == base.available_tokens - 5_000
+    assert reserved.history_target == base.available_tokens - 5_000
+    assert "next_turn=5000" in reserved.report()
+
+
+def test_zero_next_turn_reserve_keeps_the_budget_unchanged() -> None:
+    budget = RequestBudget(window=_window(max_input=64_000))
+
+    assert budget.content_tokens == budget.available_tokens
+    assert budget.history_target == budget.available_tokens
+    assert "next_turn=" not in budget.report()
+
+
 def test_utilization_scales_the_content_budget() -> None:
     budget = RequestBudget(window=_window(), reserved={"system": 0}, utilization=0.5)
     assert budget.content_tokens == int(budget.available_tokens * 0.5)

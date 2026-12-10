@@ -95,6 +95,10 @@ class RequestBudget:
     answer_tokens: int | None = None
     safety_tokens: int | None = None
     utilization: float = 1.0
+    #: Tokens kept free for one future tool result (or a retry). A stage
+    #: that threads a conversation pays it before content is sized; a
+    #: single-shot stage leaves it at 0 and its budget is unchanged.
+    next_turn_reserve: int = 0
 
     def __post_init__(self) -> None:
         if self.answer_tokens is None:
@@ -128,6 +132,17 @@ class RequestBudget:
         return self.window.max_input - self.answer_reserve - self.safety - self.reserved_total
 
     @property
+    def history_target(self) -> int:
+        """Sendable tail for conversation history.
+
+        The window minus the answer reserve, the safety margin, the named
+        reservations and the next-turn reserve. Compaction targets this
+        number, not a fraction of the usable window: the tail must leave
+        room for the tool result that follows it.
+        """
+        return max(1, self.available_tokens - self.next_turn_reserve)
+
+    @property
     def content_tokens(self) -> int:
         """Tokens available for content, scaled by :attr:`utilization` (at least 1).
 
@@ -136,7 +151,7 @@ class RequestBudget:
         than the model is known to handle even though the window could hold it.
         The stage splits its payload; nothing is dropped.
         """
-        scaled = int(self.available_tokens * self.utilization)
+        scaled = int((self.available_tokens - self.next_turn_reserve) * self.utilization)
         if self.window.content_window_tokens is not None:
             scaled = min(scaled, self.window.content_window_tokens)
         return max(1, scaled)
@@ -163,6 +178,7 @@ class RequestBudget:
             f"{stage}: content of {content_tokens} tokens does not fit the "
             f"{self.window.max_input}-token context window "
             f"(answer reserve {self.answer_reserve}, safety margin {self.safety}"
+            + (f", next-turn reserve {self.next_turn_reserve}" if self.next_turn_reserve else "")
             + (f", reserved {reserved}" if reserved else "")
             + f", usable {self.available_tokens} tokens"
             + (f" x utilization {self.utilization}" if self.utilization != 1.0 else "")
@@ -175,10 +191,11 @@ class RequestBudget:
         """One-line description of the budget, for log lines."""
         reserved = ", ".join(f"{name}={value}" for name, value in sorted(self.reserved.items()))
         cap = f" window={self.window.content_window_tokens}" if self.window.content_window_tokens is not None else ""
+        next_turn = f" next_turn={self.next_turn_reserve}" if self.next_turn_reserve else ""
         return (
             f"cw={self.window.max_input} answer={self.answer_reserve} safety={self.safety} "
-            f"reserved={self.reserved_total} ({reserved}) usable={self.available_tokens} "
-            f"content={self.content_tokens}{cap}"
+            f"reserved={self.reserved_total} ({reserved}) usable={self.available_tokens}"
+            f"{next_turn} content={self.content_tokens}{cap}"
         )
 
 

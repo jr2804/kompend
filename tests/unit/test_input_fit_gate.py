@@ -30,6 +30,7 @@ from pydantic_ai.models.test import TestModel
 
 from kompend.agents.base import retries as _retries
 from kompend.agents.base.input_fit import RequestFitGuard
+from kompend.agents.context.report import ContextCause, ContextOverflow, ContextSizes
 from kompend.agents.extraction import ExtractionAgent
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
 from kompend.compilation.flows.extraction import flow as ext_module
@@ -251,6 +252,30 @@ class TestRequestFitGuard:
         assert exc_info.value.stated_limit == WINDOW_TOKENS
         assert "~1001-token prompt" in str(exc_info.value)
         assert "1000-token window" in str(exc_info.value)
+
+    async def test_a_refusal_carries_its_cause_and_sizes(self) -> None:
+        sizes = ContextSizes(
+            window=WINDOW_TOKENS,
+            total=WINDOW_TOKENS + 1,
+            pinned=0,
+            history=800,
+            payload=201,
+            largest=800,
+            message_count=2,
+        )
+        guard = RequestFitGuard(
+            agent_name="ExtractionAgent",
+            context_window=WINDOW_TOKENS,
+            tokens_for=lambda messages: WINDOW_TOKENS + 1,
+            sizes_for=lambda messages: sizes,
+        )
+
+        with pytest.raises(ContextOverflow) as exc_info:
+            await guard.before_model_request(None, self._context([ModelRequest(parts=[UserPromptPart(content="x")])]))
+
+        assert exc_info.value.cause is ContextCause.HISTORY
+        assert exc_info.value.sizes.history == 800
+        assert exc_info.value.stated_limit == WINDOW_TOKENS
 
     async def test_a_request_that_fits_is_returned_unchanged(self) -> None:
         guard = RequestFitGuard(agent_name="ExtractionAgent", context_window=WINDOW_TOKENS, tokens_for=lambda messages: WINDOW_TOKENS)

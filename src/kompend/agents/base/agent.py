@@ -66,7 +66,7 @@ from kompend.agents.base.deps import (
     ResultT,
     _coerce_type,
 )
-from kompend.agents.base.input_fit import RequestFitGuard
+from kompend.agents.base.input_fit import RequestFitGuard, attribute_request
 from kompend.agents.base.models import (
     build_top_level_model,
     ceiling_model_settings,
@@ -106,6 +106,7 @@ from kompend.core.utils.exceptions import (
     LLMOutputError,
 )
 from kompend.llm.models import requires_output_ceiling
+from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 from kompend.llm.throughput import timeout_for
 from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
@@ -682,6 +683,11 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                     agent_name=type(self).__name__,
                     context_window=self.context_window,
                     tokens_for=self._estimate_prompt_tokens,
+                    sizes_for=lambda messages: attribute_request(
+                        messages,
+                        self._message_tokenizer(),
+                        window=self.context_window or 0,
+                    ),
                 )
             )
         agent = cast(
@@ -715,6 +721,18 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     def _estimate_prompt_tokens(self, messages: Sequence[ModelMessage]) -> int | None:
         """Delegate to :func:`kompend.agents.base.models.estimate_prompt_tokens`."""
         return estimate_prompt_tokens(self, messages)
+
+    def _message_tokenizer(self) -> Callable[[str], int]:
+        """The per-message tokenizer the request attribution uses.
+
+        Same density as the request-fit total: with a measured run, the
+        calibrated chars-per-token; without one, the shared conservative
+        floor. A second density would make the parts disagree with the sum.
+        """
+        if self.llm is None:
+            return lambda text: chars_to_tokens(len(text))
+        density = calibrated_density_for(self.llm, self.usage_tracker, self.model_string)
+        return lambda text: chars_to_tokens(len(text), chars_per_token=density)
 
     def _model_max_output(self) -> int | None:
         """Delegate to :func:`kompend.agents.base.models.model_max_output`."""
