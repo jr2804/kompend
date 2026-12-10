@@ -265,7 +265,7 @@ Every generated page carries a `kind` (OKF `type`): the **mandatory taxonomy**
 (`concept`, `entity`, `summary`, `comparison` - `MANDATORY_KINDS` in
 `core/keys.py`) is always allowed and cannot be deactivated; extra
 kinds come from `compile.extraction.categories`. The LLM assigns `kind` per
-page in `generation_prompt.md.j2`; `_allowed_kind` in `flows/generation/writer.py`
+page in `generation_agentic_prompt.md.j2`; `_allowed_kind` in `flows/generation/writer.py`
 validates it at node creation — anything outside the allowed set falls back
 to `concept` (permissive-consumption model, never a hard failure).
 Exception: extracted entities become pages — `ExtractionSet.entity_pages()`

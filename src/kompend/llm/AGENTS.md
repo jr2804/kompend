@@ -115,8 +115,10 @@ chars = budget.content_chars(chars_per_token)
 | `answer_tokens` | Defaults to `window.answer_reserve` |
 | `safety_tokens` | Defaults to `context_safety_tokens(window.max_input)` |
 | `utilization` | Content share of usable (default `compile.llm.request_utilization` = 0.9); the rest is headroom for tokenizer and framing drift |
+| `next_turn_reserve` | Tokens kept free for one future tool result (or retry); `0` for single-shot stages |
 | `available_tokens` | Signed: window − answer − safety − reserved |
-| `content_tokens` / `content_chars()` | What is left for content (≥ 1), sized by `compile.llm.content_window_tokens` |
+| `history_target` | Sendable tail for conversation history: available − next-turn reserve; compaction targets this, not a fraction |
+| `content_tokens` / `content_chars()` | What is left for content (≥ 1), sized by `compile.llm.content_window_tokens` and reduced by `next_turn_reserve` |
 | `fits()` / `require()` | Check, or raise `LLMOutputError` naming the components |
 | `report()` | One-line log description of the budget |
 
@@ -136,6 +138,10 @@ Contracts:
 
 Stages that size a request use this planner, never their own arithmetic
 (extraction batching, generation segments, references, section digest, probes).
+`kompend.agents.context.ContextGovernor` composes the budget with the stage's
+`ContextContract`: it prices payload + history + pinned share, names the cause
+(`payload`, `history`, `pinned`, `tool_round`, `fixed_overhead`) and applies the
+stage's split or reset only when the next request actually shrinks.
 
 **Time is the second bound** (`kompend.llm.throughput`). `fit()` solves prefill
 and decode rates from recorded calls, `timeout_for()` prices one request and

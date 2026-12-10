@@ -53,6 +53,22 @@ surface, so importers never name a submodule:
 A helper takes its agent as one of those protocols, never `KompendAgentBase`:
 `base/agent.py` imports the helpers, so naming the class would close the cycle.
 
+### Context management — one governor, a contract per stage
+
+`agents/context/` owns `ContextContract`, `ContextUnit`, `ContextGovernor`,
+`ContextCause`/`ContextReport`. A stage declares its shape (`single`,
+`windowed`, `session`, `nested`), the semantic `split`, an optional `reset`,
+which tool results are rehydratable, its adaptation cap and its failure
+policy. The governor prices the unit with `RequestBudget` (including
+`next_turn_reserve`), names the cause of an overflow, and applies one action
+only when the next request shrinks; a non-shrinking action is terminal.
+
+The governor is **composed**: a service plus a pydantic-ai capability
+adapter. Agents do not inherit it; a new stage declares a contract and must
+not add a second compaction stack or a truncating clamp. A tool result that
+may be needed later is served in windows and marked rehydratable, never
+cropped.
+
 The base class provides:
 
 - **Model bridge** — `KompendModel` wraps a native pydantic-ai `Model` from a
