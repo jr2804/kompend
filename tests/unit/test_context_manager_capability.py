@@ -33,6 +33,7 @@ from pydantic_ai_harness.compaction import (
     SummarizingCompaction,
     TieredCompaction,
     estimate_context_tokens,
+    estimate_message_tokens,
     is_pinned,
     pin,
 )
@@ -1451,6 +1452,23 @@ class TestSummarizerInputFit:
 
         assert sent
         assert len(compacted) < len(messages)
+
+    async def test_a_transcript_too_large_for_one_summary_is_summarized_in_windows(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Every message fits; the transcript does not - so summarize window by window."""
+        sent: list[int] = []
+        self._spy_on_write_summary(monkeypatch, sent)
+        capability = self._summarizer(window=8_192)
+        messages = _heavy_history(messages=5, chars_per_message=3_000)
+        static = self._static_tokens(capability)
+        usable = usable_window_tokens(8_192)
+        sizes = estimate_message_tokens(messages, conservative_tokens)
+        assert all(size <= usable - static for size in sizes)
+        assert estimate_context_tokens(messages, conservative_tokens) + static > usable
+
+        compacted = await capability.compact(messages, _ctx())
+
+        assert len(sent) >= 2
+        assert any("a short summary" in str(message) for message in compacted)
 
     async def test_a_transcript_between_the_budget_and_the_window_is_refused(
         self,

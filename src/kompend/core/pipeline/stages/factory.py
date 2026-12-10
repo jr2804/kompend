@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import Final
 
 from kompend.agents.base.context import default_trigger_fraction
+from kompend.agents.context import history_bounded_chars
 from kompend.agents.context_chunk import ContextChunkAgent, make_context_chunk_agent
 from kompend.agents.summarizer import SummarizerAgent, make_summarizer_agent
 from kompend.agents.traversal import TraversalPlan, decide_traversal_plan
@@ -43,7 +44,7 @@ from kompend.core.store import vault_db_path
 from kompend.core.templates import get_template_loader
 from kompend.llm.context_window import discover_context_window
 from kompend.llm.decision import decision_model_string
-from kompend.llm.request_budget import RequestBudget, history_bounded_chars
+from kompend.llm.request_budget import RequestBudget
 from kompend.logging import get_logger
 from kompend.output.base import BaseOutputWriter
 from kompend.preprocessing.parsers import build_parser
@@ -345,7 +346,7 @@ def build_pipeline(
         payload_chars = min(
             payload_chars,
             history_bounded_chars(
-                cw.max_input,
+                cw,
                 chars_per_token=config.llm.default_chars_per_token,
                 trigger_fraction=default_trigger_fraction(),
             ),

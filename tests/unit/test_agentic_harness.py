@@ -44,10 +44,10 @@ class TestAgenticHarnessCapabilities:
         capabilities = AgenticHarness(context_window=8192, memory=True).build_capabilities()
         assert any(cap.__class__.__name__ == "Memory" for cap in capabilities)
 
-    def test_compaction_and_clamp_stay_on(self) -> None:
+    def test_the_base_stack_is_the_only_compaction_path(self) -> None:
         capabilities = AgenticHarness(context_window=8192).build_capabilities()
         names = [cap.__class__.__name__ for cap in capabilities]
-        assert "SlidingWindowCompaction" in names
+        assert "SlidingWindowCompaction" not in names
         assert "ClampOversizedMessages" in names
 
 

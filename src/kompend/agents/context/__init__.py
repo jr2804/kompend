@@ -18,6 +18,7 @@ from kompend.agents.context.contract import (
     ContextUnit,
 )
 from kompend.agents.context.governor import ContextGovernor, ContextPlan
+from kompend.agents.context.history import history_bounded_chars, history_target_tokens
 from kompend.agents.context.report import (
     ContextAction,
     ContextCause,
@@ -42,4 +43,6 @@ __all__ = [
     "ContextSizes",
     "ContextStalled",
     "ContextUnit",
+    "history_bounded_chars",
+    "history_target_tokens",
 ]

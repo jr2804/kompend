@@ -56,7 +56,8 @@ A helper takes its agent as one of those protocols, never `KompendAgentBase`:
 ### Context management — one governor, a contract per stage
 
 `agents/context/` owns `ContextContract`, `ContextUnit`, `ContextGovernor`,
-`ContextCause`/`ContextReport`. A stage declares its shape (`single`,
+`ContextCause`/`ContextReport`, and `history.py` (the `RequestBudget`
+history target every payload and compaction trigger derives from). A stage declares its shape (`single`,
 `windowed`, `session`, `nested`), the semantic `split`, an optional `reset`,
 which tool results are rehydratable, its adaptation cap and its failure
 policy. The governor prices the unit with `RequestBudget` (including
@@ -104,7 +105,7 @@ The base class provides:
   window (`llm/AGENTS.md`), never of the raw one — or the per-message history
   budget is dropped (never the pin, never half a tool call/return pair); a
   history the tiers cannot shrink loses its largest turn, named in the log.
-  The current request is owned by `RequestBudget`, never the history cap: if alone over budget it raises typed `context_overflow` for the caller to re-plan. The summarizer and its optional relevance judge run on nested agents the pre-send gate cannot see: each refuses an input above the usable window (`UnexpectedModelBehavior`: tier skipped, nothing cropped) and caps its own bounds by the window it runs against. `compaction.judge` overrides `[decision]`; an unbuildable judge is logged and its tier skipped.
+  The current request is owned by `RequestBudget`, never the history cap: if alone over budget it raises typed `context_overflow` for the caller to re-plan. The summarizer and its optional relevance judge run on nested agents the pre-send gate cannot see: a transcript above the usable window is summarized window by window and the summaries are merged, while a single message that alone exceeds the window is refused (`UnexpectedModelBehavior`: tier skipped, nothing cropped); each caps its own bounds by the window it runs against. `compaction.judge` overrides `[decision]`; an unbuildable judge is logged and its tier skipped.
   Never add a path that skips the pin, crops instead of folding, or fires on message count alone.
   `compact_on_request: ClassVar[bool]` adds model-triggered `CompactOnRequest`
   for history-threading agents; `auto_compaction = False` (extraction) drops

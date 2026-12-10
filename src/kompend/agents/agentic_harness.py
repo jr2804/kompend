@@ -16,9 +16,9 @@ Agentic agents in kompend share these harness capabilities:
   ``MEMORY.md`` index is capped by the capability, and topic files stay behind
   the memory tools.  ``memory_agent_name`` is the scope segment of those
   paths - the harness namespaces them, so stages never share a file.
-- **SlidingWindowCompaction** — ``max_fraction=0.6`` of context window.
-  Drops oldest turns when context fills up, avoiding token-limit failures
-  on multi-turn tool agents.
+- **Context compaction** is not a harness capability: every agent gets the
+  configured base tiered stack (`resolve_context_capability`) as its one
+  compaction path. A second stack here folded the same history twice.
 - **ClampOversizedMessages** — ``max_part_tokens=context_window // 4``.
   Clamps runaway tool outputs that would blow a single turn.
 - **StepPersistence** (``step_store``) — records every agent turn as a
@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai_harness.compaction import ClampOversizedMessages, SlidingWindowCompaction
+from pydantic_ai_harness.compaction import ClampOversizedMessages
 from pydantic_ai_harness.compaction._context_window import DEFAULT_CONTEXT_WINDOW
 from pydantic_ai_harness.conversation_search import ConversationSearch, SnapshotHistorySource, SnapshotStore
 from pydantic_ai_harness.memory import InMemoryMemoryStore, Memory, MemoryStore
@@ -80,9 +80,6 @@ class AgenticHarness:
     #: passes a :class:`~kompend.agents.vault_memory.DirectoryMemoryStore`
     #: rooted at the vault's agent-memory directory.
     memory_store: MemoryStore | None = None
-    #: Add the harness sliding-window compaction. A stage that already gets
-    #: the base tiered stack sets this to False; two stacks must not run.
-    compaction: bool = True
     #: Add the truncating oversized-message clamp. A stage whose tools are
     #: windowed sets this to False; never crop a result that cannot be
     #: re-read.
@@ -114,8 +111,6 @@ class AgenticHarness:
         caps: list[AbstractCapability] = []
         if self.memory:
             caps.append(Memory(store=self.memory_store if self.memory_store is not None else InMemoryMemoryStore(), agent_name=self.memory_agent_name))
-        if self.compaction:
-            caps.append(SlidingWindowCompaction(max_fraction=0.6, context_window=self.context_window))
         if self.clamp:
             caps.append(ClampOversizedMessages(max_part_tokens=_ctx // 4))
         if self.step_store is not None:

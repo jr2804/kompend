@@ -820,11 +820,12 @@ class _LoggedSummarizingCompaction(SummarizingCompaction):
     the window - would be sent and rejected by the provider: a wasted round
     trip, no summary, and only the harness's generic "skipped its tier" line.
 
-    The refusal is an ``UnexpectedModelBehavior``, the type every caller already
-    treats as "this summary attempt failed, keep the history": the tiered stack
-    skips the tier, and the zero-cost passes plus the escalation still run. No
-    stand-in summary is written and nothing is cropped - a summary that cannot
-    be produced is no reason to lose text.
+    A transcript that is too large only because it holds many messages is not
+    refused: it is summarized window by window and the summaries are merged, so
+    the model history is folded without cropping. The refusal is reserved for a
+    single message that alone exceeds the window, the one unit the summarizer
+    cannot split; nothing is cropped - a summary that cannot be produced is no
+    reason to lose text.
     """
 
     def window_for(self, model: Any = None) -> int:
@@ -844,12 +845,64 @@ class _LoggedSummarizingCompaction(SummarizingCompaction):
     async def _summarize(self, messages: list[ModelMessage], ctx: Any, previous_summary: str | None = None) -> Any:
         refusal = self._input_fit_refusal(messages, ctx)
         if refusal is not None:
-            _raise_input_fit_refusal(refusal, window=self._request_window(ctx))
+            windows = self._summary_windows(messages, ctx)
+            if windows is None:
+                _raise_input_fit_refusal(refusal, window=self._request_window(ctx))
+            logger.info(
+                "Context compression splitting %d message(s) into %d window(s) - no single message exceeds the window",
+                len(messages),
+                len(windows),
+            )
+            summaries: list[Any] = []
+            for index, window in enumerate(windows, 1):
+                summaries.append(await super()._summarize(window, ctx, previous_summary=None))
+                text = summaries[-1] if isinstance(summaries[-1], str) else summaries[-1].text
+                logger.info("Context compression window %d/%d produced %d-char summary", index, len(windows), len(text))
+            joined = "\n\n".join(item if isinstance(item, str) else item.text for item in summaries)
+            first = summaries[0]
+            # A windowed summary is still one summary: keep the harness's
+            # record type and timestamp when it returns one, so the caller's
+            # WrittenSummary handling is unchanged.
+            return joined if isinstance(first, str) else replace(first, text=joined)
         logger.info("Context compression starting: %d message(s)", len(messages))
         summary = await super()._summarize(messages, ctx, previous_summary=previous_summary)
         text = summary if isinstance(summary, str) else summary.text
         logger.info("Context compression produced %d-char summary", len(text))
         return summary
+
+    def _summary_windows(self, messages: list[ModelMessage], ctx: Any) -> list[list[ModelMessage]] | None:
+        """Split *messages* into windows the summarizer's own request can hold.
+
+        The summarizer is a nested agent, so nothing upstream can split its
+        input for it. When the whole transcript does not fit, the transcript
+        is summarized window by window and the summaries are merged; no
+        message is cropped. A single message larger than the window is the
+        one case that cannot be split here - the message is the unit the
+        caller pinned - so the existing refusal stands and the tier is
+        skipped rather than sending a request the provider would reject.
+        """
+        window = self._request_window(ctx)
+        budget = usable_window_tokens(window)
+        count = self.tokenizer or conservative_tokens
+        available = budget - count(self.summary_prompt) - count(self.instructions)
+        if available <= 0:
+            return None
+        sizes = estimate_message_tokens(messages, count)
+        windows: list[list[ModelMessage]] = []
+        current: list[ModelMessage] = []
+        used = 0
+        for message, size in zip(messages, sizes, strict=True):
+            if size > available:
+                return None
+            if current and used + size > available:
+                windows.append(current)
+                current = []
+                used = 0
+            current.append(message)
+            used += size
+        if current:
+            windows.append(current)
+        return windows if len(windows) > 1 else None
 
     def _request_window(self, ctx: Any) -> int:
         """The window the summarizer's own request has to fit."""

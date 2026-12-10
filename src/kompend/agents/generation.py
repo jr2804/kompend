@@ -147,7 +147,6 @@ def make_agentic_generation_agent(
         # One compaction stack: the configured tiered capability from the
         # base. The harness sliding window and its truncating clamp must not
         # run beside it.
-        compaction=False,
         clamp=False,
     )
     return build_session_agent(

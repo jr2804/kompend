@@ -33,7 +33,6 @@ def build_harness(
     search_history: bool = False,
     reminder_content: str | None = None,
     reminder_interval: int | None = None,
-    compaction: bool = True,
     clamp: bool = True,
 ) -> AgenticHarness:
     """The standard capability bundle for a session agent.
@@ -53,7 +52,6 @@ def build_harness(
         search_history=search_history,
         reminder_content=reminder_content,
         reminder_interval=reminder_interval,
-        compaction=compaction,
         clamp=clamp,
     )
 
