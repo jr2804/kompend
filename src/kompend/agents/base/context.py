@@ -141,6 +141,7 @@ def resolve_context_capability(
         fallback_step_fraction=compaction.fallback_step_fraction,
         instructions=get_template_loader().render(_DOCTRINE_TEMPLATE),
         tokenizer=tokenizer,
+        protected_tools=agent.protected_tool_results,
     )
 
 

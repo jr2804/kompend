@@ -1045,6 +1045,7 @@ def build_fallback_compaction(
     fallback_step_fraction: float | None = None,
     instructions: str | None = None,
     tokenizer: Callable[[str], int] | None = None,
+    protected_tools: frozenset[str] = frozenset(),
 ) -> FallbackCompaction:
     """Build the rank-based, tiered compaction capability kompend attaches.
 
@@ -1088,6 +1089,12 @@ def build_fallback_compaction(
         (``CompactionConfig.fallback_step_fraction``).
     instructions:
         The summarizer's doctrine; ``None`` keeps the harness default.
+    protected_tools:
+        Tool names whose results the clear tier must never blank. A stage
+        names a result it cannot re-fetch (the generation concept batch) or
+        one that is its sized working set (the windowed segment source);
+        clearing either makes the model re-read and spend the pass's
+        request budget on recovery.
     """
     count = tokenizer or conservative_tokens
     summarizer = build_summarizing_compaction(
@@ -1103,6 +1110,7 @@ def build_fallback_compaction(
             max_fraction=compress_threshold,
             context_window=context_window,
             keep_pairs=_CLEAR_KEEP_PAIRS,
+            exclude_tools=protected_tools,
             tokenizer=count,
         ),
         DeduplicateFileReads(

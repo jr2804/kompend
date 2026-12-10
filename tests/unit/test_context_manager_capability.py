@@ -1089,6 +1089,26 @@ class TestFallbackCompaction:
         assert isinstance(tiers[-1], SummarizingCompaction)
         assert not any(isinstance(tier, RelevanceCompaction) for tier in tiers)
 
+    def test_protected_tool_results_are_never_cleared(self) -> None:
+        """A stage's working set must survive the cheap clear tier.
+
+        The generation concept batch is served once and cannot be fetched
+        again; clearing it sent the model back to the source, re-reading
+        windows until the pass's request budget was gone (run f5ac3c38).
+        """
+        capability = build_fallback_compaction(
+            context_window=200_000,
+            compress_threshold=0.9,
+            keep_messages=0,
+            protected_tools=frozenset({"fetch_concepts", "read_segment"}),
+        )
+        gated = capability.fallback_chain[0]
+        assert isinstance(gated, GrowthGatedCompaction)
+        clear = gated.strategy.tiers[0]
+
+        assert isinstance(clear, ClearToolResults)
+        assert clear.exclude_tools == frozenset({"fetch_concepts", "read_segment"})
+
     def test_judge_inserts_the_relevance_tier_before_the_summarizer(self) -> None:
         capability = build_fallback_compaction(
             context_window=200_000,
@@ -1964,6 +1984,7 @@ class _StubAgent:
     llm = None
     model_string = "ollama/test-model"
     usage_tracker = None
+    protected_tool_results: frozenset[str] = frozenset()
 
 
 def _text(part: UserPromptPart) -> str:

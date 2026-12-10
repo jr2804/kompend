@@ -44,7 +44,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Final, cast
 
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai_harness.compaction import ClampOversizedMessages
@@ -53,6 +53,15 @@ from pydantic_ai_harness.conversation_search import ConversationSearch, Snapshot
 from pydantic_ai_harness.memory import InMemoryMemoryStore, Memory, MemoryStore
 from pydantic_ai_harness.step_persistence import StepPersistence, StepStore
 from pydantic_ai_harness.system_reminders import Reminder, SystemReminders
+
+#: A recall hit is a window, not the transcript. The harness default of 10
+#: matches x 5 context lines rendered ~45k chars in one tool result; the
+#: tool pair is protected from the oversized clamp, so the next request could
+#: not fit and the segment's history reset (run f5ac3c38). Three matches with
+#: one neighbour keep a hit readable; the model refines the query or names a
+#: run for more.
+_SEARCH_MAX_MATCHES: Final[int] = 3
+_SEARCH_CONTEXT_LINES: Final[int] = 1
 
 
 @dataclass
@@ -121,7 +130,14 @@ class AgenticHarness:
             if self.search_history:
                 # The concrete stores (SqliteStepStore, FileStepStore) implement
                 # list_snapshots; the harness StepStore protocol just omits it.
-                caps.append(ConversationSearch(source=SnapshotHistorySource(cast("SnapshotStore", self.step_store)), scope="conversation"))
+                caps.append(
+                    ConversationSearch(
+                        source=SnapshotHistorySource(cast("SnapshotStore", self.step_store)),
+                        scope="conversation",
+                        max_matches=_SEARCH_MAX_MATCHES,
+                        context_lines=_SEARCH_CONTEXT_LINES,
+                    )
+                )
         if self.reminder_content is not None or self.reminder_interval is not None:
             if self.reminder_content is None or self.reminder_interval is None:
                 raise ValueError("reminder_content and reminder_interval must be set together")

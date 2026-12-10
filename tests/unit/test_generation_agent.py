@@ -11,12 +11,17 @@ from typing import cast
 from unittest.mock import MagicMock
 
 from pydantic_ai import RunContext
+from pydantic_ai.models.test import TestModel
+from pydantic_ai_harness.compaction import ClearToolResults, FallbackCompaction
 
+from kompend.agents.base.context import resolve_context_capability
+from kompend.agents.context_manager import GrowthGatedCompaction
 from kompend.agents.generation import make_agentic_generation_agent
 from kompend.agents.types import ToolGenerationDeps
 from kompend.compilation.flows.generation import _allowed_kind, _categories_block, _resolve_page_kind
 from kompend.compilation.gen_tools import read_segment
 from kompend.compilation.schema import GenerationPage
+from kompend.core.config._configs import ContextManagerPreset
 
 
 class TestGenerationAgentConstruction:
@@ -46,6 +51,29 @@ class TestOneCompactionStack:
 
         assert "SlidingWindowCompaction" not in names
         assert "ClampOversizedMessages" not in names
+
+
+class TestGenerationProtectsItsWorkingSet:
+    def test_the_concept_batch_and_segment_windows_survive_clearing(self) -> None:
+        """The fetch result is served once; a cleared batch cannot come back.
+
+        Regression (f5ac3c38): clearing the batch and the source windows made
+        the model re-read the segment and spend a pass's request budget on
+        recovery, writing no page at all.
+        """
+        agent = make_agentic_generation_agent(
+            model_string="ollama/gpt-oss:20b",
+            context_window=8192,
+            context_manager=ContextManagerPreset.DEFAULT,
+        )
+        capability = resolve_context_capability(agent, TestModel())
+
+        assert isinstance(capability, FallbackCompaction)
+        gated = capability.fallback_chain[0]
+        assert isinstance(gated, GrowthGatedCompaction)
+        clear = gated.strategy.tiers[0]
+        assert isinstance(clear, ClearToolResults)
+        assert clear.exclude_tools == frozenset({"fetch_concepts", "read_segment"})
 
 
 class TestGenerationUsageLimits:

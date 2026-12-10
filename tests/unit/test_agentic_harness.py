@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Protocol, cast
 
 import pytest
@@ -10,6 +11,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from pydantic_ai_harness.compaction import ContextUsageMeasuredEvent, ReportContextUsage
 from pydantic_ai_harness.memory import InMemoryMemoryStore, MemoryStore
+from pydantic_ai_harness.step_persistence import SqliteStepStore
 
 import kompend.agents.base.agent as base_module
 from kompend.agents.agentic_harness import AgenticHarness
@@ -49,6 +51,21 @@ class TestAgenticHarnessCapabilities:
         names = [cap.__class__.__name__ for cap in capabilities]
         assert "SlidingWindowCompaction" not in names
         assert "ClampOversizedMessages" in names
+
+
+class TestConversationSearchWindow:
+    def test_a_search_hit_is_a_window_not_the_transcript(self, tmp_path: Path) -> None:
+        """Ten matches with five context lines rendered ~45k chars in one result.
+
+        That tool pair is protected from the oversized clamp, so the next
+        request could not fit and the segment's history reset (run f5ac3c38).
+        """
+        store = SqliteStepStore(database=tmp_path / "steps.db")
+        capabilities = AgenticHarness(context_window=8192, step_store=store, search_history=True).build_capabilities()
+        search = next(cap for cap in capabilities if cap.__class__.__name__ == "ConversationSearch")
+
+        assert cast(Any, search).max_matches == 3
+        assert cast(Any, search).context_lines == 1
 
 
 class TestSummarizerAgentHasNoMemory:

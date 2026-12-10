@@ -173,6 +173,14 @@ merging and an optional iterative WiCER refinement loop.
   fetched-but-unpaged concepts back; only a payload overflow halves the
   segment. The harness adds neither a second compaction stack nor a
   truncating clamp — the configured base capability is the one stack.
+  `fetch_concepts` and `read_segment` are that pass's working set and are
+  exempt from the clear tier (`protected_tool_results`): the batch is served
+  once, and the source windows are what the pass was sized for. A cleared
+  batch sent the model hunting through `search_conversation_history` and
+  re-reading the segment until its request budget was gone (run f5ac3c38);
+  the search tool therefore returns three hits with one context line, since
+  its ten-hit default rendered ~45k chars in one tool pair the clamp could
+  not drop.
 - **One account for the compile's LLM spend** (`two_phase/compiler.py`): the
   phase lines and the compile summary read the shared `UsageTracker`
   (`kompend.llm.usage`) that every agent of the run records into, and the

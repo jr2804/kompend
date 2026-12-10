@@ -74,7 +74,11 @@ compaction trigger cannot lag behind the guard that refuses the same prompt.
 The growth gate is measured in raw message text, not the anchored estimate,
 so a rewrite cannot invert its basis. A tool result that
 may be needed later is served in windows and marked rehydratable, never
-cropped.
+cropped. A stage also names its `protected_tool_results`; the clear tier
+excludes them. Generation protects `fetch_concepts` (served once — a cleared
+batch cannot be fetched again) and `read_segment` (its windows are the
+working set the pass was sized for); clearing either sent the model back to
+the source and spent the pass's request budget on recovery (run f5ac3c38).
 
 The base class provides:
 

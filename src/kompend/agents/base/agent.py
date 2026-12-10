@@ -211,6 +211,13 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     #: over its target. Such an agent folds its own thread and runs without
     #: the context capability.
     auto_compaction: ClassVar[bool] = True
+    #: Tool names whose results are the stage's working set; the compaction
+    #: stack never clears them (ClearToolResults.exclude_tools). A result
+    #: the stage cannot fetch again - the generation concept batch, served
+    #: once - or that is sized to fit the request as a whole - the windowed
+    #: segment source - would otherwise be dropped and re-read, spending the
+    #: pass's request budget on recovery instead of pages.
+    protected_tool_results: ClassVar[frozenset[str]] = frozenset()
     #: Optional model factory for agents whose model is not a chat model
     #: (the decision sidecar speaks the SystemOne protocol). ``None`` uses
     #: :func:`kompend.llm.models.build_model`.

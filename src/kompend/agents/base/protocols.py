@@ -57,6 +57,10 @@ class ContextHost(Protocol):
     llm: LLMConfig | None
 
     @property
+    def protected_tool_results(self) -> frozenset[str]:
+        """Tool results compaction must keep (a class flag)."""
+
+    @property
     def compact_on_request(self) -> bool:
         """Class flag: may the model compact its own history mid-run?"""
 

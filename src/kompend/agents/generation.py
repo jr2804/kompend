@@ -71,8 +71,9 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
 
     History is managed by the configured base context capability (the one
     tiered compaction stack); the harness does not add a second one. The
-    segment source is served by ``read_segment`` in windows, and tool
-    results are rehydratable, so no truncating clamp is needed.
+    segment source is served by ``read_segment`` in windows, so no
+    truncating clamp is needed; both the source windows and the fetched
+    concept batch are the pass's working set and stay out of the clear tier.
     """
 
     spec: ClassVar[AgentSpec | None] = SPEC
@@ -80,6 +81,12 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
     #: Generation threads one ``message_history`` across every concept of a
     #: section, so a fold at a natural break beats a fold at a threshold.
     compact_on_request: ClassVar[bool] = True
+
+    #: The concept batch is served once and cannot be re-fetched; the segment
+    #: source is windowed so the whole segment fits the request. Clearing
+    #: either made the model re-read the segment and spend a pass's request
+    #: budget on recovery (run f5ac3c38: 3 concepts, 19 requests, no page).
+    protected_tool_results: ClassVar[frozenset[str]] = frozenset({"fetch_concepts", "read_segment"})
 
     #: Requests one concept costs: the fetch round, the source windows it
     #: reads, the title pages it consults, and the page write. The windowed
