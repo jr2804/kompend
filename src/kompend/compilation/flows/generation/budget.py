@@ -7,6 +7,8 @@ the answer reserve and the safety margin.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from kompend.compilation.two_phase import TwoPhaseRuntime
 from kompend.core.templates import get_template_loader
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens
@@ -80,11 +82,15 @@ def _agentic_budget(
         # The model may page through the titles the prompt does not inline:
         # reserve that round (framing + the window it returns).
         reserved["titles_round"] = chars_to_tokens(titles_page_chars, chars_per_token=cpt) + _AGENTIC_TITLES_ROUND_TOKENS
-    budget = RequestBudget(
+    base = RequestBudget(
         window=compiler._context_window,
         reserved=reserved,
         utilization=compiler._config.llm.request_utilization,
     )
+    # One tool result follows every request: the model reads a source window
+    # and then fetches concepts before answering. Reserve that window now, so
+    # the turn after the read still fits instead of overflowing its history.
+    budget = replace(base, next_turn_reserve=max(1, base.content_tokens // 3))
     logger.info("TwoPhase: agentic budget (%s)", budget.report())
     return budget
 

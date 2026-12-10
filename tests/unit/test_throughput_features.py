@@ -787,6 +787,9 @@ class TestAgenticSegmentSizing:
         # reservation must be a few thousand — never zero and never negative.
         assert reserved > 500
         assert reserved < 20000
+        # One tool round follows the first request; its result window is
+        # reserved before the segment content is sized.
+        assert budget.next_turn_reserve > 0
 
     def test_reserved_tokens_shrink_segments_with_known_titles(self) -> None:
         """A big known_titles list reserves more context, so segments shrink.
