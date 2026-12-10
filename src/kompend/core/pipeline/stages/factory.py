@@ -336,7 +336,7 @@ def build_pipeline(
         # are what keep a planned request inside the window; a payload built
         # from the raw input budget can exceed it, and compaction cannot
         # shrink a single part that large.
-        payload_chars = RequestBudget(window=cw).content_chars(config.llm.default_chars_per_token)
+        payload_chars = RequestBudget(window=cw, utilization=config.llm.request_utilization).content_chars(config.llm.default_chars_per_token)
         # A session's payload becomes the history it then reasons over, so it
         # must stay under the compaction trigger: the trigger is where the
         # harness folds the very content it just received, and a payload at
@@ -476,6 +476,7 @@ def build_pipeline(
             session_policy=SummarizerSessionPolicy(
                 batch_size=config.budget.summary_session_batch_size,
                 stall_retries=config.budget.summary_session_stall_retries,
+                recovery_sessions=config.budget.summary_recovery_sessions,
                 payload_chars=payload_chars,
             ),
             planner=planner,

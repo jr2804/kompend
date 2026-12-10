@@ -47,8 +47,9 @@ each model's auto-detected context window. Atomic elements are never split.
 - Context-window size comes from ``discover_context_window()`` — not hardcoded.
 - Tags from ``ParsedDocument.metadata["tags"]`` propagate through ``ChunkTree``.
 - ``NodeSummarizer`` runs agentic summaries in bounded batches
-  (``SummarizerSessionPolicy`` from ``budget.summary_session_batch_size`` and
-  ``budget.summary_session_stall_retries``). A session that exhausts its request
+  (``SummarizerSessionPolicy`` from ``budget.summary_session_batch_size``,
+  ``budget.summary_session_stall_retries`` and
+  ``budget.summary_recovery_sessions``). A session that exhausts its request
   budget or records nothing for its own payload defers only its batch: the rest
   of the tree continues, stalled batches are retried per the policy, and
   summaries written for ids outside the payload never count as progress.
@@ -76,13 +77,16 @@ each model's auto-detected context window. Atomic elements are never split.
   17 s per node with no summary. The shrink is skipped when the payload cannot
   be re-split (it would be re-asked byte for byte); at the floor the node is
   left unsummarized and the tail warning names it. A provider rejection for
-  the answer's length counts as oversize, so it takes the same shrink path
-  and the log names the payload, not a guessed output ceiling.
-- A halved batch limit is restored after two consecutive successful
-  sessions: it climbs one step per recovery, up to the configured limit. The
-  payload budget stays where the provider pushed it - a refusal is about
-  bytes. A limit that only shrinks makes one oversized node the run's speed
-  for the rest of the tree (run 9df83a8a: 246 of 942 nodes in 5h 30m).
+  the answer's length counts as oversize, so it takes the same shrink path;
+  the log names the answer window as the cause instead of claiming the
+  payload exceeded the input window.
+- A halved batch limit is restored after ``budget.summary_recovery_sessions``
+  consecutive successful sessions (default 3; ``0`` keeps it halved): it
+  climbs one step per recovery, up to the configured limit. A failed session
+  resets the count. The payload budget stays where the provider pushed it - a
+  refusal is about bytes. A limit that only shrinks makes one oversized node
+  the run's speed for the rest of the tree (run 9df83a8a: 246 of 942 nodes in
+  5h 30m).
 - At the split floor the chain of ``compile.llm.fallback_chain`` is asked for
   the payload once, in the configured order, before a node is given up on.
   The agent's own failover does not cover this case: it fails over on a

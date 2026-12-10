@@ -412,6 +412,9 @@ concepts_per_segment = 12
 segment_shrink_attempts = 2
 summary_session_batch_size = 20
 summary_session_stall_retries = 1
+# Consecutive successful sessions that restore one step of a batch limit a
+# provider refusal halved. 0 keeps the halved limit for the rest of the tree.
+summary_recovery_sessions = 3
 # Traversal planning for the chunk-tree summarizer: "off" summarizes the
 # whole tree; "auto" plans one level at a time with the decision model,
 # skipping branches the task does not need.

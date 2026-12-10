@@ -20,6 +20,7 @@ import pytest
 from pydantic_ai import RunContext, UsageLimits
 from pydantic_ai_harness.memory import MemoryStore
 
+from kompend.agents.base.context import default_trigger_fraction
 from kompend.agents.context_chunk import ContextChunkAgent, make_context_chunk_agent
 from kompend.agents.distill import make_distill_agent
 from kompend.agents.generation import make_agentic_generation_agent
@@ -51,6 +52,7 @@ from kompend.core.pipeline.config import Compiler, EmbeddingConfig, LLMConfig, P
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.lint.gap_broker import GapBroker
 from kompend.llm.context_window import ContextSource, ContextWindow
+from kompend.llm.request_budget import RequestBudget, history_bounded_chars
 from tests.conftest import make_tmp_vault
 
 # NOTE: system-prompt-tools == registered-tools is guarded centrally for every
@@ -181,6 +183,43 @@ class TestSummarizerAgentWiring:
         assert pipeline.summarizer is not None
         assert isinstance(pipeline.summarizer._agent, SummarizerAgent)  # noqa: SLF001
         assert pipeline.summarizer._agent.requests_per_node == 5  # noqa: SLF001
+
+    def test_the_summary_payload_uses_the_configured_utilization(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The payload budget starts from the utilization-scaled content budget.
+
+        90k tokens at utilization 0.9 is 167,867 chars, not the 186,520 chars
+        of the full content budget; the history bound below the compaction
+        trigger then caps it further.
+        """
+        window = ContextWindow(max_input=90_000, max_output=90_000, source=ContextSource.SERVER)
+        monkeypatch.setattr(
+            "kompend.core.pipeline.stages.factory.discover_context_window",
+            lambda *a, **k: window,
+        )
+        config = PipelineConfig(
+            source_dir=make_tmp_vault(),
+            output_dir=make_tmp_vault(),
+            llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm", request_utilization=0.9),
+            embedding=EmbeddingConfig(model="hash"),
+            compiler=Compiler.GRAPH,
+        )
+        pipeline = build_pipeline(config)
+        assert pipeline.summarizer is not None
+
+        utilization_chars = RequestBudget(window=window, utilization=0.9).content_chars(config.llm.default_chars_per_token)
+        assert utilization_chars == 167_867
+        assert utilization_chars < 186_520
+        expected = min(
+            utilization_chars,
+            history_bounded_chars(
+                window.max_input,
+                chars_per_token=config.llm.default_chars_per_token,
+                trigger_fraction=default_trigger_fraction(),
+            ),
+        )
+        policy = pipeline.summarizer._session_policy  # noqa: SLF001
+        assert policy is not None
+        assert policy.payload_chars == expected
 
     def test_the_pipeline_summarizer_has_no_notebook(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The pipeline builds the tool-less summarizer, so there is no notebook

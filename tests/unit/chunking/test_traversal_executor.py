@@ -311,14 +311,14 @@ class TestPlannedOversizeSplit:
         }
         agent = _OverflowingStubAgent()
         tree = _tree()
-        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=4, stall_retries=0, payload_chars=100_000)
 
         with caplog.at_level(logging.WARNING, logger="kompend.chunking.summarizer"):
             _summarizer(agent, _StubPlanner(plans), session_policy=policy).summarize(tree)
 
         messages = [record.message for record in caplog.records]
         assert any("splitting without a stall retry" in message for message in messages)
-        assert any("exceeds the provider limit even at the split floor" in message for message in messages)
+        assert any("exceeds the provider's input window even at the split floor" in message for message in messages)
         assert any("unsummarized after" in message for message in messages)
 
 

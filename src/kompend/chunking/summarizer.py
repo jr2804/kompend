@@ -37,8 +37,6 @@ from pathlib import Path
 from time import monotonic
 from typing import Final, Protocol
 
-from pydantic_ai.exceptions import OutputTokenLimitExceeded
-
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
 from kompend.agents.summarizer import DirectSummarizerAgent, SummarizerAgent
 from kompend.agents.types import SummarizerDeps, SummaryNode
@@ -66,10 +64,10 @@ _MIN_WINDOW_DIVISOR: Final[int] = 8
 #: fills the whole request leaves the model no room to reason or to answer,
 #: so the session returns nothing after spending its budget.
 _DEFAULT_WINDOW_DIVISOR: Final[int] = 2
-#: Consecutive successful sessions before the batch limit goes back up. A
-#: limit that only shrinks makes one oversized node the run's speed for the
-#: rest of the tree.
-_BATCH_RECOVERY_SESSIONS: Final[int] = 2
+#: Consecutive successful sessions before the batch limit goes back up when
+#: no session policy names a value. A limit that only shrinks makes one
+#: oversized node the run's speed for the rest of the tree.
+_DEFAULT_RECOVERY_SESSIONS: Final[int] = 3
 
 #: One clean retry per session when the run dies on an agent/tool error.
 #: A mis-called tool is not a payload-size verdict; the second failure is.
@@ -179,6 +177,8 @@ class SummarizerSessionPolicy:
         batch_size: Maximum nodes handed to one agentic session.
         stall_retries: Extra attempts a node gets after a session that recorded
             nothing for its payload. ``0`` abandons it on the first stall.
+        recovery_sessions: Consecutive successful sessions that restore one
+            step of a halved batch limit. ``0`` keeps the halved limit.
         payload_chars: Characters of node content one session payload may
             carry. It is derived from the model's window
             (``ContextWindow.input_budget``), not from a configured ceiling:
@@ -188,6 +188,7 @@ class SummarizerSessionPolicy:
 
     batch_size: int
     stall_retries: int
+    recovery_sessions: int
     payload_chars: int
 
 
@@ -321,10 +322,16 @@ class _SplitState:
     full_batch_limit: int | None = None
     #: Sessions that recorded something since the last recovery.
     successes: int = 0
+    #: Successful sessions one recovery step needs; ``0`` disables recovery.
+    recovery_sessions: int = _DEFAULT_RECOVERY_SESSIONS
 
     def note_success(self) -> None:
         """Count a session that recorded summaries."""
         self.successes += 1
+
+    def note_failure(self) -> None:
+        """Reset the recovery count after a session that failed."""
+        self.successes = 0
 
     def recover_batch_limit(self) -> bool:
         """Put the batch limit back up after consecutive successful sessions.
@@ -340,9 +347,9 @@ class _SplitState:
 
         Returns whether the limit moved.
         """
-        if self.full_batch_limit is None:
+        if self.full_batch_limit is None or self.recovery_sessions <= 0:
             return False
-        if self.successes < _BATCH_RECOVERY_SESSIONS:
+        if self.successes < self.recovery_sessions:
             return False
         self.successes = 0
         if self.batch_limit is None or self.batch_limit >= self.full_batch_limit:
@@ -351,7 +358,7 @@ class _SplitState:
         logger.info(
             "Summarizer batch limit back up to %d after %d successful session(s)",
             self.batch_limit,
-            _BATCH_RECOVERY_SESSIONS,
+            self.recovery_sessions,
         )
         return True
 
@@ -715,6 +722,7 @@ class NodeSummarizer:
             payload_budget=self._payload_chars,
             window_chars=self._policy.window_chars,
             full_batch_limit=batch_size,
+            recovery_sessions=self._session_policy.recovery_sessions if self._session_policy else 0,
         )
 
         while pending:
@@ -769,6 +777,7 @@ class NodeSummarizer:
                 if completed:
                     pending.difference_update(completed)
                 if failure is not None:
+                    split.note_failure()
                     kind = classify_agent_failure(failure)
                     if kind is AgentFailureKind.REQUEST_BUDGET and not deps.results:
                         # Nothing was refused and the model is not at fault:
@@ -781,7 +790,17 @@ class NodeSummarizer:
                         progressed = progressed | recovered
                         break
                     if _is_oversize_payload(failure):
-                        recovered = self._handle_oversize(window, payload, failure, limit, split, pending, tree=tree, state=state)
+                        recovered = self._handle_oversize(
+                            window,
+                            payload,
+                            failure,
+                            limit,
+                            split,
+                            pending,
+                            tree=tree,
+                            state=state,
+                            reason=kind,
+                        )
                         pending.difference_update(recovered)
                         progressed = progressed | recovered
                         break
@@ -806,6 +825,7 @@ class NodeSummarizer:
                     split.recover_batch_limit()
                     continue
                 last_session_recorded = False
+                split.note_failure()
                 for node_id in payload_node_ids:
                     strikes[node_id] = strikes.get(node_id, 0) + 1
                 pending.difference_update(node_id for node_id in payload_node_ids if strikes.get(node_id, 0) > stall_retries)
@@ -864,15 +884,17 @@ class NodeSummarizer:
         *,
         tree: ChunkTree,
         state: _WindowState,
+        reason: AgentFailureKind = AgentFailureKind.CONTEXT_OVERFLOW,
     ) -> set[str]:
         """Split the batch after a provider refusal instead of re-asking it.
 
         Halves the batch node limit and the payload character budget (floored
         at one window), learning a tighter budget when the provider stated
-        its window. A single node that still does not fit at the floor is
-        named and dropped from ``pending`` — the tail warning then counts it
-        as unsummarized. No stall retry is spent: the failure is deterministic
-        for a byte-identical payload.
+        its window. The refusal may be an input-window overflow or the model
+        spending its answer window without returning content; both are
+        deterministic for a byte-identical payload. A single node that still
+        does not fit at the floor is named and dropped from ``pending`` — the
+        tail warning then counts it as unsummarized. No stall retry is spent.
 
         Returns the node ids a fallback model answered, if any.
         """
@@ -885,7 +907,7 @@ class NodeSummarizer:
             pending,
             tree=tree,
             state=state,
-            reason=AgentFailureKind.CONTEXT_OVERFLOW,
+            reason=reason,
             oversized="payload",
         )
 
@@ -964,6 +986,7 @@ class NodeSummarizer:
 
         Returns the node ids a fallback model answered, if any.
         """
+        split.note_failure()
         node_ids = sorted(node.id for node in window)
         exhausted = reason is AgentFailureKind.REQUEST_BUDGET
         if not exhausted:
@@ -1023,9 +1046,18 @@ class NodeSummarizer:
                     self._agent.requests_per_node,
                     extra={"reason_code": ReasonCode.SESSION_BUDGET},
                 )
+            elif reason is AgentFailureKind.OUTPUT_LIMIT:
+                logger.warning(
+                    "Agentic summarizer %s for %s spent its answer window reasoning and returned nothing "
+                    "even at the split floor (batch 1, ~%d chars) - leaving unsummarized",
+                    oversized,
+                    node_ids,
+                    floor_chars,
+                    extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
+                )
             else:
                 logger.warning(
-                    "Agentic summarizer %s for %s exceeds the provider limit even at the split floor (batch 1, ~%d chars) - leaving unsummarized",
+                    "Agentic summarizer %s for %s exceeds the provider's input window even at the split floor (batch 1, ~%d chars) - leaving unsummarized",
                     oversized,
                     node_ids,
                     floor_chars,
@@ -1044,14 +1076,25 @@ class NodeSummarizer:
                 extra={"reason_code": ReasonCode.SESSION_BUDGET},
             )
             return set()
-        logger.warning(
-            "Agentic summarizer %s for %s exceeds the provider limit — splitting without a stall retry (batch limit %d, payload budget ~%d chars)",
-            oversized,
-            node_ids,
-            new_limit,
-            new_budget,
-            extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
-        )
+        if reason is AgentFailureKind.OUTPUT_LIMIT:
+            logger.warning(
+                "Agentic summarizer %s for %s spent its answer window reasoning and returned nothing "
+                "— splitting into smaller windows (batch limit %d, payload budget ~%d chars)",
+                oversized,
+                node_ids,
+                new_limit,
+                new_budget,
+                extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
+            )
+        else:
+            logger.warning(
+                "Agentic summarizer %s for %s exceeds the provider's input window — splitting without a stall retry (batch limit %d, payload budget ~%d chars)",
+                oversized,
+                node_ids,
+                new_limit,
+                new_budget,
+                extra={"reason_code": ReasonCode.PAYLOAD_TOO_LARGE},
+            )
         return set()
 
     def _try_fallback_agents(
@@ -1506,16 +1549,10 @@ def _is_oversize_payload(exc: BaseException) -> bool:
     output) are both deterministic for a byte-identical payload, so the caller
     splits the batch instead of spending a stall retry on the same request.
     """
-    if classify_agent_failure(exc) is AgentFailureKind.CONTEXT_OVERFLOW:
-        return True
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, OutputTokenLimitExceeded):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
+    return classify_agent_failure(exc) in {
+        AgentFailureKind.CONTEXT_OVERFLOW,
+        AgentFailureKind.OUTPUT_LIMIT,
+    }
 
 
 #: ``structured_to_text`` lives in ``kompend.core.models.structured`` — importing

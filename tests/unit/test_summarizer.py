@@ -191,7 +191,7 @@ class TestDirectSummarizer:
             )
 
         monkeypatch.setattr(agent, "run", refuse)
-        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=10_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=4, stall_retries=0, payload_chars=10_000)
         NodeSummarizer(agent=cast(SummarizerAgent, agent), content_policy=_policy(), session_policy=policy).summarize(sample_tree)
 
         assert len(agent.calls) < 40
@@ -349,7 +349,9 @@ class TestSummarizerProgress:
     def test_reports_initial_and_completed_node_counts(self, agentic_tree: ChunkTree) -> None:
         agent = cast(SummarizerAgent, _session_llm())
         summarizer = NodeSummarizer(
-            agent=agent, content_policy=_policy(), session_policy=SummarizerSessionPolicy(batch_size=2, stall_retries=0, payload_chars=10_000)
+            agent=agent,
+            content_policy=_policy(),
+            session_policy=SummarizerSessionPolicy(recovery_sessions=3, batch_size=2, stall_retries=0, payload_chars=10_000),
         )
         events: list[tuple[int, int, str]] = []
         summarizer.on_progress = lambda current, total, detail: events.append((current, total, detail))
@@ -364,7 +366,7 @@ class TestSummarizerProgress:
 
     def test_agentic_run_reports_node_progress_and_rate(self, agentic_tree: ChunkTree) -> None:
         agent = cast(SummarizerAgent, _StubAgent())
-        policy = SummarizerSessionPolicy(batch_size=10, stall_retries=1, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=10, stall_retries=1, payload_chars=100_000)
         events: list[tuple[int, int, str]] = []
         summarizer = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy)
         summarizer.on_progress = lambda current, total, detail: events.append((current, total, detail))
@@ -514,7 +516,7 @@ class TestSummarizerAgenticResume:
         tree = NodeSummarizer(
             agent=agent,
             content_policy=_policy(window_chars=2_000),
-            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=10_000),
+            session_policy=SummarizerSessionPolicy(recovery_sessions=3, batch_size=1, stall_retries=0, payload_chars=10_000),
         ).summarize(source)
 
         first, second = rounds[0], rounds[1]
@@ -571,7 +573,7 @@ class TestSummarizerAgenticResume:
         tree = NodeSummarizer(
             agent=agent,
             content_policy=_policy(window_chars=10_000),
-            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=10_000),
+            session_policy=SummarizerSessionPolicy(recovery_sessions=3, batch_size=1, stall_retries=0, payload_chars=10_000),
         ).summarize(source)
 
         assert len(seen) == 1
@@ -621,7 +623,7 @@ class TestSummarizerAgenticResume:
         tree = NodeSummarizer(
             agent=agent,
             content_policy=_policy(window_chars=10_000),
-            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=10_000),
+            session_policy=SummarizerSessionPolicy(recovery_sessions=3, batch_size=1, stall_retries=0, payload_chars=10_000),
         ).summarize(source)
 
         assert tree.nodes["s"].summary == "A concise summary."
@@ -688,7 +690,7 @@ class TestSummarizerAgenticBatching:
                 deps.results[node_id] = f"summary {node_id}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=2, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=2, stall_retries=0, payload_chars=100_000)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         assert [len(round) for round in rounds] == [2, 2]
@@ -711,7 +713,7 @@ class TestSummarizerAgenticBatching:
                 deps.results[node_id] = f"summary {node_id}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=2, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=2, stall_retries=0, payload_chars=100_000)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         assert len(rounds) == 2
@@ -736,7 +738,7 @@ class TestSummarizerAgenticBatching:
                 deps.results[node_id] = f"summary {node_id}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=2, stall_retries=1, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=2, stall_retries=1, payload_chars=100_000)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         assert [len(round) for round in rounds] == [2, 2, 2]
@@ -769,7 +771,7 @@ class TestSummarizerPayloadBound:
                 deps.results[entry["id"]] = f"summary {entry['id']}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=10, stall_retries=2, payload_chars=30)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=10, stall_retries=2, payload_chars=30)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         # The budget fits one section's content per session: the tail of the
@@ -794,7 +796,7 @@ class TestSummarizerPayloadBound:
             pass  # records nothing: every payload id takes a stall strike
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=10, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=10, stall_retries=0, payload_chars=100_000)
         NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         assert "left 4 node(s) unsummarized after 1 session(s)" in caplog.text
@@ -836,13 +838,15 @@ class TestSummarizerOversizeSplit:
                 deps.results[node_id] = f"summary {node_id}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=4, stall_retries=0, payload_chars=100_000)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         assert [len(round) for round in rounds] == [4, 2, 2]
         for node_id in ("s0", "s1", "s2", "r"):
             assert tree.nodes[node_id].summary == f"summary {node_id}"
-        assert "splitting without a stall retry" in caplog.text
+        assert "splitting into smaller windows" in caplog.text
+        assert "spent its answer window" in caplog.text
+        assert "provider's input window" not in caplog.text
 
     def test_input_overflow_learns_the_stated_window(
         self,
@@ -864,13 +868,15 @@ class TestSummarizerOversizeSplit:
                 deps.results[node_id] = f"summary {node_id}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=4, stall_retries=0, payload_chars=100_000)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         assert [len(round) for round in rounds] == [4, 2, 2]
         for node_id in ("s0", "s1", "s2", "r"):
             assert tree.nodes[node_id].summary == f"summary {node_id}"
         assert "clamping summarizer session payload" in caplog.text
+        assert "provider's input window" in caplog.text
+        assert "spent its answer window" not in caplog.text
 
     def test_persistent_overflow_abandons_at_the_floor(
         self,
@@ -886,7 +892,7 @@ class TestSummarizerOversizeSplit:
             raise LLMContextOverflowError("request (9000 tokens) exceeds the available context size (8192 tokens)")
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=4, stall_retries=0, payload_chars=100_000)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(agentic_tree)
 
         # Terminates instead of halving forever: every node named at the floor.
@@ -927,7 +933,7 @@ class TestSummarizerWindowing:
                 deps.results[entry["id"]] = f"summary {entry['id']}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=10, stall_retries=1, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=10, stall_retries=1, payload_chars=100_000)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(window_chars=40), session_policy=policy).summarize(_long_tree())
 
         entries = [entry for session in seen for entry in session]
@@ -949,7 +955,7 @@ class TestSummarizerWindowing:
                 deps.results[entry["id"]] = f"summary {entry['id']}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=10, stall_retries=1, payload_chars=120)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=10, stall_retries=1, payload_chars=120)
         tree = NodeSummarizer(agent=agent, content_policy=_policy(window_chars=50), session_policy=policy).summarize(_long_tree())
 
         # The long node needs several windows, so it takes several sessions -
@@ -967,7 +973,7 @@ class TestSummarizerWindowing:
                 deps.results[entry["id"]] = f"summary {entry['id']}"
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=100, stall_retries=1, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=100, stall_retries=1, payload_chars=100_000)
         NodeSummarizer(agent=agent, content_policy=_policy(window_chars=40), session_policy=policy).summarize(_long_tree())
         small_window_entries = [entry_id for session in seen for entry_id in session]
 
@@ -1107,7 +1113,7 @@ class TestSummarizerLearnedFloor:
         tree = NodeSummarizer(
             agent=agent,
             content_policy=_policy(window_chars=20_000),
-            session_policy=SummarizerSessionPolicy(batch_size=1, stall_retries=0, payload_chars=100_000),
+            session_policy=SummarizerSessionPolicy(recovery_sessions=3, batch_size=1, stall_retries=0, payload_chars=100_000),
         ).summarize(source)
 
         assert payload_sizes[-1] <= ceiling
@@ -1124,20 +1130,48 @@ class TestSummarizerBatchRecovery:
     session that answered shows the model can carry that many nodes again.
     """
 
-    def test_the_limit_climbs_back_after_two_successful_sessions(self) -> None:
+    def test_the_limit_climbs_back_after_three_successful_sessions(self) -> None:
         split = _SplitState(batch_limit=2, payload_budget=100_000, window_chars=1_000, full_batch_limit=8)
 
+        split.note_success()
         split.note_success()
         assert split.recover_batch_limit() is False
         split.note_success()
         assert split.recover_batch_limit() is True
         assert split.batch_limit == 4
 
-    def test_the_limit_never_exceeds_the_configured_one(self) -> None:
-        split = _SplitState(batch_limit=8, payload_budget=100_000, window_chars=1_000, full_batch_limit=8)
+    def test_a_failed_session_resets_the_recovery_count(self) -> None:
+        split = _SplitState(batch_limit=2, payload_budget=100_000, window_chars=1_000, full_batch_limit=8)
 
         split.note_success()
         split.note_success()
+        split.note_failure()
+        split.note_success()
+        assert split.recover_batch_limit() is False
+        split.note_success()
+        split.note_success()
+        assert split.recover_batch_limit() is True
+        assert split.batch_limit == 4
+
+    def test_zero_recovery_sessions_keeps_the_halved_limit(self) -> None:
+        split = _SplitState(
+            batch_limit=2,
+            payload_budget=100_000,
+            window_chars=1_000,
+            full_batch_limit=8,
+            recovery_sessions=0,
+        )
+
+        for _ in range(10):
+            split.note_success()
+        assert split.recover_batch_limit() is False
+        assert split.batch_limit == 2
+
+    def test_the_limit_never_exceeds_the_configured_one(self) -> None:
+        split = _SplitState(batch_limit=8, payload_budget=100_000, window_chars=1_000, full_batch_limit=8)
+
+        for _ in range(3):
+            split.note_success()
         assert split.recover_batch_limit() is False
         assert split.batch_limit == 8
 
@@ -1161,7 +1195,7 @@ class TestSummarizerBatchRecovery:
 
         monkeypatch.setattr(agent, "run", _run)
         tree = _wide_tree(8)
-        policy = SummarizerSessionPolicy(batch_size=8, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=8, stall_retries=0, payload_chars=100_000)
         result = NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy).summarize(tree)
 
         # 8 refused, then the half-batches that answered, then the rest.
@@ -1201,7 +1235,7 @@ class TestSummarizerFallbackChain:
 
         monkeypatch.setattr(primary, "run", _primary_run)
         monkeypatch.setattr(fallback, "run", _fallback_run)
-        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=4, stall_retries=0, payload_chars=100_000)
         tree = NodeSummarizer(
             agent=primary,
             content_policy=_policy(),
@@ -1228,7 +1262,7 @@ class TestSummarizerFallbackChain:
 
         monkeypatch.setattr(primary, "run", _refuse)
         monkeypatch.setattr(fallback, "run", _refuse)
-        policy = SummarizerSessionPolicy(batch_size=4, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=4, stall_retries=0, payload_chars=100_000)
         tree = NodeSummarizer(
             agent=primary,
             content_policy=_policy(),
@@ -1257,7 +1291,7 @@ class TestSummarizerUnsummarizedRecord:
             pass  # records nothing: every payload id takes a stall strike
 
         monkeypatch.setattr(agent, "run", _run)
-        policy = SummarizerSessionPolicy(batch_size=10, stall_retries=0, payload_chars=100_000)
+        policy = SummarizerSessionPolicy(recovery_sessions=3, batch_size=10, stall_retries=0, payload_chars=100_000)
         NodeSummarizer(agent=agent, content_policy=_policy(), session_policy=policy, ledger_db_path=db).summarize(agentic_tree)
 
         rows = _ledger_rows(db)

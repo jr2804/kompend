@@ -82,6 +82,10 @@ class BudgetConfig(_KompendBaseModel):
     segment_shrink_attempts: int = Field(default=2, ge=0, validation_alias=EnvVar.BUDGET_SEGMENT_SHRINK_ATTEMPTS)
     summary_session_batch_size: int = Field(default=20, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_BATCH_SIZE)
     summary_session_stall_retries: int = Field(default=1, ge=0, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_STALL_RETRIES)
+    #: Consecutive successful sessions that restore one step of a batch
+    #: limit a provider refusal halved. ``0`` keeps the halved limit for the
+    #: rest of the tree.
+    summary_recovery_sessions: int = Field(default=3, ge=0, validation_alias=EnvVar.BUDGET_SUMMARY_RECOVERY_SESSIONS)
     #: Traversal planning for the chunk-tree summarizer. ``"off"``
     #: summarizes the whole tree; ``"auto"`` plans one level at a time with
     #: the decision model, skipping branches the task does not need.
