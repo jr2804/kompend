@@ -31,6 +31,7 @@ from typing import Final, Protocol
 
 from pydantic_ai.messages import ModelMessage
 
+from kompend.agents.context import ContextContract, ContextGovernor, ContextShape, ContextUnit
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.failure import UnitFailureLog
 from kompend.agents.reference_extraction import ReferenceExtractionAgent
@@ -450,11 +451,15 @@ def _reference_char_budget(compiler: TwoPhaseRuntime) -> int:
     )
     sys_tokens = _reference_system_tokens(chars_per_token)
     out_tokens = _reference_answer_tokens(compiler)
-    budget = RequestBudget(
+    contract = ContextContract(
+        stage="references",
+        shape=ContextShape.WINDOWED,
         window=cw,
         reserved={"system": sys_tokens},
         answer_tokens=out_tokens,
     )
+    plan = ContextGovernor().plan(ContextUnit(stage="references", unit_id="window", payload=""), contract)
+    budget = plan.budget
     context_chars = budget.content_chars(chars_per_token)
     output_chars = tokens_to_chars(
         max(1, int(out_tokens / _REFERENCE_JSON_EXPANSION)),

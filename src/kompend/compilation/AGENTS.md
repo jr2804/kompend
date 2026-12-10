@@ -140,8 +140,9 @@ merging and an optional iterative WiCER refinement loop.
   the budget cannot cover stays separate and is logged: refusing keeps it
   visible, merging it silently is the failure.
 - **Every request is sized by the shared planner**
-  (`kompend.llm.request_budget.RequestBudget`), never by stage-local
-  arithmetic. A stage declares the window and its named reserved payloads
+  (`kompend.llm.request_budget.RequestBudget`, through
+  `kompend.agents.context.ContextGovernor` when the stage declares a
+  `ContextContract`), never by stage-local arithmetic. A stage declares the window and its named reserved payloads
   (`{"system": …, "known_titles": …}`) and reads the content budget from the
   plan; the answer reserve and the safety margin are paid by default, and
   content is capped at `compile.llm.request_utilization` of usable. Every

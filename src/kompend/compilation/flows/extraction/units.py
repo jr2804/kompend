@@ -12,6 +12,7 @@ from typing import Final
 
 from pydantic_ai.messages import ModelMessage
 
+from kompend.agents.context import ContextContract, ContextGovernor, ContextShape, ContextUnit
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.extraction import ExtractionAgent
 from kompend.agents.extraction_reduce import ExtractionReduceAgent
@@ -682,13 +683,16 @@ def _extract_window_chars(compiler: TwoPhaseRuntime) -> int:
     measurement converges; the caller holds one density for a whole source
     so repacking never drifts mid-source.
     """
-    budget = RequestBudget(
+    contract = ContextContract(
+        stage="extraction:batch",
+        shape=ContextShape.WINDOWED,
         window=compiler._context_window,
         reserved={"system": compiler._extract_system_tokens},
         utilization=compiler._config.llm.request_utilization,
     )
-    logger.info("TwoPhase: extract budget (%s)", budget.report())
-    return budget.content_chars(_runtime_density(compiler))
+    plan = ContextGovernor().plan(ContextUnit(stage="extraction:batch", unit_id="batch", payload=""), contract)
+    logger.info("TwoPhase: extract budget (%s)", plan.budget.report())
+    return plan.budget.content_chars(_runtime_density(compiler))
 
 
 def _runtime_density(compiler: TwoPhaseRuntime) -> float:
