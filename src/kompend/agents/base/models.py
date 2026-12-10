@@ -25,6 +25,7 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai_harness.compaction import estimate_context_tokens
 
 from kompend.agents.base.protocols import ModelHost
 from kompend.agents.kompend_model import KompendModel
@@ -125,38 +126,37 @@ def output_ceiling(agent: ModelHost, messages: Sequence[ModelMessage]) -> int | 
 
 
 def estimate_prompt_tokens(agent: ModelHost, messages: Sequence[ModelMessage]) -> int | None:
-    """Rough token count of the request payload, ``None`` when unknown.
+    """Token count of the request payload, priced exactly as compaction prices it.
 
-    An estimate of zero is not an answer, so an unknown size is reported as
-    ``None`` and the caller skips both the ceiling and the input-fit gate —
-    the request itself is still made, and the provider's own rejection is the
-    backstop.
+    The request-fit guard and the base compaction stack are two gates on the
+    same request. They must read one price: the harness estimate anchors on
+    the provider's own input count and prices only the messages added since,
+    with the run's calibrated density. Counting the serialized messages
+    instead counted repeated instructions once per turn and every metadata
+    string the provider never sees, so the guard refused a request the
+    compactor had just measured as fitting (run 3c7c9c7a: guard ~69 158,
+    tracker ~29 397 on the same history).
     """
-    chars = request_text_chars(messages)
-    if chars is None:
-        return None
-    # No config group → ``chars_to_tokens`` falls back to the shared pessimistic
-    # bound, never the harness's 4: an agent without a config group must not size
-    # its payload optimistically. With a config group and enough measured
-    # samples, the run's own density replaces the floor.
-    if agent.llm is None:
-        return chars_to_tokens(chars)
-    density = calibrated_density_for(agent.llm, agent.usage_tracker, agent.model_string)
-    return chars_to_tokens(chars, chars_per_token=density)
+    density = calibrated_density_for(agent.llm, agent.usage_tracker, agent.model_string) if agent.llm is not None else None
+
+    def count(text: str) -> int:
+        return chars_to_tokens(len(text), chars_per_token=density)
+
+    return estimate_context_tokens(messages, count)
 
 
 def request_text_chars(messages: Sequence[ModelMessage]) -> int | None:
     """Characters of text *messages* carry, ``None`` when they cannot be measured.
 
-    The planner sizes a payload from its characters; the request-fit guard
-    has to measure the same text by the same rule. So this counts every
-    string of the messages unescaped — a quote, a backslash or a line break
-    is one character, as the tokenizer sees it — and never the JSON encoding
-    the transport uses, where each of them grows and every part carries its
-    bookkeeping. That encoding priced a LaTeX-heavy conversation at about
-    twice its text (run ae07d945): segments the planner had fitted were
-    refused on their first retry. Binary content keeps the length of its
-    base64 transport form, as the encoding counted it.
+    Every string of the messages is counted unescaped — a quote, a backslash
+    or a line break is one character, as the tokenizer sees it — and never the
+    JSON encoding: that inflated a LaTeX-heavy conversation about twice (run
+    ae07d945). Binary content keeps the length of its base64 transport form.
+    This is a raw text size for callers that need one; the request-fit guard
+    and the compaction stack price a request with the harness estimate
+    (``estimate_context_tokens``), which anchors on the provider's own count.
+    Note that a serialized message repeats its instructions on every turn, so
+    this figure includes text the provider is sent once, not per message.
     """
     try:
         payload = ModelMessagesTypeAdapter.dump_python(list(messages))

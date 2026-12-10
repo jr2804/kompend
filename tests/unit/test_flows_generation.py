@@ -24,6 +24,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord, SqliteStepStore
 
+from kompend.agents.context import ContextCause, ContextOverflow, ContextSizes
 from kompend.agents.failure import EmptyAnswerError
 from kompend.compilation import GraphCompiler
 from kompend.compilation.flows.extraction.prompt import _estimate_history_tokens
@@ -118,6 +119,55 @@ class TestAgenticPassLoop:
             compiler.compile(_chunks())
 
         assert agent.run.call_count == 2
+
+
+class TestHistoryResetTail:
+    """A reset pass must not leave the segment tail without its debug hint."""
+
+    def test_a_history_overflow_reset_does_not_crash_the_tail(self) -> None:
+        compiler = _compiler()
+        agent = MagicMock()
+        overflow = ContextOverflow(
+            "history overflow",
+            cause=ContextCause.HISTORY,
+            sizes=ContextSizes(
+                window=64_000,
+                total=70_000,
+                pinned=1_000,
+                history=64_000,
+                payload=5_000,
+                largest=5_000,
+                message_count=4,
+            ),
+            agent_name="AgenticGenerationAgent",
+        )
+        agent.run.side_effect = [
+            overflow,
+            GenerationOutput(
+                pages=[
+                    GenerationPage(title="Listening Effort", content="The effort to understand speech.", provenance=["a.pdf"]),
+                    GenerationPage(title="attention", content="The selection of relevant input.", provenance=["a.pdf"]),
+                ],
+            ),
+        ]
+
+        with (
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+        ):
+            nodes, _slug_to_idx, _progress, _decision_report = generate_all_pages_agentic(
+                compiler,
+                [
+                    {"name": "Listening Effort", "kind": "concept", "importance": "high", "definition": "def"},
+                    {"name": "attention", "kind": "concept", "importance": "high", "definition": "def"},
+                ],
+                [[("a.pdf", "Source body text about attention. " * 20)]],
+                [],
+                pinned_facts=[],
+                known_titles=[],
+            )
+
+        assert agent.run.call_count >= 2
+        assert [node.title for node in nodes] == ["Listening Effort", "attention"]
 
 
 class TestModelSkipVerdict:

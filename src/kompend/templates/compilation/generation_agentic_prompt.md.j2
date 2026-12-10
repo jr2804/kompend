@@ -14,8 +14,10 @@ response_format: json_object
 
 Generate wiki pages for the concepts in this source segment.
 
-Use the **read_segment()** tool to load the source content, then
-use **fetch_concepts()** to retrieve concept batches (up to 10 per call).
+Use **read_segment(offset=0)** to load the first window of the source
+content; the reply names the next offset, so read the windows that cover
+the concepts you generate. Then use **fetch_concepts()** to retrieve
+concept batches (up to 10 per call).
 When a concept is central but this segment only touches it, **search_sources()**
 names the other sources of this compile that mention it and
 **read_source_window()** reads any of them in full.

@@ -342,25 +342,23 @@ class TestConfigDrivenDefaults:
         floor is clamped, and an agent without a config group sizes with the floor —
         never with a private ratio.
         """
-        messages = [ModelRequest(parts=[UserPromptPart(content="x" * 1000)])]
-        payload_chars = request_text_chars(messages)
-        assert payload_chars is not None
+        text = "x" * 1000
+        messages = [ModelRequest(parts=[UserPromptPart(content=text)])]
 
         clamped = self._agent(llm=LLMConfig(default_chars_per_token=8.0))._estimate_prompt_tokens(messages)
-        assert clamped == chars_to_tokens(payload_chars, chars_per_token=8.0)
-        assert clamped > payload_chars // 4
+        assert clamped == chars_to_tokens(len(text), chars_per_token=8.0)
+        assert clamped > len(text) // 4
 
         bare = self._agent()._estimate_prompt_tokens(messages)
-        assert bare == chars_to_tokens(payload_chars)
+        assert bare == chars_to_tokens(len(text))
 
     def test_prompt_estimate_uses_the_runs_measured_density(self) -> None:
         """A model that packs fewer characters per token is priced as it measures."""
         llm = LLMConfig(default_chars_per_token=2.5)
         tracker = UsageTracker()
         agent = self._agent(llm=llm, usage_tracker=tracker)
-        messages = [ModelRequest(parts=[UserPromptPart(content="x" * 1000)])]
-        payload_chars = request_text_chars(messages)
-        assert payload_chars is not None
+        text = "x" * 1000
+        messages = [ModelRequest(parts=[UserPromptPart(content=text)])]
         floor_estimate = agent._estimate_prompt_tokens(messages)
 
         for _ in range(llm.density_min_samples):
@@ -374,7 +372,7 @@ class TestConfigDrivenDefaults:
 
         measured = agent._estimate_prompt_tokens(messages)
         assert floor_estimate is not None
-        assert measured == chars_to_tokens(payload_chars, chars_per_token=1.68)
+        assert measured == chars_to_tokens(len(text), chars_per_token=1.68)
         assert measured > floor_estimate
 
     def test_prompt_estimate_counts_the_text_not_its_json_encoding(self) -> None:

@@ -147,11 +147,14 @@ merging and an optional iterative WiCER refinement loop.
   content is capped at `compile.llm.request_utilization` of usable. Every
   count uses the shared ratio in `kompend.core.text.density`, tightened by
   the run's own measured density wherever samples exist
-  (`calibrated_density_for`) — the planner and the request-fit guard must
-  not differ, and the guard measures what the planner sizes: the request's
-  unescaped text (`request_text_chars`), never its JSON encoding, which
-  priced a LaTeX-heavy conversation at about twice its characters (run
-  ae07d945). A threaded conversation travels on every request, so the
+  (`calibrated_density_for`) — the planner, the compaction stack and the
+  request-fit guard must not differ: the stack and the guard price a request
+  with the harness estimate (`estimate_context_tokens`), anchored on the
+  provider's own input count and priced with the run's calibrated density.
+  The guard does not count the serialized messages: that repeated the
+  instructions on every turn and counted metadata the provider never sees,
+  so it refused a request the compactor had measured as fitting (run
+  3c7c9c7a). A threaded conversation travels on every request, so the
   payload budget prices it with the shared history estimator
   (`_estimate_history_tokens`): incremental batches shrink by the thread
   (`_extract_payload_budget`), the generation guard adds a resumed transcript
@@ -161,6 +164,14 @@ merging and an optional iterative WiCER refinement loop.
   content is never cropped to fit. `two_phase` re-exports
   `context_safety_tokens` / `tokens_to_chars` / `chars_to_tokens` from the
   planner; do not define a second safety margin or conversion here.
+- **The generation source is paged, and a history overflow resets — not splits.**
+  `read_segment(offset)` serves `source_window_chars` (a third of the
+  request's content budget) and names the next offset; the source is never
+  pasted whole into the first request. A `history` or `tool_round` overflow
+  re-queues the same segment under a fresh transcript prefix and puts its
+  fetched-but-unpaged concepts back; only a payload overflow halves the
+  segment. The harness adds neither a second compaction stack nor a
+  truncating clamp — the configured base capability is the one stack.
 - **One account for the compile's LLM spend** (`two_phase/compiler.py`): the
   phase lines and the compile summary read the shared `UsageTracker`
   (`kompend.llm.usage`) that every agent of the run records into, and the

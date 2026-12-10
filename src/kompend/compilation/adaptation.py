@@ -33,6 +33,7 @@ class ShrinkOutcome(StrEnum):
     """What the shrink loop decided for a failed unit."""
 
     SPLIT = "split"  #: halves enqueued; the caller leaves its pass loop.
+    RESET = "reset"  #: the same unit is re-queued with a fresh conversation.
     DECLINED = "declined"  #: no split and no model verdict; the caller's logic stands.
     SKIP = "skip"  #: the decision model says stop retrying this unit.
     ABORT = "abort"  #: the decision model says fail loudly.

@@ -41,6 +41,7 @@ from kompend.agents.rlm import _DEFAULT_NODE_BUDGET, RLMCapability
 from kompend.core.config._configs import CompactionConfig, ContextManagerPreset, RlmConfig
 from kompend.core.templates import get_template_loader
 from kompend.llm.models import build_decision_model, build_model
+from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
 #: Summarizer doctrine, a project-overridable template resource (never inline
@@ -116,6 +117,7 @@ def resolve_context_capability(
     threshold, keep = _CONTEXT_PRESETS[preset]
     compaction = agent.compaction or CompactionConfig()
 
+    tokenizer = _request_tokenizer(agent)
     if preset is ContextManagerPreset.SLIDING:
         return build_sliding_compaction(
             context_window=agent.context_window,
@@ -123,6 +125,7 @@ def resolve_context_capability(
             keep_messages=keep,
             keep_tokens=compaction.keep_tokens,
             min_growth_tokens=compaction.min_growth_tokens,
+            tokenizer=tokenizer,
         )
 
     judge = _resolve_compaction_judge(compaction)
@@ -137,7 +140,26 @@ def resolve_context_capability(
         fallback_step_after=compaction.fallback_step_after,
         fallback_step_fraction=compaction.fallback_step_fraction,
         instructions=get_template_loader().render(_DOCTRINE_TEMPLATE),
+        tokenizer=tokenizer,
     )
+
+
+def _request_tokenizer(agent: ContextHost) -> Callable[[str], int]:
+    """Count text at the density the run has measured so far.
+
+    The compaction stack and the request-fit guard are two gates on the same
+    request; they must price it with one number. A fixed floor here let a
+    run whose measured density was denser than the floor grow its history
+    until the guard refused a prompt the compactor thought was small (run
+    ad1be27a). The density is read per call because it tightens as the run
+    collects usage samples; construction time would freeze the floor.
+    """
+
+    def count(text: str) -> int:
+        density = calibrated_density_for(agent.llm, agent.usage_tracker, agent.model_string) if agent.llm is not None else None
+        return chars_to_tokens(len(text), chars_per_token=density)
+
+    return count
 
 
 def _resolve_compaction_judge(compaction: CompactionConfig) -> Model | None:

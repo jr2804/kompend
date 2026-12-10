@@ -51,6 +51,10 @@ class ContextHost(Protocol):
     rlm_context_field: str
     #: Per-run token accounting; ``None`` in tests and dry runs.
     usage_tracker: UsageTracker | None
+    #: The resolved ``provider/model`` string; the density fit is keyed on it.
+    model_string: str
+    #: The ``compile.llm`` group carrying the density floor and sample bound.
+    llm: LLMConfig | None
 
     @property
     def compact_on_request(self) -> bool:

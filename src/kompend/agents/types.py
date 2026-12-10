@@ -82,6 +82,10 @@ class ToolGenerationDeps(BaseGenerationDeps):
     """
 
     source_content: str = ""
+    #: Characters served per ``read_segment()`` call. 0 serves the whole
+    #: segment; the generation flow sets a window so one tool result never
+    #: fills the request on its own.
+    source_window_chars: int = 0
     categories: str = ""  # rendered extra-category instructions
     concept_broker: ConceptBrokerProtocol | None = None
     known_titles_page_chars: int = 0

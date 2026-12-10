@@ -9,6 +9,7 @@ bounded by ``budget.segment_shrink_attempts``.
 from __future__ import annotations
 
 import logging
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -16,9 +17,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import kompend.compilation.flows.generation.segments as segments_module
+from kompend.agents.context.report import ContextCause
 from kompend.agents.failure import AgentFailureKind, EmptyAnswerError
 from kompend.compilation.adaptation import (
     AdaptationSignal,
+    ShrinkOutcome,
     plan_adaptation,
     split_concepts,
     split_sources,
@@ -40,6 +43,59 @@ CONCEPTS = [
     {"name": "Gamma", "kind": "concept"},
     {"name": "Delta", "kind": "concept"},
 ]
+
+
+class TestHistoryOverflow:
+    def test_a_history_overflow_resets_before_it_splits(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix="prefix", seg_idx=0, depth=0)
+
+        outcome = segments_module._shrink_and_requeue(
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            pending,
+            unit,
+            start_remaining=2,
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.CONTEXT_OVERFLOW,
+            err="history overflow",
+            cause=ContextCause.HISTORY,
+        )
+
+        assert outcome is ShrinkOutcome.RESET
+        assert len(pending) == 1
+        assert pending[0].seg_id == unit.seg_id
+        assert pending[0].segment == unit.segment
+        assert pending[0].run_prefix != unit.run_prefix
+        assert pending[0].depth == 1
+
+    def test_a_reset_puts_fetched_concepts_back(self) -> None:
+        """Concepts fetched in the aborted pass must survive the fresh transcript."""
+        broker = ConceptBroker(CONCEPTS, num_callers=1)
+        seg_id = ConceptBroker.caller_id(0)
+        broker.fetch(seg_id, 1)
+        coverage = MagicMock()
+        coverage.covered.return_value = False
+        unit = _SegmentUnit(label="seg", seg_id=seg_id, segment=[("a", "text")], run_prefix="prefix", seg_idx=0, depth=0)
+
+        outcome = segments_module._shrink_and_requeue(
+            broker,
+            coverage,
+            MagicMock(),
+            deque(),
+            unit,
+            start_remaining=len(CONCEPTS),
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.CONTEXT_OVERFLOW,
+            err="history overflow",
+            cause=ContextCause.HISTORY,
+        )
+
+        assert outcome is ShrinkOutcome.RESET
+        assert broker.remaining(seg_id) == len(CONCEPTS)
 
 
 class TestSignalEvidence:

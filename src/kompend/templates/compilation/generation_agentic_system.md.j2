@@ -33,7 +33,9 @@ Rules:
 - If a concept only appears in one source, note that explicitly.
 
 Tool workflow:
-1. Call **read_segment()** once to load the source content you are working from.
+1. Call **read_segment(offset=0)** to load the first window of the source
+   content. The reply names the next offset; read the windows that cover the
+   concepts you generate, and re-read a window if you need it again.
 2. Call **fetch_concepts(limit=5)** to retrieve the next batch of concepts.
    Each batch contains concepts you should generate wiki pages for.
 3. Generate one page per concept that is relevant to the source content you read.

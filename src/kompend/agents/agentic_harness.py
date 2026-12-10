@@ -80,7 +80,12 @@ class AgenticHarness:
     #: passes a :class:`~kompend.agents.vault_memory.DirectoryMemoryStore`
     #: rooted at the vault's agent-memory directory.
     memory_store: MemoryStore | None = None
+    #: Add the harness sliding-window compaction. A stage that already gets
+    #: the base tiered stack sets this to False; two stacks must not run.
     compaction: bool = True
+    #: Add the truncating oversized-message clamp. A stage whose tools are
+    #: windowed sets this to False; never crop a result that cannot be
+    #: re-read.
     clamp: bool = True
     #: Persistent step store for the StepPersistence capability. ``None``
     #: (default) disables persistence. When set, every ``Agent.run`` call

@@ -102,6 +102,7 @@ from pydantic_ai_harness.compaction import (
     TieredCompaction,
     estimate_context_tokens,
     estimate_message_tokens,
+    estimate_token_count,
     is_pinned,
     pin,
     resolve_context_window,
@@ -327,7 +328,7 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
         outcome = _escalate(outcome, trigger, self.tokenizer)
         _warn_if_still_over(outcome, trigger, self.tokenizer, label="Context compaction", window=window)
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Context compaction")
-        self._baseline_tokens = estimate_context_tokens(outcome.messages, self.tokenizer)
+        self._baseline_tokens = estimate_token_count(outcome.messages, self.tokenizer)
         return outcome.messages
 
     async def before_model_request(
@@ -361,10 +362,17 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
         return request_context
 
     def _gate_open(self, pinned: list[ModelMessage]) -> bool:
-        """Whether the context grew enough since the last pass through the gate."""
+        """Whether the context grew enough since the last pass through the gate.
+
+        The growth is raw message text, not the anchored estimate: a rewrite
+        moves the provider anchor the next response reports, so an anchored
+        baseline can sit above the re-anchored history and keep the gate shut
+        while new tool windows push the request past the window (run 3c7c9c7a).
+        Raw text has one basis before and after a rewrite.
+        """
         if self._baseline_tokens is None:
             return True
-        growth = estimate_context_tokens(pinned, self.tokenizer) - self._baseline_tokens
+        growth = estimate_token_count(pinned, self.tokenizer) - self._baseline_tokens
         if growth < self.min_growth_tokens:
             logger.debug(
                 "Compaction skipped: context grew %d token(s) since the last pass (< %d)",
@@ -424,7 +432,8 @@ class _UsableRelevanceCompaction(RelevanceCompaction[AgentDepsT]):
             self.judge_context_tokens = min(self.judge_context_tokens, _harness_tokens(usable // _JUDGE_CONTEXT_SHARE))
         summarizer = self.summarizer
         if isinstance(summarizer, _LoggedSummarizingCompaction):
-            static = conservative_tokens(summarizer.summary_prompt) + conservative_tokens(summarizer.instructions)
+            count = summarizer.tokenizer or conservative_tokens
+            static = count(summarizer.summary_prompt) + count(summarizer.instructions)
             available = usable_window_tokens(summarizer.window_for()) - static
             self.summary_input_tokens = min(self.summary_input_tokens, max(1, available))
 
@@ -488,10 +497,11 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
       no-op warning fires once per streak and the still-over line once per
       distinct ``(kept, largest)`` pair; repeats drop to debug.
 
-    Every count this class compares comes from ``conservative_tokens``, so
-    the trigger, the recorded figures and ``keep_tokens`` all speak the same
-    (measured, pessimistic) density instead of the harness's four
-    characters-per-token default.
+    Every count this class compares comes from the one tokenizer it was
+    built with - ``conservative_tokens`` by default, or the run's
+    calibrated density when the caller supplies it - so the trigger, the
+    recorded figures and ``keep_tokens`` all speak the same density
+    instead of the harness's four characters-per-token default.
 
     ``min_growth_tokens`` gates repeats exactly as in
     ``GrowthGatedCompaction``: a trim normally lands the history far below
@@ -526,11 +536,11 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
         # to the trim would misname the mechanism, and a clamp-only pass — where
         # the trim itself reclaimed nothing — must still hit the warning below.
         trim_from = len(before.messages)
-        before_tokens = estimate_context_tokens(before.messages, self.tokenizer)
+        before_tokens = estimate_token_count(before.messages, self.tokenizer)
         compacted = await super().compact(before.messages, ctx)
         outcome = _clamp_oversized(compacted, trigger, self.tokenizer, cap).merged_with(before)
         compacted = outcome.messages
-        after_tokens = estimate_context_tokens(compacted, self.tokenizer)
+        after_tokens = estimate_token_count(compacted, self.tokenizer)
         dropped = trim_from - len(compacted)
         if dropped > 0:
             # Only an effective trim moves the baseline: a no-op trim rewrote
@@ -592,10 +602,11 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
         over_messages = self.max_messages is not None and len(pinned) > self.max_messages
         if tokens <= trigger and not over_messages:
             return request_context
-        if self._baseline_tokens is not None and tokens - self._baseline_tokens < self.min_growth_tokens:
+        growth = estimate_token_count(pinned, self.tokenizer) - (self._baseline_tokens or 0)
+        if self._baseline_tokens is not None and growth < self.min_growth_tokens:
             logger.debug(
                 "Sliding-window trim skipped: history grew %d token(s) since the last trim (< %d)",
-                tokens - self._baseline_tokens,
+                growth,
                 self.min_growth_tokens,
             )
             return request_context
@@ -856,7 +867,8 @@ class _LoggedSummarizingCompaction(SummarizingCompaction):
         """
         window = self._request_window(ctx)
         budget = usable_window_tokens(window)
-        tokens = estimate_context_tokens(messages, self.tokenizer) + conservative_tokens(self.summary_prompt) + conservative_tokens(self.instructions)
+        count = self.tokenizer or conservative_tokens
+        tokens = estimate_context_tokens(messages, count) + count(self.summary_prompt) + count(self.instructions)
         if tokens <= budget:
             return None
         return (
@@ -979,6 +991,7 @@ def build_fallback_compaction(
     fallback_step_after: int | None = None,
     fallback_step_fraction: float | None = None,
     instructions: str | None = None,
+    tokenizer: Callable[[str], int] | None = None,
 ) -> FallbackCompaction:
     """Build the rank-based, tiered compaction capability kompend attaches.
 
@@ -1023,25 +1036,27 @@ def build_fallback_compaction(
     instructions:
         The summarizer's doctrine; ``None`` keeps the harness default.
     """
+    count = tokenizer or conservative_tokens
     summarizer = build_summarizing_compaction(
         context_window=context_window,
         compress_threshold=compress_threshold,
         keep_messages=keep_messages,
         model=model,
         instructions=instructions,
+        tokenizer=count,
     )
     tiers: list[CompactionStrategy[Any]] = [
         ClearToolResults(
             max_fraction=compress_threshold,
             context_window=context_window,
             keep_pairs=_CLEAR_KEEP_PAIRS,
-            tokenizer=conservative_tokens,
+            tokenizer=count,
         ),
         DeduplicateFileReads(
             file_key=_file_key,
             max_fraction=compress_threshold,
             context_window=context_window,
-            tokenizer=conservative_tokens,
+            tokenizer=count,
         ),
     ]
     if judge is not None:
@@ -1053,7 +1068,7 @@ def build_fallback_compaction(
                 target_fraction=compress_threshold,
                 context_window=context_window,
                 keep_tokens=keep_tokens if keep_tokens is not None else _DEFAULT_KEEP_TOKENS,
-                tokenizer=conservative_tokens,
+                tokenizer=count,
             ),
         )
     tiers.append(summarizer)
@@ -1062,10 +1077,10 @@ def build_fallback_compaction(
             tiers=tiers,
             target_fraction=compress_threshold,
             context_window=context_window,
-            tokenizer=conservative_tokens,
+            tokenizer=count,
         ),
         min_growth_tokens=min_growth_tokens if min_growth_tokens is not None else _DEFAULT_MIN_GROWTH_TOKENS,
-        tokenizer=conservative_tokens,
+        tokenizer=count,
     )
     window = context_window or DEFAULT_CONTEXT_WINDOW
     capability = _PinningFallbackCompaction(
@@ -1075,13 +1090,13 @@ def build_fallback_compaction(
                 max_fraction=compress_threshold,
                 context_window=context_window,
                 keep_tokens=int(usable_window_tokens(window) * compress_threshold * _FALLBACK_KEEP_SHARE),
-                tokenizer=conservative_tokens,
+                tokenizer=count,
             ),
         ],
         fallback_on=(UnexpectedModelBehavior,),
         max_fraction=compress_threshold,
         context_window=context_window,
-        tokenizer=conservative_tokens,
+        tokenizer=count,
         fallback_step_after=fallback_step_after if fallback_step_after is not None else _FALLBACK_STEP_AFTER,
         fallback_step_fraction=fallback_step_fraction if fallback_step_fraction is not None else _FALLBACK_STEP_FRACTION,
     )
@@ -1096,14 +1111,17 @@ def build_sliding_compaction(
     keep_messages: int,
     keep_tokens: int | None = None,
     min_growth_tokens: int | None = None,
+    tokenizer: Callable[[str], int] | None = None,
 ) -> SlidingWindowCompaction:
     """Build the zero-cost ``sliding`` preset: a token-triggered trim.
 
     The trim keeps *message content* tokens, never a message count alone, and
     is gated so a history the tail cannot shrink is not re-trimmed on every
     request (see ``_GuardedSlidingCompaction``). Every trigger, tail and log
-    figure it reports is counted with ``conservative_tokens``, kompend's
-    measured density floor, never the harness's four-chars-per-token default.
+    figure it reports is counted with the supplied tokenizer, kompend's
+    measured density floor by default, never the harness's four-chars-per-token
+    default; the request-fit guard passes the run's calibrated density so
+    the trim fires at the same price.
 
     Parameters
     ----------
@@ -1126,7 +1144,12 @@ def build_sliding_compaction(
     min_growth_tokens:
         Token growth that re-arms the trim
         (``CompactionConfig.min_growth_tokens``).
+    tokenizer:
+        The one counter every trigger, tail and logged figure uses. ``None``
+        keeps kompend's measured density floor; the request-fit guard passes
+        the run's calibrated density so the trim fires at the same price.
     """
+    count = tokenizer or conservative_tokens
     window = context_window or DEFAULT_CONTEXT_WINDOW
     headroom = int(usable_window_tokens(window) * compress_threshold * _FALLBACK_KEEP_SHARE)
     tail = min(keep_tokens, headroom) if keep_tokens else 0
@@ -1137,7 +1160,7 @@ def build_sliding_compaction(
         keep_messages=keep_messages,
         keep_tokens=tail or None,
         min_growth_tokens=min_growth_tokens if min_growth_tokens is not None else _DEFAULT_MIN_GROWTH_TOKENS,
-        tokenizer=conservative_tokens,
+        tokenizer=count,
     )
 
 
@@ -1166,6 +1189,7 @@ def build_summarizing_compaction(
     keep_messages: int,
     model: Any = None,
     instructions: str | None = None,
+    tokenizer: Callable[[str], int] | None = None,
 ) -> SummarizingCompaction:
     """Build the LLM compaction capability from kompend's config values.
 
@@ -1184,14 +1208,18 @@ def build_summarizing_compaction(
     instructions:
         Doctrine for the summarizer agent; ``None`` keeps the harness
         default. kompend passes the rendered ``compaction/doctrine.md.j2``.
+    tokenizer:
+        The counter the summary's own trigger and input-fit bound use.
+        ``None`` keeps kompend's measured density floor.
     """
+    count = tokenizer or conservative_tokens
     if instructions is None:
         return _LoggedSummarizingCompaction(
             model=model,
             max_fraction=compress_threshold,
             keep_messages=keep_messages,
             context_window=context_window,
-            tokenizer=conservative_tokens,
+            tokenizer=count,
         )
     return _LoggedSummarizingCompaction(
         model=model,
@@ -1199,7 +1227,7 @@ def build_summarizing_compaction(
         keep_messages=keep_messages,
         context_window=context_window,
         instructions=instructions,
-        tokenizer=conservative_tokens,
+        tokenizer=count,
     )
 
 

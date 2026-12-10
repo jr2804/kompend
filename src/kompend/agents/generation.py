@@ -69,9 +69,10 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
     It uses :class:`~kompend.agents.deps.ToolGenerationDeps` and the
     ``generation_agentic_*`` template pair.
 
-    The agent is equipped with:
-    - ``SlidingWindowCompaction`` — keeps history bounded
-    - ``ClampOversizedMessages`` — prevents runaway tool outputs
+    History is managed by the configured base context capability (the one
+    tiered compaction stack); the harness does not add a second one. The
+    segment source is served by ``read_segment`` in windows, and tool
+    results are rehydratable, so no truncating clamp is needed.
     """
 
     spec: ClassVar[AgentSpec | None] = SPEC
@@ -116,10 +117,12 @@ def make_agentic_generation_agent(
 ) -> AgenticGenerationAgent:
     """Factory for :class:`AgenticGenerationAgent` with harness capabilities.
 
-    Injects standard agentic capabilities via :class:`AgenticHarness`
-    (``SlidingWindowCompaction`` + ``ClampOversizedMessages``; the generation
-    flow runs without cross-segment memory) and registers the
-    ``read_segment()`` / ``fetch_concepts()`` / ``list_known_titles()`` tools.
+    Injects the standard agentic capabilities via :class:`AgenticHarness`
+    (step persistence, conversation search and reminders; the generation flow
+    runs without cross-segment memory) and registers the ``read_segment()`` /
+    ``fetch_concepts()`` / ``list_known_titles()`` tools. Compaction and the
+    truncating clamp are left to the base context capability, so exactly one
+    stack manages the history.
 
     With *step_store*, every run is persisted (``StepPersistence``) and the
     agent gains ``search_conversation_history`` over its own persisted
@@ -141,6 +144,11 @@ def make_agentic_generation_agent(
         search_history=step_store is not None,
         reminder_content=reminder or None,
         reminder_interval=_REMINDER_INTERVAL,
+        # One compaction stack: the configured tiered capability from the
+        # base. The harness sliding window and its truncating clamp must not
+        # run beside it.
+        compaction=False,
+        clamp=False,
     )
     return build_session_agent(
         AgenticGenerationAgent,

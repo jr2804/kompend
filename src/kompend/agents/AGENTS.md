@@ -44,7 +44,7 @@ surface, so importers never name a submodule:
 | `factory.py` | shared agent construction: `build_harness` and `build_session_agent` (used by every agent factory) |
 | `base/spec.py` | `AgentSpec` (data-only agent definition), `agent_class()`, `install_hooks()` and `build_agent()`; the agent modules' `SPEC` constants are the definitions |
 | `base/deps.py` | `AgentDeps` protocol, `ResultT`/`DepsT` typevars, `resolve_retry_budget()`, the `UNSET_*` sentinels |
-| `base/models.py` | top-level model assembly (failover chain), output-ceiling arithmetic, the request-fit text measure (`request_text_chars`, `estimate_prompt_tokens`) and the streamed-response repair hook (`make_response_repair_hook`) |
+| `base/models.py` | top-level model assembly (failover chain), output-ceiling arithmetic, the request-fit price (`estimate_prompt_tokens`, the harness estimate compaction uses) plus the raw text measure (`request_text_chars`), and the streamed-response repair hook (`make_response_repair_hook`) |
 | `base/context.py` | context-manager and RLM capability assembly, judge resolution, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
 | `base/retries.py` | pre-send input-fit gate (with `base/input_fit.py`, which prices every request of a run - a retry carries the failed answer), transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
@@ -65,7 +65,13 @@ only when the next request shrinks; a non-shrinking action is terminal.
 
 The governor is **composed**: a service plus a pydantic-ai capability
 adapter. Agents do not inherit it; a new stage declares a contract and must
-not add a second compaction stack or a truncating clamp. A tool result that
+not add a second compaction stack or a truncating clamp. The stack and the
+request-fit guard price a request with the same estimator
+(`estimate_context_tokens`, anchored on provider usage) and the same
+tokenizer — the run's calibrated density, re-read on every request — so a
+compaction trigger cannot lag behind the guard that refuses the same prompt.
+The growth gate is measured in raw message text, not the anchored estimate,
+so a rewrite cannot invert its basis. A tool result that
 may be needed later is served in windows and marked rehydratable, never
 cropped.
 

@@ -138,6 +138,11 @@ Contracts:
 
 Stages that size a request use this planner, never their own arithmetic
 (extraction batching, generation segments, references, section digest, probes).
+The base compaction stack and the request-fit guard price a request with the
+same harness estimate (`estimate_context_tokens`, anchored on provider usage)
+and the same calibrated tokenizer, so the trigger cannot lag behind the gate
+that refuses the same prompt. The stack's growth gate uses raw message text,
+so a compaction rewrite cannot invert its basis.
 `kompend.agents.context.ContextGovernor` composes the budget with the stage's
 `ContextContract`: it prices payload + history + pinned share, names the cause
 (`payload`, `history`, `pinned`, `tool_round`, `fixed_overhead`) and applies the

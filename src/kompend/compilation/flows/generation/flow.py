@@ -79,7 +79,7 @@ from kompend.core.utils.exceptions import (
 )
 from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.decision import DecisionState, ErrorAction
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens
+from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens, tokens_to_chars
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
 
 logger = get_logger(__name__)
@@ -619,6 +619,17 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         logger.info("TwoPhase: agentic %s", seg_label)
 
         content_block = "\n\n".join(f"### {label}\n{content}" for label, content in segment)
+        effective_budget = budget or _agentic_budget(
+            compiler,
+            known_titles_prompt or [],
+            known_titles_page_chars,
+            list(pinned_facts),
+        )
+        window_cpt = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
+        # One tool result is a third of the request's content budget: three
+        # windows cover a segment sized by the same budget, and the fixed
+        # prompt, answer reserve and one more tool round still fit.
+        source_window_chars = tokens_to_chars(max(1, effective_budget.content_tokens // 3), chars_per_token=window_cpt)
 
         agent = make_agentic_generation_agent(
             model_string=compiler._model or "",
@@ -636,6 +647,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
 
         deps = ToolGenerationDeps(
             source_content=content_block,
+            source_window_chars=source_window_chars,
             source_id=seg_id,
             pinned_facts=pinned_facts,
             categories=categories,
@@ -688,12 +700,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 seg_label,
                 _resumed_history_tokens,
             )
-        segment_budget = budget or _agentic_budget(
-            compiler,
-            known_titles_prompt or [],
-            known_titles_page_chars,
-            list(pinned_facts),
-        )
+        segment_budget = effective_budget
         try:
             segment_budget.require(
                 _priced_tokens,
@@ -720,10 +727,14 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 max_splits=max_splits,
                 kind=AgentFailureKind.CONTEXT_OVERFLOW,
                 err=str(exc),
+                cause=getattr(exc, "cause", None),
             )
-            if outcome is ShrinkOutcome.SPLIT:
+            if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
                 continue
             raise
+        # The debug hint of the pass that ended the segment. A reset or split
+        # breaks out before the assignment below, so it must exist up front.
+        debug_file = None
         while broker.remaining(seg_id) > 0 and passes < cap:
             # One pass = one agent run. The agent base owns the whole-request
             # retry policy (``compile.llm.transient_retries``), so a transient
@@ -770,9 +781,10 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     max_splits=max_splits,
                     kind=AgentFailureKind.CONTEXT_OVERFLOW,
                     err=str(exc),
+                    cause=getattr(exc, "cause", None),
                 )
-                if outcome is ShrinkOutcome.SPLIT:
-                    last_verdict = "split"
+                if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
+                    last_verdict = "reset" if outcome is ShrinkOutcome.RESET else "split"
                     gen_output = None
                     break
                 if outcome is ShrinkOutcome.ABORT:
@@ -816,9 +828,10 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     max_splits=max_splits,
                     kind=kind,
                     err=str(exc),
+                    cause=getattr(exc, "cause", None),
                 )
-                if outcome is ShrinkOutcome.SPLIT:
-                    last_verdict = "split"
+                if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
+                    last_verdict = "reset" if outcome is ShrinkOutcome.RESET else "split"
                     break
                 if outcome is ShrinkOutcome.ABORT:
                     raise LLMOutputError(f"Agentic generation aborted for '{seg_id}': {exc}") from exc
@@ -874,9 +887,10 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     max_splits=max_splits,
                     kind=kind,
                     err=str(exc),
+                    cause=getattr(exc, "cause", None),
                 )
-                if outcome is ShrinkOutcome.SPLIT:
-                    last_verdict = "split"
+                if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
+                    last_verdict = "reset" if outcome is ShrinkOutcome.RESET else "split"
                     break
                 if outcome is ShrinkOutcome.ABORT:
                     raise LLMOutputError(f"Agentic generation aborted for '{seg_id}': {exc}") from exc
@@ -959,6 +973,13 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 gen_progress_total,
                 generation_detail(running, gen_progress_total, seg_progress, start_remaining, rate=rate_s),
             )
+
+        # A reset or a split replaced this unit in `pending`: the replacement
+        # owns the segment content and the concept pool. Falling through here
+        # would read the parent's still-uncovered concepts as a hole - or,
+        # with no page yet, fail the run - before the replacement ever runs.
+        if last_verdict in ("reset", "split"):
+            continue
 
         # Credit the segment with the pages actually produced, not the
         # broker share (which assumes full coverage and would over-credit

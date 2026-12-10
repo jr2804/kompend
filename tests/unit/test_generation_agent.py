@@ -6,8 +6,15 @@ generation deps and page-kind helpers. No LLM is contacted.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import cast
+
+from pydantic_ai import RunContext
+
 from kompend.agents.generation import make_agentic_generation_agent
+from kompend.agents.types import ToolGenerationDeps
 from kompend.compilation.flows.generation import _allowed_kind, _categories_block, _resolve_page_kind
+from kompend.compilation.gen_tools import read_segment
 from kompend.compilation.schema import GenerationPage
 
 
@@ -29,6 +36,39 @@ class TestGenerationAgentConstruction:
             "read_source_window",
             "search_sources",
         ]
+
+
+class TestOneCompactionStack:
+    def test_the_harness_adds_no_second_stack_or_clamp(self) -> None:
+        agent = make_agentic_generation_agent(model_string="ollama/gpt-oss:20b", context_window=8192)
+        names = {type(capability).__name__ for capability in agent.extra_capabilities}
+
+        assert "SlidingWindowCompaction" not in names
+        assert "ClampOversizedMessages" not in names
+
+
+class TestReadSegmentWindow:
+    async def test_windows_page_through_the_whole_segment(self) -> None:
+        text = "0123456789" * 9
+        deps = ToolGenerationDeps(source_content=text, source_id="seg", source_window_chars=30)
+        ctx = cast("RunContext[ToolGenerationDeps]", SimpleNamespace(deps=deps))
+
+        first = await read_segment(ctx)
+        assert first.startswith(text[:30])
+        assert "offset=30" in first
+
+        second = await read_segment(ctx, offset=30)
+        assert "offset=60" in second
+
+        third = await read_segment(ctx, offset=60)
+        assert "offset=" not in third
+        assert third == text[60:90]
+
+    async def test_zero_window_serves_the_whole_segment(self) -> None:
+        deps = ToolGenerationDeps(source_content="small", source_id="seg", source_window_chars=0)
+
+        ctx = cast("RunContext[ToolGenerationDeps]", SimpleNamespace(deps=deps))
+        assert await read_segment(ctx) == "small"
 
 
 class TestPageKinds:

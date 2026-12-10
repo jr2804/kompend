@@ -532,6 +532,79 @@ class TestConservativeDensity:
 
         assert estimated == 40_500 + conservative_tokens("y" * 5_000)
 
+    def test_an_explicit_tokenizer_reaches_every_strategy(self) -> None:
+        """The guard and the compactor must price a request with one number."""
+
+        def calibrated(text: str) -> int:
+            return len(text)
+
+        sliding = build_sliding_compaction(
+            context_window=64_000,
+            compress_threshold=_SLIDING_COMPRESS_THRESHOLD,
+            keep_messages=_SLIDING_KEEP_MESSAGES,
+            tokenizer=calibrated,
+        )
+        fallback = build_fallback_compaction(
+            context_window=64_000,
+            compress_threshold=0.9,
+            keep_messages=5,
+            judge=TestModel(),
+            tokenizer=calibrated,
+        )
+
+        assert sliding.tokenizer is calibrated
+        gated = fallback.fallback_chain[0]
+        assert isinstance(gated, GrowthGatedCompaction)
+        assert gated.tokenizer is calibrated
+        assert all(cast("Any", tier).tokenizer is calibrated for tier in gated.strategy.tiers)
+        assert cast("Any", fallback.fallback_chain[1]).tokenizer is calibrated
+
+    async def test_a_calibrated_density_compacts_where_the_floor_would_not(self) -> None:
+        """The anchored count alone kept a history the guard then refused.
+
+        The provider anchor (30 000 tokens) plus a 24 000-char tool tail is
+        39 600 tokens at the floor, below the 45 619-token trigger, so the
+        stack left eight read windows in place; the request-fit guard, using
+        the calibrated density, priced the same tail above the window and
+        refused it. The explicit tokenizer makes the cheap clear fire.
+        """
+
+        def dense(text: str) -> int:
+            return max(1, int(len(text) / 1.2))
+
+        messages: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart(content="the task")]),
+            ModelResponse(
+                parts=[TextPart(content="an answer")],
+                usage=RequestUsage(input_tokens=30_000, output_tokens=100),
+            ),
+        ]
+        for index in range(8):
+            call_id = f"call-{index}"
+            messages.append(
+                ModelResponse(parts=[ToolCallPart(tool_name="read_segment", args={"offset": index}, tool_call_id=call_id)]),
+            )
+            messages.append(ModelRequest(parts=[ToolReturnPart(tool_name="read_segment", content="x" * 3_000, tool_call_id=call_id)]))
+
+        floor = build_fallback_compaction(context_window=64_000, compress_threshold=0.9, keep_messages=0)
+        floor_ctx = _ctx()
+        floor_ctx.messages[:] = list(messages)
+        await floor.before_model_request(floor_ctx, _request_context(list(floor_ctx.messages)))
+        assert not _cleared_returns(floor_ctx.messages)
+
+        calibrated = build_fallback_compaction(
+            context_window=64_000,
+            compress_threshold=0.9,
+            keep_messages=0,
+            tokenizer=dense,
+        )
+        ctx = _ctx()
+        ctx.messages[:] = list(messages)
+        await calibrated.before_model_request(ctx, _request_context(list(ctx.messages)))
+
+        assert len(_cleared_returns(ctx.messages)) == 3
+        assert _return_chars(ctx.messages) < _return_chars(messages)
+
     async def test_a_trim_that_still_exceeds_the_trigger_says_so(self, caplog: pytest.LogCaptureFixture) -> None:
         """A part the clamp may not drop — half a tool pair — still warns.
 
@@ -1870,6 +1943,9 @@ class _StubAgent:
     context_manager = ContextManagerPreset.DEFAULT
     context_window: int | None = 8192
     compaction = CompactionConfig()
+    llm = None
+    model_string = "ollama/test-model"
+    usage_tracker = None
 
 
 def _text(part: UserPromptPart) -> str:
@@ -1934,6 +2010,28 @@ def _heavy_history(*, messages: int, chars_per_message: int) -> list[ModelMessag
         history.append(ModelResponse(parts=[TextPart(content=f"turn {index} {padding}")]))
         history.append(ModelRequest(parts=[UserPromptPart(content=f"next unit {index} {padding}")]))
     return history
+
+
+def _cleared_returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
+    """Tool returns the cheap compaction tier replaced with its marker."""
+    return [
+        part
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart) and part.content == "[tool result cleared]"
+    ]
+
+
+def _return_chars(messages: list[ModelMessage]) -> int:
+    """Characters the tool returns still carry."""
+    return sum(
+        len(part.content)
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart) and isinstance(part.content, str)
+    )
 
 
 def _joined_chars(messages: list[ModelMessage]) -> str:

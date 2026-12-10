@@ -3,7 +3,7 @@
 Provides ``build_gen_tools()`` which returns the tools an agentic
 generation agent needs:
 
-- ``read_segment()`` — returns the full source segment content on demand.
+- ``read_segment(offset)`` — returns one window of the source segment content on demand.
 - ``search_sources(query)`` — names the sources of this run that mention a
   query, with the offset of the match inside each one.
 - ``read_source_window(stem, offset)`` — serves any source in windows that
@@ -47,16 +47,44 @@ def build_gen_tools() -> list[Tool[ToolGenerationDeps]]:
     ]
 
 
-async def read_segment(ctx: RunContext[ToolGenerationDeps]) -> str:
-    """Return the full source segment content.
+async def read_segment(ctx: RunContext[ToolGenerationDeps], offset: int = 0) -> str:
+    """Return one window of the source segment content.
 
     Args:
         ctx: Runtime context providing the source content via deps.
+        offset: Character offset to start the window at; omit for the first.
 
-    Call this once at the start of your work to load the source content
-    you'll generate pages from.
+    The segment is longer than one request may carry, so it is served in
+    windows: the reply names the next offset. Read the windows you need;
+    the full text stays reachable, nothing is dropped.
     """
-    return ctx.deps.source_content
+    text = ctx.deps.source_content
+    limit = ctx.deps.source_window_chars
+    if limit <= 0 or len(text) <= limit:
+        return text
+    start = max(0, offset)
+    if start >= len(text):
+        return ""
+    window = text[start : start + limit]
+    # Carry the nearest source heading so a later window still says which
+    # source it belongs to; the heading is not counted in the offset.
+    heading = _segment_heading(text, start)
+    body = f"{heading}\n{window}" if heading else window
+    next_offset = start + len(window)
+    if next_offset >= len(text):
+        return body
+    return f"{body}\n\n[end of window — {next_offset} of {len(text)} characters read; call read_segment(offset={next_offset}) for the rest]"
+
+
+def _segment_heading(text: str, start: int) -> str:
+    """The nearest ``### source`` line before *start*, or an empty string."""
+    if start <= 0:
+        return ""
+    index = text.rfind("### ", 0, start)
+    if index < 0:
+        return ""
+    end = text.find("\n", index)
+    return text[index:end] if end >= 0 else ""
 
 
 async def search_sources(
