@@ -17,7 +17,7 @@ selection, query classification, budget management, and tag filtering.
 | Module | Contents |
 |--------|----------|
 | ``retriever.py`` | Search entry point: ``HybridRetriever`` (vector-store-backed, server-side filters), ``KeywordRetriever`` (store-less); re-exports the public names of ``retrieval/`` |
-| ``retrieval/`` | Retrieval stages: ``results.py`` (``SearchResult``/``SynthesisResult``/``Citation`` shapes), ``vector.py`` (the one store call, hit decoders), ``assemble.py`` (hit → result, snippets, figures), ``rank.py`` (keyword scoring, graph expansion, store-less filter predicates), ``synthesis.py`` (context formatting, LLM call) |
+| ``retrieval/`` | Retrieval stages: ``results.py`` (``SearchResult``/``SynthesisResult``/``Citation`` shapes), ``vector.py`` (the one store call, hit decoders), ``assemble.py`` (hit → result, snippets, figures), ``rank.py`` (keyword scoring, graph expansion, store-less filter predicates), ``synthesis.py`` (budgeted context formatting, LLM call) |
 | ``filters.py`` | ``matches_tag_filter`` / ``matches_attr_filter`` — canonical tag/attribute predicates |
 | ``adaptive_retriever.py`` | ``AdaptiveRetriever`` — multi-strategy retriever with auto-selection |
 | ``classifier.py`` | ``classify`` → ``ClassificationResult`` — is the message knowledge, greeting, gratitude, help or off-topic? Regex rules answer the obvious cases for free; the optional ``decision`` sidecar (``[decision]``) classifies only the queries the rules leave as knowledge |
@@ -27,6 +27,11 @@ selection, query classification, budget management, and tag filtering.
 
 ## Rules
 
+- **The first query turn is a window, not the corpus.** With a retriever,
+  `synthesize_results` caps the inlined page bodies at the planned content
+  budget and names the rest for `read_page`; without a retriever there is no
+  page tool, so every body stays inline. The query session keeps the rest of
+  the window for history, tool results and its answer.
 - **The bibliography list is ranked lexically, and it is not a second result
   list.** ``search_bibliography`` scores each stored entry's own text with
   BM25 and omits entries that share no term with the query — an unrelated

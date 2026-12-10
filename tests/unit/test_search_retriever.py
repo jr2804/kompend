@@ -290,6 +290,56 @@ class TestPageFigures:
         )
 
 
+class TestSynthesizeContextBudget:
+    """The first query turn is a window; tools serve the pages beyond it."""
+
+    def test_a_page_beyond_the_upfront_budget_is_left_to_read_page(self) -> None:
+        agent = MagicMock()
+        agent.run.return_value = "answer"
+        result = SearchResult(
+            article_id="long",
+            title="Long",
+            content="x" * 20_000,
+            snippet="snip",
+            score=1.0,
+        )
+
+        synthesize_results(
+            "q",
+            [result],
+            model="m",
+            query_agent=agent,
+            retriever=MagicMock(),
+            context_window=1_000,
+        )
+
+        deps = agent.run.call_args.args[0]
+        assert "x" * 1_000 not in deps.context
+        assert "read_page(article_id='long')" in deps.context
+
+    def test_without_tools_the_whole_body_stays_inline(self) -> None:
+        agent = MagicMock()
+        agent.run.return_value = "answer"
+        result = SearchResult(
+            article_id="long",
+            title="Long",
+            content="x" * 20_000,
+            snippet="snip",
+            score=1.0,
+        )
+
+        synthesize_results(
+            "q",
+            [result],
+            model="m",
+            query_agent=agent,
+            context_window=1_000,
+        )
+
+        deps = agent.run.call_args.args[0]
+        assert "x" * 19_000 in deps.context
+
+
 class TestSynthesisDefaults:
     """Parameter defaults must track the typed config, not re-declare it."""
 
