@@ -53,6 +53,7 @@ from kompend.agents.context_manager import (
     _per_message_cap,  # noqa: PLC2701
     _pin_first_user_turn,  # noqa: PLC2701
     _PinningFallbackCompaction,  # noqa: PLC2701
+    _restore_protected_results,  # noqa: PLC2701
     _tiered_target,  # noqa: PLC2701
     _UsableRelevanceCompaction,  # noqa: PLC2701
     build_fallback_compaction,
@@ -189,6 +190,84 @@ class TestUsableWindowBudget:
         await capability.before_model_request(ctx, _request_context(list(ctx.messages)))
 
         assert not calls
+
+
+class TestProtectedWorkingSet:
+    """A stage's working set survives a fold, but only what it cannot re-fetch.
+
+    Run ddbe3efc: the generation concept batch was fetched in the first step,
+    the summarizer folded it away around step 30, and the model spent the
+    rest of the pass re-reading the segment until its request budget died
+    with no page written. Run c34f72d5 then showed the other half of the
+    rule: restoring the *windows* too kept the history at 47-56k against a
+    45.6k trigger, and the escalation deleted the summary 15 times in one
+    39-minute pass.
+    """
+
+    def test_a_folded_batch_comes_back_after_the_task(self) -> None:
+        original = _working_set_history()
+        compacted = [original[0], ModelResponse(parts=[TextPart(content="summary of the earlier turns")])]
+
+        restored = _restore_protected_results(original, compacted, frozenset({"fetch_concepts", "read_segment"}))
+
+        assert [part.tool_name for message in restored for part in message.parts if isinstance(part, ToolCallPart)] == ["fetch_concepts"]
+        assert [part.tool_name for message in restored for part in message.parts if isinstance(part, ToolReturnPart)] == ["fetch_concepts"]
+        assert restored[0] is original[0], "the task assignment stays first"
+        assert isinstance(restored[1], ModelResponse)
+        assert isinstance(restored[2], ModelRequest), "the return follows its call"
+
+    def test_an_idempotent_read_is_not_restored(self) -> None:
+        """The model can re-issue read_segment(offset), so a fold may drop it."""
+        original = _working_set_history()
+        compacted = [original[0]]
+
+        restored = _restore_protected_results(original, compacted, frozenset({"fetch_concepts", "read_segment"}))
+
+        assert [part.tool_name for message in restored for part in message.parts if isinstance(part, ToolCallPart)] == ["fetch_concepts"]
+
+    def test_a_surviving_pair_is_not_duplicated(self) -> None:
+        original = _working_set_history()
+        compacted = [original[0], original[1], original[2]]
+
+        assert _restore_protected_results(original, compacted, frozenset({"fetch_concepts"})) == compacted
+
+    def test_nothing_is_restored_without_protected_tools(self) -> None:
+        original = _working_set_history()
+        compacted = [original[0]]
+
+        assert _restore_protected_results(original, compacted, frozenset()) == compacted
+
+    async def test_the_capability_puts_the_batch_back_after_a_fold(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        capability = build_fallback_compaction(
+            context_window=64_000,
+            compress_threshold=0.9,
+            keep_messages=0,
+            protected_tools=frozenset({"fetch_concepts", "read_segment"}),
+        )
+        original = _working_set_history(chars=150_000)
+
+        async def _fold(messages: list[ModelMessage], ctx: RunContext[object]) -> list[ModelMessage]:
+            return [messages[0]]
+
+        monkeypatch.setattr(capability, "_run_chain", _fold)
+        ctx = _ctx()
+        ctx.messages[:] = original
+
+        await capability.before_model_request(ctx, _request_context(list(ctx.messages)))
+
+        assert [part.tool_name for message in ctx.messages for part in message.parts if isinstance(part, ToolCallPart)] == ["fetch_concepts"]
+        assert len(ctx.messages) == 3, "task, the restored call, and its return"
+
+    def test_the_sliding_preset_protects_the_same_working_set(self) -> None:
+        capability = build_sliding_compaction(
+            context_window=64_000,
+            compress_threshold=0.8,
+            keep_messages=50,
+            protected_tools=frozenset({"fetch_concepts"}),
+        )
+
+        assert isinstance(capability, _GuardedSlidingCompaction)
+        assert capability.protected_tools == frozenset({"fetch_concepts"})
 
 
 class TestCompactionEscalation:
@@ -2081,6 +2160,25 @@ def _joined_chars(messages: list[ModelMessage]) -> str:
             content = getattr(part, "content", "")
             chunks.append(content if isinstance(content, str) else "")
     return "".join(chunks)
+
+
+def _working_set_history(*, chars: int = 200) -> list[ModelMessage]:
+    """A task, the concept batch, one source window read twice, and a turn.
+
+    The second read repeats the first window's arguments, so the dedupe tier
+    would drop the older one on purpose.
+    """
+    return [
+        ModelRequest(parts=[UserPromptPart(content="the task assignment")]),
+        ModelResponse(parts=[ToolCallPart(tool_name="fetch_concepts", args={"limit": 10}, tool_call_id="fetch-1")]),
+        ModelRequest(parts=[ToolReturnPart(tool_name="fetch_concepts", content='[{"name": "IGF M/S Decision"}]', tool_call_id="fetch-1")]),
+        ModelResponse(parts=[ToolCallPart(tool_name="read_segment", args={"offset": 0}, tool_call_id="read-1")]),
+        ModelRequest(parts=[ToolReturnPart(tool_name="read_segment", content="x" * chars, tool_call_id="read-1")]),
+        ModelResponse(parts=[ToolCallPart(tool_name="read_segment", args={"offset": 0}, tool_call_id="read-2")]),
+        ModelRequest(parts=[ToolReturnPart(tool_name="read_segment", content="x" * chars, tool_call_id="read-2")]),
+        ModelResponse(parts=[TextPart(content="working")]),
+        ModelRequest(parts=[UserPromptPart(content="next unit")]),
+    ]
 
 
 def _request_context(messages: list[ModelMessage]) -> ModelRequestContext:

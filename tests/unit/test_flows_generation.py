@@ -100,6 +100,59 @@ class TestAgenticPassLoop:
         assert agent.run.call_count == 2
         assert any(node.title == "Listening Effort" for node in wiki.nodes)
 
+    def test_a_spent_budget_halves_the_batch_instead_of_burning_passes(self) -> None:
+        """Three concepts, every pass spends its budget: 12 -> 6 -> 3, not 13 passes.
+
+        Run ddbe3efc burned a 13-pass segment cap on the same research loop,
+        roughly an hour per pass, before the breaker ended the compile.
+        """
+        compiler = _compiler()
+        agent = MagicMock()
+        agent.run.side_effect = _spent_budget
+
+        with (
+            patch.object(compiler, "extract", return_value=_three_concepts()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+            pytest.raises(LLMOutputError, match=r"Generation failed: 0 of 3"),
+        ):
+            compiler.compile(_chunks())
+
+        # Parent 1 pass -> (1, 2). The lone concept gets one retry, then a
+        # hole; the two-concept batch halves again and each half does the same.
+        assert agent.run.call_count == 8, "a spent budget splits the batch; it never repeats it at full size"
+
+    def test_a_batch_that_cannot_shrink_is_a_recorded_hole(self, caplog: pytest.LogCaptureFixture) -> None:
+        """One unit pages, its sibling cannot halve and spends: a hole, not a failed run."""
+        compiler = _compiler()
+        agent = MagicMock()
+        calls = 0
+
+        def _run(*args: object, **kwargs: object) -> GenerationOutput:
+            nonlocal calls
+            calls += 1
+            # The first unit answers on both of its passes; the second has a
+            # lone concept left, spends one budget and then its retry.
+            if calls <= 2:
+                return _page_output()
+            raise _SpentBudget()
+
+        agent.run.side_effect = _run
+
+        with (
+            patch.object(compiler, "extract", return_value=_two_concept_extraction_set()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+            patch(
+                "kompend.compilation.flows.generation.flow.prepare_source_segments",
+                return_value=[[("first.pdf", "first")], [("second.pdf", "second")]],
+            ),
+            caplog.at_level(logging.WARNING),
+        ):
+            wiki = compiler.compile(_chunks())
+
+        assert [node.title for node in wiki.nodes] == ["Listening Effort"]
+        assert "spent its session request budget without a page" in caplog.text
+        assert wiki.metadata["budget_exhausted_segments"] == ["segment 2/2"]
+
     def test_empty_answer_is_recorded_with_its_kind(self, caplog: pytest.LogCaptureFixture) -> None:
         """The failure log names the unit and the classified kind."""
         compiler = _compiler()
@@ -575,6 +628,14 @@ class TestUnjudgedDecisionTier:
             )
 
 
+class _SpentBudget(LLMOutputError):
+    """The session's request budget: the boundary's wrap of ``UsageLimitExceeded``."""
+
+    def __init__(self) -> None:
+        super().__init__("Agent failed for model 'test': request limit")
+        self.__cause__ = UsageLimitExceeded("The next request would exceed the request_limit of 63.")
+
+
 def _run_over_thread_segment(
     tmp_path: Path,
     segments: list[list[tuple[str, str]]],
@@ -631,6 +692,26 @@ def _extraction_set() -> ExtractionSet:
         Extraction(
             source="src.pdf",
             concepts=[Concept(name="Listening Effort", definition="The effort to understand speech.")],
+        )
+    )
+    return ext_set
+
+
+def _spent_budget(*args: object, **kwargs: object) -> GenerationOutput:
+    raise _SpentBudget()
+
+
+def _three_concepts() -> ExtractionSet:
+    """Three unrelated concepts, all owned by one unit."""
+    ext_set = ExtractionSet()
+    ext_set.add(
+        Extraction(
+            source="src.pdf",
+            concepts=[
+                Concept(name="Listening Effort", definition="The effort to understand speech."),
+                Concept(name="Codec Gain", definition="A scaling factor applied before quantisation."),
+                Concept(name="Packet Loss", definition="A frame that never arrives."),
+            ],
         )
     )
     return ext_set

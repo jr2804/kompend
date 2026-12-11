@@ -75,10 +75,17 @@ The growth gate is measured in raw message text, not the anchored estimate,
 so a rewrite cannot invert its basis. A tool result that
 may be needed later is served in windows and marked rehydratable, never
 cropped. A stage also names its `protected_tool_results`; the clear tier
-excludes them. Generation protects `fetch_concepts` (served once — a cleared
-batch cannot be fetched again) and `read_segment` (its windows are the
-working set the pass was sized for); clearing either sent the model back to
-the source and spent the pass's request budget on recovery (run f5ac3c38).
+excludes them, and `_restore_protected_results` puts back after a fold or a
+sliding trim only those that cannot be requested again (a queue such as
+`fetch_concepts`, which advances its cursor). An idempotent read
+(`read_segment(offset)`) is deliberately *not* restored — the model can
+re-issue it, and restoring the windows kept a folded history at 47–56k against
+a 45.6k trigger and made the escalation delete the summary 15 times in one
+pass (run c34f72d5). Generation protects `fetch_concepts`
+(served once — a cleared batch cannot be fetched again) and `read_segment` (its
+windows are the working set the pass was sized for); losing either sent the
+model back to the source and spent the pass's request budget on recovery
+(runs f5ac3c38, ddbe3efc).
 
 The base class provides:
 

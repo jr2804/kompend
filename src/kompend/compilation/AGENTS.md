@@ -173,14 +173,17 @@ merging and an optional iterative WiCER refinement loop.
   fetched-but-unpaged concepts back; only a payload overflow halves the
   segment. The harness adds neither a second compaction stack nor a
   truncating clamp — the configured base capability is the one stack.
-  `fetch_concepts` and `read_segment` are that pass's working set and are
-  exempt from the clear tier (`protected_tool_results`): the batch is served
-  once, and the source windows are what the pass was sized for. A cleared
-  batch sent the model hunting through `search_conversation_history` and
-  re-reading the segment until its request budget was gone (run f5ac3c38);
-  the search tool therefore returns three hits with one context line, since
-  its ten-hit default rendered ~45k chars in one tool pair the clamp could
-  not drop.
+  `fetch_concepts` and `read_segment` are that pass's working set: the clear
+  tier skips them (`protected_tool_results`). After a fold or a sliding trim
+  only the batch comes back — it is served once and advances the broker's
+  cursor — while a window stays folded, because `read_segment(offset)` can be
+  re-issued for the same text. Restoring the windows too kept the history
+  above its trigger and cost the summary (run c34f72d5). A cleared batch sent the model hunting through
+  `search_conversation_history` and re-reading the segment until its request
+  budget was gone (run f5ac3c38), and a summarized one did the same (run
+  ddbe3efc); the search tool therefore returns three hits with one context
+  line, since its ten-hit default rendered ~45k chars in one tool pair the
+  clamp could not drop.
 - **One account for the compile's LLM spend** (`two_phase/compiler.py`): the
   phase lines and the compile summary read the shared `UsageTracker`
   (`kompend.llm.usage`) that every agent of the run records into, and the
@@ -259,13 +262,25 @@ merging and an optional iterative WiCER refinement loop.
   names the verdict, the pass count and the cap, and the run continues —
   while a segment whose request died still fails the compile. A run that
   produced no page at all still fails (`Generation failed: 0 of …`).
-- **A spent session request budget ends the pass, not the segment**
+- **A spent session request budget halves the batch, not the source**
   (`flows/generation/`). Pydantic-ai's per-run request budget is arithmetic,
-  not a model judgment: `_PASS_CONTINUATION_KINDS` includes `REQUEST_BUDGET`,
-  `_shrink_and_requeue` declines it without splitting, and `_failure_action`
-  retries without consulting the decision tier. The next pass gets a fresh
-  budget while the broker still holds the concepts the spent pass did not
-  reach; `requests_per_concept` counts the fetch/read/title/write rounds so a
+  not a model judgment, so `_failure_action` retries without consulting the
+  decision tier and `_shrink_and_requeue` re-queues the unit as two `.../ca`,
+  `.../cb` sub-units that share its source text and split its concepts in
+  half — the batch, not the material, was too large for one session (run
+  ddbe3efc: a 12-concept unit spent 63 requests on research and wrote no
+  page). A batch at `_MIN_CONCEPT_BATCH` or a unit at the split budget cannot
+  halve: it asks the decision model once (`_judge_budget_floor`) whether the
+  loop is worth one more pass — `SKIP` records the hole immediately and saves
+  the pass, `ABORT` fails the run, and `RETRY`/`NOT_CONFIGURED`/`UNAVAILABLE`
+  keep the deterministic policy, one pass with a fresh budget
+  (`_MAX_SPENT_BUDGET_PASSES`) and then a hole. A spent budget is never sent
+  to the tier at full batch size — halving is arithmetic; only the floor is a
+  judgment. The hole is `budget_exhausted_segments` in the wiki metadata plus a
+  WARNING naming the unit and its uncovered concepts, and the run continues.
+  The concepts stay named, so lint reports the gap and a re-run resumes just
+  this unit; a run that produced no page at all still fails.
+  `requests_per_concept` counts the fetch/read/title/write rounds so a
   12-concept segment does not start at the implicit 50-request cap.
 - **A decision model that never answered is a hole, not a run-ending error**
   (`flows/generation/`, `llm/decision.py`): the sidecar has three states —

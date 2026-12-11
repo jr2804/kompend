@@ -47,6 +47,9 @@ Tool workflow:
    **search_sources(query)** to find the other sources of this compile that
    mention it, then **read_source_window(stem, offset)** to read them. The
    segment content stays your primary material; cite what you actually read.
+   Search at most twice for one concept. When the material is still not
+   there, skip that concept and move on — a page without material is worse
+   than no page, and hunting through a long source spends the whole pass.
 5. Return the pages as a JSON object with key "pages".
 6. If fetch_concepts returns an empty list, all concepts for this segment
-   have been exhausted — produce whatever pages you can and stop.
+   have been exhausted — call no more tools and return the pages you have.

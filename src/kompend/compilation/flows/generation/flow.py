@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import deque
-from typing import Any
+from typing import Any, Final
 
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai_harness.step_persistence import SqliteStepStore, StepStore
@@ -81,6 +81,13 @@ from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.decision import DecisionState, ErrorAction
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens, tokens_to_chars
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
+
+#: Passes one unit may spend on its own request budget when it has no batch
+#: left to halve: a fresh budget on the same small batch is one honest
+#: retry, and a second spent budget proves the session cannot finish it.
+#: A unit whose batch can still be halved never reaches this bound - it is
+#: replaced by two smaller units instead.
+_MAX_SPENT_BUDGET_PASSES: Final[int] = 2
 
 logger = get_logger(__name__)
 
@@ -192,6 +199,11 @@ def run_generation(
             raise
 
     wiki = assemble_wiki(compiler, nodes, slug_to_idx, chunks, extractions, concepts=concepts, pinned_clean=pinned_clean)
+    if decision_report.budget_spent:
+        # Holes, not run-ending errors: each unit spent its session budget
+        # without a page, so nothing is left to retry here. Lint reads this
+        # key and names the gap.
+        wiki.metadata["budget_exhausted_segments"] = sorted(decision_report.budget_spent)
     if decision_report.engaged:
         # Provisional decision-tier facts for the compiler's metadata writer:
         # the tier ran, and these segments spent their budget unjudged.
@@ -539,6 +551,10 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
     # Segments that spent their pass budget without the decision tier ever
     # answering. They become recorded holes, not run-ending errors.
     unjudged_segments: list[str] = []
+    # Segments whose concept batch could not be halved further and still
+    # spent the session's request budget without a page. A recorded hole: the
+    # concepts stay named as uncovered and the run continues with the others.
+    budget_spent_segments: list[str] = []
     # Every FailureVerdict state the run produced: the compiler derives the
     # decision_model_state wiki metadata from these.
     decision_states: list[DecisionState] = []
@@ -665,6 +681,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         start_remaining = broker.remaining(seg_id)
         cap = start_remaining + 1
         passes = 0
+        budget_spent_passes = 0
         gen_output = None
         last_error: str | None = None
         # The verdict that consumed the segment's last pass, and whether the
@@ -911,6 +928,20 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             compiler._batch_tracker.record(failed=gen_output is None)
 
             if gen_output is None:
+                if last_kind is AgentFailureKind.REQUEST_BUDGET:
+                    # Reaching here means the batch could not be halved (a
+                    # splittable one was re-queued as two smaller units). The
+                    # decision model may have skipped it outright; otherwise
+                    # the first spent budget earns one pass with a fresh
+                    # budget, and a second proves the session cannot finish
+                    # this batch. Either way the tail records a hole.
+                    budget_spent_passes += 1
+                    if model_skip:
+                        retry_pass = False
+                        last_verdict = "budget-skipped"
+                    elif budget_spent_passes >= _MAX_SPENT_BUDGET_PASSES:
+                        retry_pass = False
+                        last_verdict = "budget-exhausted"
                 logger.warning(
                     "TwoPhase: agentic %s (caller_id=%s, pass=%d/%d, remaining=%d) failed — %s (debug: %s)",
                     seg_label,
@@ -977,8 +1008,12 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         # A reset or a split replaced this unit in `pending`: the replacement
         # owns the segment content and the concept pool. Falling through here
         # would read the parent's still-uncovered concepts as a hole - or,
-        # with no page yet, fail the run - before the replacement ever runs.
+        # with no page at all, fail the run - before the replacement ever
+        # runs. Pages the parent produced before the replacement keep their
+        # record (the tail's merge folds the sub-units in).
         if last_verdict in ("reset", "split"):
+            if seg_titles:
+                caller_progress[seg_id] = sorted(set(caller_progress.get(seg_id, [])) | seg_titles)
             continue
 
         # Credit the segment with the pages actually produced, not the
@@ -1019,6 +1054,23 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                         debug_hint,
                     )
                     skipped_segments.append(seg_label)
+                elif last_verdict in ("budget-exhausted", "budget-skipped"):
+                    # The model never reached its pages and the batch could
+                    # not be halved further: the session, not the request,
+                    # ran out. The hole is recorded and the run continues.
+                    # The concepts stay named so lint reports the gap and a
+                    # re-run resumes just this unit.
+                    logger.warning(
+                        "TwoPhase: agentic %s (caller_id=%s) spent its session request budget without a page "
+                        "(%s, %s) — the segment contributes no page and the run continues. Uncovered: [%s].%s",
+                        seg_label,
+                        seg_id,
+                        last_verdict,
+                        last_error or "no error text",
+                        sample,
+                        debug_hint,
+                    )
+                    budget_spent_segments.append(seg_label)
                 elif unjudged:
                     # The decision tier never answered, so the segment could
                     # not be judged — but the request itself did not die
@@ -1100,6 +1152,12 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             len(unjudged_segments),
             ", ".join(unjudged_segments),
         )
+    if budget_spent_segments:
+        logger.warning(
+            "TwoPhase: %d segment(s) spent their request budget without a page and could not shrink further: %s",
+            len(budget_spent_segments),
+            ", ".join(budget_spent_segments),
+        )
 
     compiler._report(gen_progress_total, gen_progress_total, "generating complete")
     return (
@@ -1109,6 +1167,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         DecisionReport(
             engaged=bool(decision_states),
             unjudged=tuple(unjudged_segments),
+            budget_spent=tuple(budget_spent_segments),
         ),
     )
 

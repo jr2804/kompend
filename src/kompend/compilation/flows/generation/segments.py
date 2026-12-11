@@ -13,7 +13,7 @@ from typing import Final, NamedTuple
 from kompend.agents.context.report import ContextCause
 from kompend.agents.decision import decide_error_action, decide_unit_adaptation
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
-from kompend.compilation.adaptation import AdaptationSignal, ShrinkOutcome, plan_adaptation, split_unit
+from kompend.compilation.adaptation import AdaptationSignal, ShrinkOutcome, plan_adaptation, split_concepts, split_unit
 from kompend.compilation.concept_broker import ConceptBroker
 from kompend.compilation.two_phase import TwoPhaseRuntime, segment_sources, tokens_to_chars
 from kompend.core.models import ResolvedChunk
@@ -29,6 +29,11 @@ from kompend.rag.embedding_pydantic import make_provider
 #: rapidfuzz-scale (0–100) threshold for "does a produced page title cover
 #: this concept" (T2 string tier).
 _COVER_SIMILARITY_THRESHOLD = 85.0
+
+#: Fewest concepts a unit keeps after a batch split. A batch already this
+#: small cannot be halved into two units that both hold work, so it is the
+#: floor at which a spent budget becomes a recorded hole.
+_MIN_CONCEPT_BATCH: Final[int] = 2
 
 
 #: Failure kinds that end one pass but not the segment. An empty answer, a
@@ -63,13 +68,16 @@ class DecisionReport:
 
     ``engaged`` is True when any failed pass consulted the tier (or found
     it off); ``unjudged`` names the segment labels that spent their pass
-    budget without ever receiving a judgment. The compiler turns this into
-    the ``decision_model_state`` / ``decision_degraded_segments`` wiki
+    budget without ever receiving a judgment; ``budget_spent`` names the
+    units whose batch could not be halved further and still spent the
+    session's request budget without a page. The compiler turns these into
+    the ``decision_model_state`` / ``budget_exhausted_segments`` wiki
     metadata; the tuple return keeps the wiki assembly untouched.
     """
 
     engaged: bool
     unjudged: tuple[str, ...]
+    budget_spent: tuple[str, ...] = ()
 
 
 class _CoverageCredit:
@@ -269,22 +277,24 @@ def _shrink_and_requeue(
         answer_reserve=compiler._context_window.answer_reserve,
         last_error=err,
     )
-    if kind is AgentFailureKind.REQUEST_BUDGET or cause in (ContextCause.PINNED, ContextCause.FIXED_OVERHEAD):
-        # A spent session budget is not the segment's content: the next pass
-        # gets a fresh budget and the broker still holds the concepts this
-        # pass did not reach. The other two causes cannot shrink at all.
-        if kind is AgentFailureKind.REQUEST_BUDGET:
-            logger.warning(
-                "TwoPhase: agentic %s spent its session request budget (%s) — continuing with the remaining concepts",
-                unit.label,
-                err,
-            )
-        elif cause is not None:
-            logger.warning(
-                "TwoPhase: agentic %s cannot shrink (%s) — not splitting; the caller decides the failure.",
-                unit.label,
-                cause.value,
-            )
+    if kind is AgentFailureKind.REQUEST_BUDGET:
+        return _shrink_concept_batch(
+            compiler,
+            broker,
+            pending,
+            unit,
+            signal=signal,
+            unfinished=unfinished,
+            max_splits=max_splits,
+            err=err,
+        )
+
+    if cause in (ContextCause.PINNED, ContextCause.FIXED_OVERHEAD):
+        logger.warning(
+            "TwoPhase: agentic %s cannot shrink (%s) — not splitting; the caller decides the failure.",
+            unit.label,
+            cause.value,
+        )
         return ShrinkOutcome.DECLINED
 
     if cause in (ContextCause.HISTORY, ContextCause.TOOL_ROUND) and unit.depth < max_splits:
@@ -314,7 +324,34 @@ def _shrink_and_requeue(
         )
         return ShrinkOutcome.RESET
 
-    reason = ""
+    return _split_by_adaptation(
+        compiler,
+        broker,
+        pending,
+        unit,
+        signal=signal,
+        unfinished=unfinished,
+        max_splits=max_splits,
+        err=err,
+    )
+
+
+def _split_by_adaptation(
+    compiler: TwoPhaseRuntime,
+    broker: ConceptBroker,
+    pending: deque[_SegmentUnit],
+    unit: _SegmentUnit,
+    *,
+    signal: AdaptationSignal,
+    unfinished: list[dict[str, object]],
+    max_splits: int,
+    err: str,
+) -> ShrinkOutcome:
+    """Halve the unit's text and concepts, or carry the verdict that stopped it.
+
+    Loop 1 decides from the adaptation plan; Loop 2 may still earn a declined,
+    ambiguous failure one halving (or stop the retries, or fail loudly).
+    """
     plan = plan_adaptation(signal, max_adaptations=max_splits, pressure_ratio=compiler._config.llm.request_utilization)
     if plan.split:
         reason = plan.reason
@@ -359,6 +396,114 @@ def _shrink_and_requeue(
         len(concepts_b),
     )
     return ShrinkOutcome.SPLIT
+
+
+def _shrink_concept_batch(
+    compiler: TwoPhaseRuntime,
+    broker: ConceptBroker,
+    pending: deque[_SegmentUnit],
+    unit: _SegmentUnit,
+    *,
+    signal: AdaptationSignal,
+    unfinished: list[dict[str, object]],
+    max_splits: int,
+    err: str,
+) -> ShrinkOutcome:
+    """Halve a unit's remaining concepts after it spent its session budget.
+
+    A spent session budget is arithmetic, not a judgment about the segment:
+    the model never reached its pages, so the source is not what failed - the
+    batch it had to compose in one answer is. A smaller batch is the remedy
+    the failure names, so the unit hands half its concepts to a sibling that
+    reads the same source; the two sub-units then page their concepts from
+    material they still share with the parent. A batch already at
+    :data:`_MIN_CONCEPT_BATCH`, or a unit at the split budget, is the honest
+    "these concepts cannot be paged here" and the caller records the hole
+    (run ddbe3efc: a 12-concept unit burned 63 requests on research and never
+    returned a page).
+    """
+    concepts_a, concepts_b = split_concepts(unfinished)
+    if not concepts_a or not concepts_b or len(unfinished) < _MIN_CONCEPT_BATCH or unit.depth >= max_splits:
+        return _judge_budget_floor(compiler, unit, signal, max_splits=max_splits, err=err, held=len(unfinished))
+    broker.drain_caller(unit.seg_id)
+    for sub, sub_concepts in (("a", concepts_a), ("b", concepts_b)):
+        sub_id = f"{unit.seg_id}/c{sub}"
+        broker.adopt_caller(sub_id, sub_concepts)
+        pending.append(
+            _SegmentUnit(
+                label=f"{unit.label} (batch {unit.depth + 1}{sub})",
+                seg_id=sub_id,
+                segment=unit.segment,
+                run_prefix=f"{unit.run_prefix}/cb{unit.depth + 1}-{sub}" if unit.run_prefix else None,
+                seg_idx=unit.seg_idx,
+                depth=unit.depth + 1,
+            )
+        )
+    logger.warning(
+        "TwoPhase: agentic %s spent its session request budget (%s) — re-queued as 2 sub-units of %d and %d concept(s).",
+        unit.label,
+        err,
+        len(concepts_a),
+        len(concepts_b),
+    )
+    return ShrinkOutcome.SPLIT
+
+
+def _judge_budget_floor(
+    compiler: TwoPhaseRuntime,
+    unit: _SegmentUnit,
+    signal: AdaptationSignal,
+    *,
+    max_splits: int,
+    err: str,
+    held: int,
+) -> ShrinkOutcome:
+    """Ask the decision model what a batch it cannot halve is worth.
+
+    A spent budget is arithmetic, so halving is deterministic and never
+    consults the tier. Once the batch is at the floor, though, the only
+    remaining question is a judgment: was this session's loop a reason to
+    spend one more pass on the same small batch, or is the unit a hole? The
+    tier reads the compact failure record - the fetches, the remaining
+    concepts, the context pressure, the error - and answers SKIP (record the
+    hole now, saving a pass), ABORT (fail the run), or RETRY. ``RETRY``,
+    ``NOT_CONFIGURED`` and ``UNAVAILABLE`` all keep the deterministic
+    one-retry-then-hole policy: a dead sidecar must not make the flow burn
+    passes, and a spent budget is never re-sent at full size.
+    """
+    outcome = decide_unit_adaptation(
+        compiler._config.decision,
+        signal=signal,
+        stage=f"agentic-generation:{unit.seg_id}",
+        max_adaptations=max_splits,
+        fallback_models=compiler._config.llm.fallback_chain,
+    )
+    decision = outcome.decision if outcome.state is DecisionState.ANSWERED else None
+    if decision is not None and decision.action is ErrorAction.SKIP:
+        logger.warning(
+            "TwoPhase: agentic %s spent its session request budget (%s) with %d concept(s) left — "
+            "the decision model skips it; the segment contributes no page and the run continues.",
+            unit.label,
+            err,
+            held,
+        )
+        return ShrinkOutcome.SKIP
+    if decision is not None and decision.action is ErrorAction.ABORT:
+        logger.warning(
+            "TwoPhase: agentic %s spent its session request budget (%s) with %d concept(s) left — the decision model aborts the run.",
+            unit.label,
+            err,
+            held,
+        )
+        return ShrinkOutcome.ABORT
+    logger.warning(
+        "TwoPhase: agentic %s spent its session request budget (%s) and holds %d concept(s) — "
+        "cannot halve further; one pass with a fresh budget, then the hole.",
+        unit.label,
+        err,
+        held,
+    )
+    return ShrinkOutcome.DECLINED
 
 
 def _consult_loop2(

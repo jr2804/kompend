@@ -7,5 +7,7 @@ response_format: text
 Reminder — segment discipline:
 - Keep looping: fetch_concepts → write pages → fetch again, until fetch_concepts returns an empty list.
 - Do not re-read the segment content; it is already in this conversation.
+- Search at most twice for one concept, then write the page from what you have or skip the concept.
+- An empty fetch_concepts list means nothing is left to fetch: call no more tools and return your pages.
 - Do not produce pages for concepts you already covered — check your earlier pages first (you can search this conversation with the conversation-search tool).
 - Finish by returning all pages produced in this conversation in the final JSON result.

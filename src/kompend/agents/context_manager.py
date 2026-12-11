@@ -85,6 +85,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     ToolCallPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.models import AbstractModel, Model, ModelRequestContext
@@ -510,6 +511,9 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
     cache write for nothing.
     """
 
+    protected_tools: frozenset[str] = frozenset()
+    """Tool results the trim must put back (:func:`_restore_protected_results`)."""
+
     min_growth_tokens: int = _DEFAULT_MIN_GROWTH_TOKENS
     """Token growth since the last trim that lets the next one run."""
 
@@ -578,7 +582,7 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
             window=window,
         )
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Sliding-window trim")
-        return compacted
+        return _restore_protected_results(messages, compacted, self.protected_tools)
 
     async def before_model_request(
         self,
@@ -708,6 +712,9 @@ class _PinningFallbackCompaction(FallbackCompaction):
     the streak alone.
     """
 
+    protected_tools: frozenset[str] = frozenset()
+    """Tool results every chain entry must leave behind (:func:`_restore_protected_results`)."""
+
     fallback_step_after: int = _FALLBACK_STEP_AFTER
     """Consecutive summarizer fallbacks before the trigger steps down."""
 
@@ -742,9 +749,19 @@ class _PinningFallbackCompaction(FallbackCompaction):
         if tokens <= trigger:
             return request_context
         request_ctx = replace(ctx, model=request_context.model)
-        compacted = await self._run_chain(messages, request_ctx)
+        compacted = _restore_protected_results(messages, await self._run_chain(messages, request_ctx), self.protected_tools)
         ctx.messages[:] = compacted
         return replace(request_context, messages=compacted)
+
+    async def compact(self, messages: list[ModelMessage], ctx: RunContext[Any]) -> list[ModelMessage]:
+        """Run the chain for an explicit fold, then put the protected results back.
+
+        ``CompactOnRequest`` enters here rather than through
+        :meth:`before_model_request`, so the working set needs the same
+        guarantee on this path.
+        """
+        compacted = await super().compact(messages, ctx)
+        return _restore_protected_results(list(messages), compacted, self.protected_tools)
 
     def _note_fallback(self, exc: Exception | None) -> None:
         """Record a gated-entry outcome: count consecutive fallbacks, name the cause.
@@ -1090,11 +1107,12 @@ def build_fallback_compaction(
     instructions:
         The summarizer's doctrine; ``None`` keeps the harness default.
     protected_tools:
-        Tool names whose results the clear tier must never blank. A stage
-        names a result it cannot re-fetch (the generation concept batch) or
-        one that is its sized working set (the windowed segment source);
-        clearing either makes the model re-read and spend the pass's
-        request budget on recovery.
+        Tool names whose results no tier may lose. A stage names a result it
+        cannot re-fetch (the generation concept batch) or one that is its
+        sized working set (the windowed segment source); the clear tier skips
+        them and :func:`_restore_protected_results` puts them back after a
+        fold or a trim, because losing either makes the model re-read and
+        spend the pass's request budget on recovery.
     """
     count = tokenizer or conservative_tokens
     summarizer = build_summarizing_compaction(
@@ -1145,6 +1163,7 @@ def build_fallback_compaction(
     )
     window = context_window or DEFAULT_CONTEXT_WINDOW
     capability = _PinningFallbackCompaction(
+        protected_tools=protected_tools,
         fallback_chain=[
             gated,
             _LoggedSlidingWindowCompaction(
@@ -1173,6 +1192,7 @@ def build_sliding_compaction(
     keep_tokens: int | None = None,
     min_growth_tokens: int | None = None,
     tokenizer: Callable[[str], int] | None = None,
+    protected_tools: frozenset[str] = frozenset(),
 ) -> SlidingWindowCompaction:
     """Build the zero-cost ``sliding`` preset: a token-triggered trim.
 
@@ -1209,12 +1229,16 @@ def build_sliding_compaction(
         The one counter every trigger, tail and logged figure uses. ``None``
         keeps kompend's measured density floor; the request-fit guard passes
         the run's calibrated density so the trim fires at the same price.
+    protected_tools:
+        Tool names whose results the trim must put back afterwards, the same
+        working set :func:`build_fallback_compaction` protects.
     """
     count = tokenizer or conservative_tokens
     window = context_window or DEFAULT_CONTEXT_WINDOW
     headroom = int(usable_window_tokens(window) * compress_threshold * _FALLBACK_KEEP_SHARE)
     tail = min(keep_tokens, headroom) if keep_tokens else 0
     return _GuardedSlidingCompaction(
+        protected_tools=protected_tools,
         max_messages=_SLIDING_MAX_MESSAGES,
         max_fraction=compress_threshold,
         context_window=context_window,
@@ -1225,12 +1249,70 @@ def build_sliding_compaction(
     )
 
 
+def _restore_protected_results(
+    original: Sequence[ModelMessage],
+    compacted: list[ModelMessage],
+    tools: frozenset[str],
+) -> list[ModelMessage]:
+    """Put back the protected tool results that cannot be requested again.
+
+    ``ClearToolResults`` is told to leave a stage's working set alone, but the
+    tiers behind it fold or trim whole messages. Two kinds of result are in
+    that set and only one of them survives a fold:
+
+    * a **queue** result - ``fetch_concepts`` hands out the next batch and
+      advances its cursor, so a fold loses it for good (run ddbe3efc: the batch
+      fetched in the first step was folded away around step 30, and the pass
+      died at its budget having written no page);
+    * an **idempotent read** - ``read_segment(offset)`` names its next offset,
+      so the model can re-issue the identical call and get the identical
+      result. Restoring those is wrong: it re-inflates the folded history with
+      the very material the fold removed, the fold can never reach its target,
+      and the escalation is then forced to drop the summary (run c34f72d5:
+      every pass restored ~30k tokens of windows, kept 3 messages at 47-56k
+      against a 45.6k trigger, and deleted the summary 15 times in 39 minutes).
+
+    A pair therefore comes back only when it has no stable read key and is
+    really gone, and each pair returns as its own response/request couple so no
+    single message aggregates several windows. The restored block sits right
+    after the task assignment, which keeps the provider's alternation intact.
+    """
+    if not tools:
+        return compacted
+    pairs = _protected_pairs(original, tools)
+    if not pairs:
+        return compacted
+    surviving_calls = [part for message in compacted for part in message.parts if isinstance(part, ToolCallPart)]
+    surviving_call_ids = {part.tool_call_id for part in surviving_calls}
+    surviving_return_ids = {part.tool_call_id for message in compacted for part in message.parts if isinstance(part, ToolReturnPart)}
+    restored: list[ModelMessage] = []
+    restored_parts = 0
+    for call, ret in pairs:
+        if _file_key(call) is not None:
+            continue  # an idempotent read: the model can re-issue it, so a fold may drop it
+        if call.tool_call_id in surviving_call_ids or ret.tool_call_id in surviving_return_ids:
+            continue  # a surviving half is a pair the provider will accept; do not duplicate it
+        restored.append(ModelResponse(parts=[call]))
+        restored.append(ModelRequest(parts=[ret]))
+        restored_parts += 2
+    if not restored:
+        return compacted
+    index = _restore_index(compacted)
+    logger.info(
+        "Context compaction restored %d unprotected-to-refetch tool result(s) the tiers dropped",
+        restored_parts // 2,
+    )
+    return [*compacted[:index], *restored, *compacted[index:]]
+
+
 def _file_key(call: ToolCallPart) -> str | None:
     """Stable identity of an idempotent read tool call, else ``None``.
 
     The key includes the arguments, so windowed reads (``offset``) of the
     same source keep distinct results and only a true re-read of the same
-    window is deduplicated.
+    window is deduplicated. ``None`` also marks a call whose result cannot be
+    requested again — a queue such as ``fetch_concepts`` — which the restore
+    pass after a fold must put back.
     """
     if call.tool_name not in _IDEMPOTENT_READ_TOOLS:
         return None
@@ -1241,6 +1323,31 @@ def _file_key(call: ToolCallPart) -> str | None:
     if INVALID_JSON_KEY in args:  # the harness's marker for raw, unparsed args
         return None
     return f"{call.tool_name}:{sorted(args.items())!r}"
+
+
+def _protected_pairs(messages: Sequence[ModelMessage], tools: frozenset[str]) -> list[tuple[ToolCallPart, ToolReturnPart]]:
+    """The call/return pairs *tools* produced in *messages*, in call order."""
+    calls: dict[str, ToolCallPart] = {}
+    returns: dict[str, ToolReturnPart] = {}
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, ToolCallPart) and part.tool_name in tools:
+                calls.setdefault(part.tool_call_id, part)
+            elif isinstance(part, ToolReturnPart) and part.tool_name in tools:
+                returns.setdefault(part.tool_call_id, part)
+    return [(calls[key], returns[key]) for key in calls if key in returns]
+
+
+def _restore_index(messages: Sequence[ModelMessage]) -> int:
+    """Where restored tool pairs go: after the task assignment, before a response."""
+    index = 0
+    for position, message in enumerate(messages):
+        if isinstance(message, ModelRequest) and any(isinstance(part, UserPromptPart) for part in message.parts):
+            index = position + 1
+            break
+    while index < len(messages) - 1 and not isinstance(messages[index], ModelResponse):
+        index += 1
+    return index
 
 
 def build_summarizing_compaction(

@@ -126,6 +126,7 @@ def resolve_context_capability(
             keep_tokens=compaction.keep_tokens,
             min_growth_tokens=compaction.min_growth_tokens,
             tokenizer=tokenizer,
+            protected_tools=agent.protected_tool_results,
         )
 
     judge = _resolve_compaction_judge(compaction)

@@ -99,22 +99,124 @@ class TestHistoryOverflow:
 
 
 class TestRequestBudgetContinuation:
-    def test_a_spent_session_budget_continues_without_splitting(self) -> None:
+    """A spent budget halves the concept batch, then becomes a hole.
+
+    Run ddbe3efc: a 12-concept unit burned 63 requests on research and never
+    returned a page. The batch, not the source, was too large for the session
+    - so the unit hands half its concepts to a sibling that reads the same
+    text, and a batch it cannot halve any further is the honest hole.
+    """
+
+    def test_the_batch_is_halved_and_both_halves_keep_the_source(self) -> None:
         pending: deque[Any] = deque()
         unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix="prefix", seg_idx=0, depth=0)
+        broker = ConceptBroker(list(CONCEPTS), num_callers=1)
 
         outcome = segments_module._shrink_and_requeue(
-            MagicMock(),
+            broker,
             MagicMock(),
             MagicMock(),
             pending,
             unit,
-            start_remaining=2,
+            start_remaining=4,
             seg_titles=set(),
             max_splits=2,
             kind=AgentFailureKind.REQUEST_BUDGET,
-            err="request_limit of 50",
+            err="request_limit of 63",
         )
+
+        assert outcome is ShrinkOutcome.SPLIT
+        assert [len(broker.remaining_concepts(child.seg_id)) for child in pending] == [2, 2]
+        assert all(child.segment == unit.segment for child in pending)
+        assert all(child.depth == 1 for child in pending)
+        assert broker.remaining(unit.seg_id) == 0
+
+    def test_the_floor_keeps_the_deterministic_retry_without_a_decision_model(self) -> None:
+        """A loner concept cannot halve; the caller gets one retry, then a hole."""
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix=None, seg_idx=0, depth=0)
+        broker = ConceptBroker(CONCEPTS[:1], num_callers=1)
+
+        with _decision(DecisionState.NOT_CONFIGURED):
+            outcome = segments_module._shrink_and_requeue(
+                broker,
+                MagicMock(),
+                MagicMock(),
+                pending,
+                unit,
+                start_remaining=1,
+                seg_titles=set(),
+                max_splits=2,
+                kind=AgentFailureKind.REQUEST_BUDGET,
+                err="request_limit of 15",
+            )
+
+        assert outcome is ShrinkOutcome.DECLINED
+        assert not pending
+
+    def test_the_floor_honours_a_decision_skip(self) -> None:
+        """The tier judges the loop not worth another pass: record the hole now."""
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix=None, seg_idx=0, depth=0)
+        broker = ConceptBroker(CONCEPTS[:1], num_callers=1)
+
+        with _decision(DecisionState.ANSWERED, ErrorAction.SKIP):
+            outcome = segments_module._shrink_and_requeue(
+                broker,
+                MagicMock(),
+                MagicMock(),
+                pending,
+                unit,
+                start_remaining=1,
+                seg_titles=set(),
+                max_splits=2,
+                kind=AgentFailureKind.REQUEST_BUDGET,
+                err="request_limit of 15",
+            )
+
+        assert outcome is ShrinkOutcome.SKIP
+        assert not pending
+
+    def test_the_floor_honours_a_decision_abort(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix=None, seg_idx=0, depth=0)
+        broker = ConceptBroker(CONCEPTS[:1], num_callers=1)
+
+        with _decision(DecisionState.ANSWERED, ErrorAction.ABORT):
+            outcome = segments_module._shrink_and_requeue(
+                broker,
+                MagicMock(),
+                MagicMock(),
+                pending,
+                unit,
+                start_remaining=1,
+                seg_titles=set(),
+                max_splits=2,
+                kind=AgentFailureKind.REQUEST_BUDGET,
+                err="request_limit of 15",
+            )
+
+        assert outcome is ShrinkOutcome.ABORT
+        assert not pending
+
+    def test_the_split_budget_bounds_the_halving(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix=None, seg_idx=0, depth=2)
+        broker = ConceptBroker(list(CONCEPTS), num_callers=1)
+
+        with _decision(DecisionState.NOT_CONFIGURED):
+            outcome = segments_module._shrink_and_requeue(
+                broker,
+                MagicMock(),
+                MagicMock(),
+                pending,
+                unit,
+                start_remaining=4,
+                seg_titles=set(),
+                max_splits=2,
+                kind=AgentFailureKind.REQUEST_BUDGET,
+                err="request_limit of 30",
+            )
 
         assert outcome is ShrinkOutcome.DECLINED
         assert not pending
@@ -633,6 +735,16 @@ class TestLoop2Shrink:
                 return calls, seen_signals, exc
             return calls, seen_signals, result
         raise AssertionError("unreachable")
+
+
+def _decision(state: DecisionState, action: ErrorAction | None = None) -> Any:
+    """Patch the tier's verdict for one re-queue call."""
+    decision = ErrorDecision(action=action, shrink=False) if action is not None else None
+    return patch.object(
+        segments_module,
+        "decide_unit_adaptation",
+        return_value=UnitAdaptationOutcome(state=state, decision=decision),
+    )
 
 
 def _loop2_signal(kind: AgentFailureKind, **overrides: Any) -> AdaptationSignal:
