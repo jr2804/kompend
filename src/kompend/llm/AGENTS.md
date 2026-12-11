@@ -243,7 +243,10 @@ A refusal is run-wide state, not a unit failure: stages re-raise it so they stop
 instead of retrying every remaining unit against an open breaker.
 A size verdict (`CONTEXT_OVERFLOW` / `OUTPUT_LIMIT`) is excluded from that
 failure run: it is request-sizing feedback, and the stage halves the payload
-or lowers the window before it plans again.
+or lowers the window before it plans again. A spent session budget
+(`REQUEST_BUDGET`) is excluded the same way — arithmetic about the session,
+not a model fault (run ddbe3efc tripped the model on three spent budgets and
+ended the compile).
 
 `kompend.llm.decision` holds the **decision model** vocabulary (TypeSafe SystemOne /
 Jev): `ErrorAction`, `ErrorDecision` (action only — never free text),

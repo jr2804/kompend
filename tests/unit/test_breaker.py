@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
 
 from kompend.agents.base import KompendAgentBase
 from kompend.agents.deps import PipelineAgentDeps
@@ -246,6 +246,27 @@ def _context_overflow() -> LLMContextOverflowError:
         "Agent 'AgenticGenerationAgent' refused to send a ~65052-token prompt to a 64000-token window",
         stated_limit=64000,
     )
+
+
+def test_a_spent_request_budget_never_trips_the_model() -> None:
+    """A session that ran out of turns is arithmetic, not a dead model.
+
+    Run ddbe3efc: three generation segments spent their request budget, the
+    breaker saw one identical signature (``UsageLimitExceeded:None``) and
+    tripped the model for the rest of the run, so every later segment was
+    refused locally and the compile ended with no page for them.
+    """
+    tracker = UsageTracker()
+    agent = _ScriptedAgent([_spent_budget()] * 6, llm=_llm(retries=0), usage_tracker=tracker)
+    for _ in range(6):
+        with pytest.raises(LLMOutputError):
+            agent.run(_DEPS, user_prompt="x")
+    assert agent.calls == 6, "every spent budget must reach the stage that re-plans the pass"
+
+
+def _spent_budget() -> UsageLimitExceeded:
+    """pydantic-ai's refusal to send the request that would exceed the budget."""
+    return UsageLimitExceeded("The next request would exceed the request_limit of 63.")
 
 
 def test_throttle_keeps_retrying_without_tripping() -> None:

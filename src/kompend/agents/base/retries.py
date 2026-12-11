@@ -57,6 +57,13 @@ DEFAULT_SESSION_OVERHEAD: int = 2
 #: remedy logs its own line, so the agent reports these at ``INFO`` instead of
 #: a second ``WARNING ... failed`` for the same event.
 _SIZE_VERDICTS: Final[frozenset[AgentFailureKind]] = frozenset({AgentFailureKind.CONTEXT_OVERFLOW, AgentFailureKind.OUTPUT_LIMIT})
+#: Failure kinds that are arithmetic about the request, never evidence about
+#: the model: a size verdict the stage re-plans around, and a session that
+#: spent its own request budget. The breaker neither extends nor resets its
+#: consecutive-failure run on these - a model that keeps running out of turns
+#: is still answering every request it is sent (run ddbe3efc: three spent
+#: budgets tripped the model and ended the compile).
+_ARITHMETIC_VERDICTS: Final[frozenset[AgentFailureKind]] = _SIZE_VERDICTS | {AgentFailureKind.REQUEST_BUDGET}
 logger = logging.getLogger(__name__)
 
 
@@ -140,7 +147,7 @@ def invoke_agent(
                     breaker.trip(model_id, quota_cause(exc), stage=deps.source_id)
                     raise failure(agent, breaker.refusal(model_id), deps) from exc
                 would_retry = transient_left > 0 and is_transient_error(exc)
-                if classify_agent_failure(exc) in _SIZE_VERDICTS:
+                if classify_agent_failure(exc) in _ARITHMETIC_VERDICTS:
                     # A size verdict is evidence about the request, not the
                     # model: an answer outgrew its reserve, or an input-fit
                     # guard refused a payload the stage can split. The stage
@@ -148,8 +155,9 @@ def invoke_agent(
                     # failure neither extends nor resets the model's
                     # consecutive-failure run. Counting them tripped the
                     # model for the rest of runs 7f0c2b1b (three reserve
-                    # aborts) and 266ad50a (three generation segments the
-                    # local request-fit guard refused).
+                    # aborts), 266ad50a (three generation segments the
+                    # local request-fit guard refused) and ddbe3efc (three
+                    # generation segments that spent their request budget).
                     pass
                 elif breaker.record_failure(model_id, exc, retry_budget) and would_retry:
                     # The run outlasted a full retry cycle across calls, but
