@@ -56,6 +56,24 @@ class TestSetModuleLevels:
         assert logging.getLogger("transformers").level == logging.NOTSET
 
 
+class TestTeardownNoise:
+    """Windows proactor teardown noise must not print a second traceback.
+
+    ``asyncio.windows_events`` logs one ERROR with a traceback when a pipe's
+    handle dies before the loop cancels it - after the command already
+    reported its own failure, and about nothing the user can act on.
+    """
+
+    def test_the_terminal_handler_drops_the_teardown_logger(self) -> None:
+        configure_logging()
+        handler = next(handler for handler in logging.root.handlers if isinstance(handler, RichHandler))
+        teardown = logging.LogRecord("asyncio.windows_events", logging.ERROR, __file__, 72, "Cancelling an overlapped future failed", None, None)
+        real = logging.LogRecord("kompend.compilation", logging.WARNING, __file__, 1, "a real failure", None, None)
+
+        assert handler.filter(teardown) is False
+        assert handler.filter(real), "a real failure still reaches the terminal"
+
+
 class TestThirdPartyRouting:
     """Default routing for the libraries that dominate parse-time chatter."""
 

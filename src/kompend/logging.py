@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final, Protocol
+from typing import Final, Protocol, override
 
 from rich.console import Console
 from rich.logging import RichHandler
@@ -78,6 +78,12 @@ THIRD_PARTY_LOG_LEVELS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+#: The stdlib logger that reports a Windows proactor pipe whose handle is
+#: already gone when the loop closes it. It fires during teardown, after the
+#: command has already reported its own outcome, and says nothing about it.
+_TEARDOWN_LOGGER: Final[str] = "asyncio.windows_events"
+
+
 @dataclass
 class _LoggingState:
     """Mutable module state (no ``global`` statements): the two named handlers.
@@ -91,6 +97,22 @@ class _LoggingState:
     terminal_handler: RichHandler | None = None
     run_log_handler: RunLogHandler | None = None
     module_levels: dict[str, int] = field(default_factory=dict)
+
+
+class _TeardownNoiseFilter(logging.Filter):
+    """Keep event-loop teardown noise off the terminal; the run log keeps it.
+
+    ``asyncio.windows_events`` logs one ERROR with a traceback when a pipe's
+    handle dies before the loop cancels it. Rendered through the Rich handler
+    it is a full traceback next to the one-line error the command already
+    printed, so the run looks like it crashed twice for one failure. The
+    filter sits on the terminal handler only.
+    """
+
+    @override
+    def filter(self, record: logging.LogRecord) -> bool:
+        """False for the teardown logger's records, True for everything else."""
+        return not record.name.startswith(_TEARDOWN_LOGGER)
 
 
 class _ConfigLike(Protocol):
@@ -290,6 +312,7 @@ def configure_logging() -> None:
         tracebacks_width=None,
         level=DEFAULT_LEVEL,
     )
+    handler.addFilter(_TeardownNoiseFilter())
     logging.root.handlers.clear()
     logging.root.addHandler(handler)
     # The root level stays at DEBUG: the terminal handler's own level (set
