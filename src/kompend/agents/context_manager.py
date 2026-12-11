@@ -326,7 +326,7 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
         before = _clamp_oversized(pinned, trigger, self.tokenizer, cap)
         compacted = await self.strategy.compact(before.messages, ctx)
         outcome = _clamp_oversized(compacted, trigger, self.tokenizer, cap).merged_with(before)
-        outcome = _escalate(outcome, trigger, self.tokenizer)
+        outcome = _escalate(outcome, trigger, self.tokenizer, window=window)
         _warn_if_still_over(outcome, trigger, self.tokenizer, label="Context compaction", window=window)
         _reject_oversized_request(outcome, trigger, self.tokenizer, label="Context compaction")
         self._baseline_tokens = estimate_token_count(outcome.messages, self.tokenizer)
@@ -353,7 +353,7 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
             ctx.messages[:] = before.messages
         request_context = await self.strategy.before_model_request(ctx, request_context)
         outcome = _clamp_oversized(list(ctx.messages), trigger, self.tokenizer, cap).merged_with(before)
-        outcome = _escalate(outcome, trigger, self.tokenizer)
+        outcome = _escalate(outcome, trigger, self.tokenizer, window=window)
         if outcome.dropped:
             ctx.messages[:] = outcome.messages
             request_context = replace(request_context, messages=outcome.messages)
@@ -1514,15 +1514,30 @@ def _escalate(
     outcome: _ClampOutcome,
     target: int | None,
     tokenizer: Callable[[str], int] | None,
+    *,
+    window: int | None = None,
 ) -> _ClampOutcome:
     """Drop the turns the tiers could not shrink, and name every drop.
 
-    The last resort of the compaction stack: the tiers drop or summarise
-    whole messages, so a history that still exceeds its target after every
-    tier ran needs a message to go. The drop is logged by name — role, size
-    and part kinds — so a run log says which turn the escalation gave up.
+    The last resort of the compaction stack, and the *sendability* bound is
+    its bound: the tiers drop or summarise whole messages, so a history that
+    still exceeds the usable window after every tier ran needs a message to
+    go. The compaction target is an optimisation point, not a limit, so a
+    history that sits between the two keeps its summary — dropping it to reach
+    the target deleted the fold's only record on every pass (run 9a57ec80:
+    107 messages at ~45 987 tokens against a 45 619-token trigger, inside a
+    50 688-token usable window, lost its summary). The drop is logged by name
+    — role, size and part kinds — so a run log says which turn the escalation
+    gave up.
     """
-    escalated = _drop_largest_to_target(outcome.messages, target, tokenizer)
+    floor = usable_window_tokens(window) if window else None
+    if target is None:
+        limit = floor
+    elif floor is None:
+        limit = target
+    else:
+        limit = max(target, floor)
+    escalated = _drop_largest_to_target(outcome.messages, limit, tokenizer)
     if not escalated.dropped:
         return outcome
     logger.warning(

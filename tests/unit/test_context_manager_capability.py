@@ -278,6 +278,31 @@ class TestCompactionEscalation:
     50 502 tokens and the tiers only drop or summarise whole messages.
     """
 
+    def test_a_history_between_target_and_usable_keeps_its_turns(self) -> None:
+        """The target is an optimisation point; only the usable window is a limit.
+
+        Run 9a57ec80: 107 messages at ~45 987 tokens against a 45 619-token
+        trigger, inside a 50 688-token usable window, and the escalation
+        deleted the summary to close the gap — on every pass.
+        """
+        messages = _heavy_history(messages=6, chars_per_message=9_600)
+        total = estimate_context_tokens(messages, conservative_tokens)
+        assert 45_619 < total < usable_window_tokens(64_000)
+
+        outcome = _escalate(_ClampOutcome(list(messages), [], False), 45_619, conservative_tokens, window=64_000)
+
+        assert not outcome.dropped
+        assert len(outcome.messages) == len(messages)
+
+    def test_a_history_above_the_usable_window_still_loses_a_turn(self) -> None:
+        messages = _heavy_history(messages=9, chars_per_message=9_600)
+        assert estimate_context_tokens(messages, conservative_tokens) > usable_window_tokens(64_000)
+
+        outcome = _escalate(_ClampOutcome(list(messages), [], False), 45_619, conservative_tokens, window=64_000)
+
+        assert outcome.dropped
+        assert len(outcome.messages) < len(messages)
+
     async def test_the_largest_turn_goes_when_the_tiers_cannot_win(self, caplog: pytest.LogCaptureFixture) -> None:
         gate = _gated()
         messages = _heavy_history(messages=3, chars_per_message=37_500)
