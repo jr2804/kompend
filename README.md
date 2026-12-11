@@ -14,6 +14,20 @@ extraction intact. [Read the full motivation →](https://jr2804.github.io/kompe
 > **ACP agent** — implements the [Agent Client Protocol](https://agentclientprotocol.com) for credential-free LLM injection via `kompend agent`.
 > **PydanticAI-native** — every LLM call routes through typed agents with failover chains; [models.dev](https://models.dev) catalog resolves any provider.
 
+## Contents
+
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Commands](#commands)
+- [Key subsystems](#key-subsystems)
+- [LLM configuration](#llm-configuration)
+- [Limitations](#limitations)
+- [Documentation](#documentation)
+- [Development](#development)
+- [Installing kompend as a dependency](#installing-kompend-as-a-dependency)
+- [License](#license)
+- [Acknowledgments](#acknowledgments)
+
 ## How it works
 
 ![kompend 5-tier pipeline: Preprocessing → Chunking → Resolution → Compilation → Output](./assets/readme/pipeline.svg)
@@ -68,8 +82,10 @@ kompend query "How does attention scale with sequence length?"
 | `kompend doctor`                              | Validate dirs, parsers, LLM/VLM connectivity              |
 | `kompend status`                              | Show source/article/word counts and last compile time     |
 | `kompend config get/set/list/path`            | Inspect and edit configuration (5-layer precedence)       |
-| `kompend lint run`                            | Lint wiki: 8 structural + 4 LLM rules (`--fix`, `--llm`)  |
-| `kompend review list/approve/reject`          | Manage the review queue for compiled pages                |
+| `kompend lint check`                          | Structural lint only — 13 deterministic rules, no LLM (`--fix` on by default) |
+| `kompend lint all`                            | Every lint step — check, rumdl format, semantic, gaps, remediation       |
+| `kompend lint semantic`                       | LLM rules only — factual consistency, clarity, coverage gaps, contradictions |
+| `kompend review list/approve/reject/lock`     | Manage the review queue for compiled pages                |
 | `kompend capture "..."` / `learn` / `distill` | Capture notes → synthesize into wiki pages                |
 | `kompend write "TITLE"`                       | One-shot wiki page from a title + optional sources        |
 | `kompend provenance [SLUG]`               | Trace a page to its source files                          |
@@ -84,21 +100,22 @@ Full option reference: `kompend <command> --help`
 
 | Subsystem            | Description                                                                                                                                               |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **RAG / Search**     | `HybridRetriever` fuses FTS + vector + token-overlap + raw sources via reciprocal rank fusion. Embeddings via any pydantic-ai provider (`ollama:`, `openai:`, …). |
+| **RAG / Search**     | `HybridRetriever` answers from the sqlite-vec store (`vectors.db`); `KeywordRetriever` covers wikis without an index. Embeddings are opt-in via `compile.embedding.model` (any pydantic-ai provider) — unset means keyword search. Query expansions (expansion, CRAG, re-rank, HyDE, contextual) are off by default. |
 | **Memory lifecycle** | Confidence decay, tier promotion (working → episodic → semantic → procedural), supersession detection.                                                    |
 | **Review queue**     | Route compiled pages through approve/reject/lock before publishing.                                                                                       |
-| **MCP server**       | Stdio server exposing `parse_document`, `compile_wiki`, `wiki_capture`, `wiki_learn` to Claude Code, Cursor, etc.                                         |
+| **MCP server**       | Stdio server exposing 57 tools (`wiki_parse`, `wiki_compile`, `wiki_query`, `wiki_capture`, `memory_*`, `lint_*`, …) to Claude Code, Cursor, etc.            |
 | **ACP agent**        | Agent Client Protocol server: editors drive kompend's own tools over stdio; the LLM model comes from your config.                                            |
 | **Configuration**    | 5-layer precedence: CLI > env (`KOMP_*`) > project (`.kompend/config.toml`, walks up) > global (`~/.config/kompend/`) > defaults.                               |
 
 ## LLM configuration
 
-kompend uses `provider/model` strings resolved by `build_model()`:
+kompend uses `provider/model` strings resolved by `build_model()`, in this order:
 
-1. **models.dev catalog** — custom providers with known API URLs (`claudinio/`, `opencode/`, `deepseek/`) construct OpenAI-compatible models.
-2. **pydantic-ai native** — standard providers (`ollama/`, `openai/`, `anthropic/`, `google/`) via `infer_model()`.
+1. **pydantic-ai native** — standard providers (`ollama/`, `openai/`, `anthropic/`, `google/`) via `infer_model()`.
+2. **User-defined providers** — a `[providers.<name>]` block with a `base_url` (plus optional `api_key`, `api_type`, `context_window`). A user block wins over the catalog for the same provider id.
+3. **models.dev catalog** — custom providers with known API URLs (`claudinio/`, `opencode/`, `deepseek/`) construct OpenAI-compatible models.
 
-API keys come from the env var each provider advertises. No `api_key` in config:
+Native and catalog providers read the API key from the env var each provider advertises — no key in config. A user-defined `[providers.<name>]` block is the exception: it takes `api_key` directly, or a `${VAR_NAME}` reference.
 
 ```toml
 [compile.llm]
@@ -108,12 +125,22 @@ reasoning_effort = "none"             # tame over-thinking local models
 ```
 
 kompend auto-detects each model's context window and sizes every call to fit.
-**Recommended: a model with ≥ 32K context** (16K is the functional floor;
-the generation stage reserves 16K output tokens). See the
+**Recommended: a model with ≥ 32K context** (8K–16K is the functional floor).
+The answer reserve is a quarter of the window, capped at 8K tokens, and kompend
+sends no `max_tokens` — the window is what stops a reply. See the
 [LLM configuration guide](https://jr2804.github.io/kompend/guides/llm-config/#context-window-requirements)
-for the full breakdown.
+for the full breakdown and the per-window numbers.
 
-See the [LLM configuration guide](https://jr2804.github.io/kompend/guides/llm-config/) for the full reference.
+## Limitations
+
+What kompend deliberately does not do:
+
+- **It is not a service.** Every run is an explicit command — no watch mode, no daemon, no lock file, so two compiles against the same vault will race.
+- **One vault per invocation.** `--wiki-dir` picks the project; there is no multi-vault workspace and no cross-vault graph.
+- **The web UI has no authentication.** `kompend serve` binds `127.0.0.1:8765`; put your own auth in front before exposing it.
+- **Semantic search is opt-in.** Without `compile.embedding.model` the vector store is never built and queries fall back to keyword search.
+- **Scanned documents need extras.** OCR and layout-aware parsing live in `kompend[ocr]`, `kompend[mineru]` and `kompend[pymupdf]`; the default install keeps cheap native text and marks degraded pages rather than inventing content.
+- **Parsing parallelism is GIL-bound.** Document parsing only runs in parallel on free-threaded CPython (3.14t+), and heavy parses are serialized by default (`ingest.max_concurrent_heavy_parses = 1`).
 
 ## Documentation
 
@@ -126,7 +153,7 @@ git clone <repo-url> && cd kompend
 uv sync                    # install deps
 uv run kompend --help         # verify CLI
 uv run pytest tests/       # run tests
-mise test                  # run all quality checks
+mise all                   # every gate: tests, ruff, ty, codespell, rumdl, mkdocs
 ```
 
 ## Installing kompend as a dependency
