@@ -117,6 +117,28 @@ class TestLexicalTier:
         index = _index(("beta.md", _BETA))
         assert "POLQA" in index.search("POLQA")[0].snippet
 
+    def test_the_preview_opens_on_the_densest_match_not_the_first(self) -> None:
+        """The first mention in a converted document is its table of contents.
+
+        A preview there is what the judge rightly rejects, and paging from
+        it sends the reader through the contents instead of the section
+        (run ca5ed259: concepts plainly in the sources judged "0 of 5
+        candidates relevant" because every preview was a contents window).
+        """
+        header = "Comfort Noise Generation (CNG) is listed here once. " + "filler without the sought terms. " * 40
+        body = (
+            "Comfort noise generation (CNG) fills silence breaks. "
+            "The comfort noise generation estimator tracks the noise floor, and CNG frames "
+            "carry comfort noise while speech pauses. "
+        ) * 3
+        index = _index(("spec.md", header + body))
+
+        hit = index.search("comfort noise generation CNG")[0]
+
+        assert "listed here once" not in hit.snippet
+        assert "noise floor" in hit.snippet
+        assert hit.offset >= len(header) - 120  # the lead before the densest window, which opens in the body
+
     def test_segments_of_one_source_concatenate_back_into_it(self) -> None:
         index = SourceIndex.from_segments([[("alpha.md", _ALPHA[:20]), ("alpha.md", _ALPHA[20:]), ("beta.md", _BETA)]])
         assert len(index) == 2
@@ -321,6 +343,29 @@ class TestJudgeTier:
             judged = [hit.stem for hit in index.search("transcoder", k=len(_JUDGE_SOURCES))]
         assert judged == expected
         assert embedder.calls, "the semantic tier must have been asked"
+
+    def test_a_judge_that_finds_nothing_relevant_falls_through_to_the_semantic_tier(self) -> None:
+        """A unanimous "no" on the previews keeps the whole-source evidence.
+
+        BM25 matched the sources as wholes; the judge read one preview of
+        each. When every preview is rejected the ranking falls through —
+        the semantic tier here, the lexical order without a provider —
+        instead of letting a contents-window preview hide a source.
+        """
+        vectors = _semantic_vectors()
+        with patch("kompend.compilation.source_search.make_provider", return_value=_MappingEmbedder(vectors)):
+            semantic = SourceIndex(_JUDGE_SOURCES, embedding_model="fake/model")
+            expected = [hit.stem for hit in semantic.search("transcoder", k=len(_JUDGE_SOURCES))]
+        judge = _JudgePolicy()
+        embedder = _MappingEmbedder(vectors)
+        with (
+            judge.installed(),
+            patch("kompend.compilation.source_search.make_provider", return_value=embedder),
+        ):
+            index = SourceIndex(_JUDGE_SOURCES, embedding_model="fake/model", decision=_DECISION)
+            judged = [hit.stem for hit in index.search("transcoder", k=len(_JUDGE_SOURCES))]
+        assert judged == expected
+        assert embedder.calls, "the all-no verdict must hand the ranking back to the semantic tier"
 
     def test_rank_fusion_is_stable_when_every_verdict_agrees(self) -> None:
         """fast-jev-compaction#154: probability scale shifts, order does not.

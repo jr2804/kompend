@@ -24,7 +24,13 @@ uses for page titles:
   never by thresholding a probability: fast-jev-compaction#154 measured that
   probabilities shift with request shape while their order holds. When the
   judge is live it replaces the semantic tier below; verdicts are cached
-  per ``(query, snippet)`` so a repeated query in a run costs nothing.
+  per ``(query, snippet)`` so a repeated query in a run costs nothing. When
+  it finds nothing relevant in the previews, the ranking falls through to
+  the tiers below instead of trusting a rejection: BM25 matched the source
+  as a whole, the judge read one preview of it — a preview that opens on a
+  table-of-contents window says nothing about the section behind it, and a
+  miss there sent the generation model paging from the contents until its
+  request budget died (run ca5ed259).
 - **Semantic** (when ``[embedding] model`` is configured and no judge is):
   cosine between the query and the matched snippet of the best lexical
   candidates. The snippets are cached per string, so a segment pays for
@@ -47,6 +53,7 @@ import hashlib
 import math
 import re
 import threading
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -70,7 +77,7 @@ SOURCE_WINDOW_CHARS: Final[int] = 6000
 #: Characters of context shown around a match in a search reply. The reply
 #: carries the match offset, so this is the preview of what is there — the
 #: agent reads the rest through ``read_source_window()``.
-SNIPPET_CHARS: Final[int] = 400
+SNIPPET_CHARS: Final[int] = 800
 
 #: How many lexical candidates the semantic tier re-scores. Re-scoring is one
 #: embedding call per candidate snippet, cached afterwards; the tail of the
@@ -109,6 +116,12 @@ _MIN_TOKEN_CHARS: Final[int] = 2
 #: Characters of text kept before a match so a snippet opens on words rather
 #: than mid-word.
 _SNIPPET_LEAD: Final[int] = 120
+
+#: Most match positions one preview search scores as window starts. A term
+#: that occurs more often than this in a long source is scored on an even
+#: stride through its occurrences instead of every one; the counts behind a
+#: window still come from the full occurrence lists.
+_MAX_WINDOW_CANDIDATES: Final[int] = 2048
 
 logger = get_logger(__name__)
 
@@ -295,8 +308,10 @@ class SourceIndex:
         """Re-order the BM25-ranked *pool* by the judge's verdicts.
 
         Returns the reordered pool, or ``None`` when the judge cannot run at
-        all — the caller then falls through to the semantic tier (today's
-        behavior). Ordering is rank fusion, never a probability threshold:
+        all or found nothing relevant in the previews — the caller then
+        falls through to the semantic tier, which keeps the lexical order
+        when no provider is live. Ordering is rank fusion, never a
+        probability threshold:
         judge-relevant candidates first, BM25 order inside each group, and a
         candidate without a verdict keeps its BM25 rank.
         """
@@ -354,6 +369,15 @@ class SourceIndex:
             len(pool),
             order,
         )
+        if not relevant:
+            # Every preview was rejected. The previews are windows, and a
+            # window can miss the material a source holds elsewhere (a
+            # contents page previews exactly like that), while BM25 matched
+            # the source as a whole. Trust the whole-source evidence over
+            # the previews: fall through to the semantic tier, which keeps
+            # the lexical order when no provider is live.
+            logger.info("Source search judge found nothing relevant in the previews for %r — keeping the lexical ranking.", query)
+            return None
         return relevant + rest
 
     def _ask_judge(
@@ -451,8 +475,7 @@ class SourceIndex:
             frequency = counts.get(term)
             if not frequency:
                 continue
-            document_frequency = self._document_frequency[term]
-            idf = math.log(1.0 + (len(self._counts) - document_frequency + 0.5) / (document_frequency + 0.5))
+            idf = self._term_weight(term)
             saturation = frequency * (_K1 + 1) / (frequency + _K1 * (1.0 - _B + _B * length / self._avg_length))
             score += idf * saturation
         return score
@@ -482,19 +505,60 @@ class SourceIndex:
         return SourceHit(stem=stem, offset=offset, total_chars=len(self._texts[stem]), score=score, snippet=snippet)
 
     def _locate(self, stem: str, terms: set[str]) -> tuple[int, str]:
-        """Return the offset of the best match in *stem* and its preview."""
+        """Return the offset of the densest match window in *stem* and its preview.
+
+        The preview opens on the window where the query terms cluster —
+        weighted by rarity, repetitions discounted — not on the first
+        mention. In a converted document the first mention is the table of
+        contents almost every time, and a contents preview is what the judge
+        rightly rejects and what sends the reader paging from the contents
+        page instead of the section (run ca5ed259). A window that starts at
+        an occurrence loses nothing by starting later, so every occurrence
+        is a candidate start; a very frequent term is scored on an even
+        stride (see :data:`_MAX_WINDOW_CANDIDATES`) while the counts behind
+        each window still come from the full occurrence lists.
+        """
         text = self._texts[stem]
         lowered = text.lower()
-        best_offset = -1
+        positions: dict[str, list[int]] = {}
+        weights: dict[str, float] = {}
         for term in terms:
-            position = lowered.find(term)
-            if position >= 0 and (best_offset < 0 or position < best_offset):
-                best_offset = position
-        if best_offset < 0:
-            head = text[:SNIPPET_CHARS]
-            return 0, head
-        start = max(0, best_offset - _SNIPPET_LEAD)
+            occurrences: list[int] = []
+            start = 0
+            while True:
+                found = lowered.find(term, start)
+                if found < 0:
+                    break
+                occurrences.append(found)
+                start = found + 1
+            if occurrences:
+                positions[term] = occurrences
+                weights[term] = self._term_weight(term)
+        if not positions:
+            return 0, text[:SNIPPET_CHARS]
+        starts = sorted({position for occurrences in positions.values() for position in occurrences})
+        if len(starts) > _MAX_WINDOW_CANDIDATES:
+            stride = -(-len(starts) // _MAX_WINDOW_CANDIDATES)
+            starts = starts[::stride]
+        best_position = starts[0]
+        best_score = -1.0
+        for position in starts:
+            end = position + SNIPPET_CHARS
+            score = 0.0
+            for term, occurrences in positions.items():
+                count = bisect_left(occurrences, end) - bisect_right(occurrences, position - 1)
+                if count:
+                    score += weights[term] * math.sqrt(count)
+            if score > best_score:
+                best_score = score
+                best_position = position
+        start = max(0, best_position - _SNIPPET_LEAD)
         return start, text[start : start + SNIPPET_CHARS]
+
+    def _term_weight(self, term: str) -> float:
+        """The BM25 rarity weight of *term* across the run's sources."""
+        document_frequency = self._document_frequency.get(term, 0)
+        return math.log(1.0 + (len(self._counts) - document_frequency + 0.5) / (document_frequency + 0.5))
 
     def _embed(self, text: str) -> list[float] | None:
         if self._provider is None:
