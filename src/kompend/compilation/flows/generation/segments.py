@@ -314,7 +314,7 @@ def _shrink_and_requeue(
         stranded = [c for c in broker.consumed(unit.seg_id) if not coverage.covered(str(c.get(ExtractionField.NAME, "")), seg_titles)]
         if stranded:
             broker.requeue(unit.seg_id, stranded)
-        pending.append(
+        pending.appendleft(
             _SegmentUnit(
                 label=f"{unit.label} (reset)",
                 seg_id=unit.seg_id,
@@ -382,10 +382,13 @@ def _split_by_adaptation(
         return ShrinkOutcome.DECLINED
     (sources_a, concepts_a), (sources_b, concepts_b) = halves
     broker.drain_caller(unit.seg_id)
-    for sub, sub_sources, sub_concepts in (("a", sources_a, concepts_a), ("b", sources_b, concepts_b)):
+    # The halves go to the FRONT of the queue, in order: a split exists because
+    # this unit failed, so its smaller halves are the next thing worth running,
+    # not work for after every untouched segment.
+    for sub, sub_sources, sub_concepts in (("b", sources_b, concepts_b), ("a", sources_a, concepts_a)):
         sub_id = f"{unit.seg_id}/s{sub}"
         broker.adopt_caller(sub_id, sub_concepts)
-        pending.append(
+        pending.appendleft(
             _SegmentUnit(
                 label=f"{unit.label} (split {unit.depth + 1}{sub})",
                 seg_id=sub_id,
@@ -434,10 +437,14 @@ def _shrink_concept_batch(
     if not concepts_a or not concepts_b or len(unfinished) < _MIN_CONCEPT_BATCH or unit.depth >= max_splits:
         return _judge_budget_floor(compiler, unit, signal, max_splits=max_splits, err=err, held=len(unfinished))
     broker.drain_caller(unit.seg_id)
-    for sub, sub_concepts in (("a", concepts_a), ("b", concepts_b)):
+    # Front of the queue, in order: the halved batches are the next thing to
+    # run, so the run learns whether a smaller batch answers before it spends
+    # hours on the untouched segments (run bc53b419 queued 16 halves behind
+    # 48 parents).
+    for sub, sub_concepts in (("b", concepts_b), ("a", concepts_a)):
         sub_id = f"{unit.seg_id}/c{sub}"
         broker.adopt_caller(sub_id, sub_concepts)
-        pending.append(
+        pending.appendleft(
             _SegmentUnit(
                 label=f"{unit.label} (batch {unit.depth + 1}{sub})",
                 seg_id=sub_id,
