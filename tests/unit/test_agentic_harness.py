@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol, cast
 
 import pytest
@@ -62,10 +63,26 @@ class TestConversationSearchWindow:
         """
         store = SqliteStepStore(database=tmp_path / "steps.db")
         capabilities = AgenticHarness(context_window=8192, step_store=store, search_history=True).build_capabilities()
-        search = next(cap for cap in capabilities if cap.__class__.__name__ == "ConversationSearch")
+        search = next(cap for cap in capabilities if cap.__class__.__name__.endswith("ConversationSearch"))
 
         assert cast(Any, search).max_matches == 3
         assert cast(Any, search).context_lines == 1
+
+    async def test_a_refused_query_answers_instead_of_spending_a_tool_retry(self, tmp_path: Path) -> None:
+        """A small model that keeps writing long queries must not end the run.
+
+        Run ca5ed259: three ``ModelRetry`` refusals exhausted the tool-retry
+        budget and the compile failed after fourteen hours.
+        """
+        store = SqliteStepStore(database=tmp_path / "steps.db")
+        capabilities = AgenticHarness(context_window=8192, step_store=store, search_history=True).build_capabilities()
+        search = next(cap for cap in capabilities if cap.__class__.__name__.endswith("ConversationSearch"))
+        ctx = cast(Any, SimpleNamespace(deps=None, run_id="run", conversation_id="conv"))
+
+        answer = await cast(Any, search)._search(ctx, "x " * 5_000, None)
+
+        assert answer.startswith("No search was run:")
+        assert "Shorten the query" in answer
 
 
 class TestSummarizerAgentHasNoMemory:

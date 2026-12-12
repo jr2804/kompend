@@ -47,6 +47,8 @@ from dataclasses import dataclass, field
 from typing import Final, cast
 
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.tools import AgentDepsT, RunContext
 from pydantic_ai_harness.compaction import ClampOversizedMessages
 from pydantic_ai_harness.compaction._context_window import DEFAULT_CONTEXT_WINDOW
 from pydantic_ai_harness.conversation_search import ConversationSearch, SnapshotHistorySource, SnapshotStore
@@ -131,7 +133,7 @@ class AgenticHarness:
                 # The concrete stores (SqliteStepStore, FileStepStore) implement
                 # list_snapshots; the harness StepStore protocol just omits it.
                 caps.append(
-                    ConversationSearch(
+                    _LenientConversationSearch(
                         source=SnapshotHistorySource(cast("SnapshotStore", self.step_store)),
                         scope="conversation",
                         max_matches=_SEARCH_MAX_MATCHES,
@@ -146,3 +148,21 @@ class AgenticHarness:
             caps.append(SystemReminders(reminders=(Reminder(content=self.reminder_content, interval=self.reminder_interval, tag=None),)))
         caps.extend(self.extra_capabilities)
         return caps
+
+
+class _LenientConversationSearch(ConversationSearch[AgentDepsT]):
+    """A refused recall query answers instead of spending a tool retry.
+
+    The harness rejects a query past its character or term bound with
+    ``ModelRetry``, so the model can shorten it. A small model that keeps
+    writing long queries burns the whole tool-retry budget and the run dies —
+    fourteen hours in, in run ca5ed259. The same sentence comes back here as
+    a tool result: the model reads the constraint, nothing is lost, and no
+    budget is spent on a search that was never going to run.
+    """
+
+    async def _search(self, ctx: RunContext[AgentDepsT], query: str, run_id: str | None) -> str:
+        try:
+            return await super()._search(ctx, query, run_id)
+        except ModelRetry as refusal:
+            return f"No search was run: {refusal} Shorten the query, or write your pages now."
