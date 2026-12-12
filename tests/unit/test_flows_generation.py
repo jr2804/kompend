@@ -627,6 +627,58 @@ class TestUnjudgedDecisionTier:
                 known_titles=[],
             )
 
+    def test_a_model_retry_on_a_wasted_session_earns_a_pass(self) -> None:
+        """A tool-retry exhaustion is not a dead request, so RETRY means retry.
+
+        Run ca5ed259: the tier answered "try again" and the flow ignored it,
+        because only a transport failure honoured a model RETRY - the compile
+        failed after fourteen hours on a segment that had answered every
+        request.
+        """
+        compiler = _compiler()
+        agent = MagicMock()
+        agent.run.side_effect = [RuntimeError("tool 'search_conversation_history' exceeded max retries"), _page_output()]
+        outcome = ErrorActionOutcome(state=DecisionState.ANSWERED, action=ErrorAction.RETRY)
+        with (
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+            patch("kompend.compilation.flows.generation.segments.decide_error_action", return_value=outcome),
+        ):
+            nodes, _slug_to_idx, _progress, _report = generate_all_pages_agentic(
+                compiler,
+                [{"name": "Listening Effort", "kind": "concept", "definition": "d"}],
+                [[("a", "x" * 500)]],
+                [],
+                pinned_facts=[],
+                known_titles=[],
+            )
+
+        assert agent.run.call_count == 2
+        assert [node.title for node in nodes] == ["Listening Effort"]
+
+    def test_a_model_skip_on_a_wasted_session_is_a_hole(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The tier's deliberate stop costs the segment its page, not the run."""
+        compiler = _compiler()
+        agent = MagicMock()
+        agent.run.side_effect = RuntimeError("tool 'search_conversation_history' exceeded max retries")
+        outcome = ErrorActionOutcome(state=DecisionState.ANSWERED, action=ErrorAction.SKIP)
+        with (
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+            patch("kompend.compilation.flows.generation.segments.decide_error_action", return_value=outcome),
+            caplog.at_level(logging.WARNING),
+        ):
+            nodes, _slug_to_idx, _progress, _report = generate_all_pages_agentic(
+                compiler,
+                [{"name": "Listening Effort", "kind": "concept", "definition": "d"}],
+                [[("a", "x" * 500)]],
+                [],
+                pinned_facts=[],
+                known_titles=[],
+            )
+
+        assert nodes == []
+        assert "the decision model skipped it" in caplog.text
+        assert "the run continues" in caplog.text
+
 
 class _SpentBudget(LLMOutputError):
     """The session's request budget: the boundary's wrap of ``UsageLimitExceeded``."""

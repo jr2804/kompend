@@ -31,12 +31,13 @@ from kompend.compilation.flows.generation.budget import (
 )
 from kompend.compilation.flows.generation.prompt import _categories_block, build_known_titles
 from kompend.compilation.flows.generation.segments import (
+    _DEAD_REQUEST_KINDS,
     _PASS_CONTINUATION_KINDS,
     DecisionReport,
-    FailureVerdict,
     _CoverageCredit,
     _failure_action,
     _format_uncovered_concepts,
+    _retry_advised,
     _SegmentUnit,
     _shrink_and_requeue,
     prepare_source_segments,
@@ -852,7 +853,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     break
                 if outcome is ShrinkOutcome.ABORT:
                     raise LLMOutputError(f"Agentic generation aborted for '{seg_id}': {exc}") from exc
-                retry_pass = kind in _PASS_CONTINUATION_KINDS or (kind is AgentFailureKind.TRANSIENT and action is ErrorAction.RETRY)
+                retry_pass = kind in _PASS_CONTINUATION_KINDS or _retry_advised(kind, verdict)
                 # A skip ends the ATTEMPT, not the segment: the next pass
                 # carries different material (the concepts the broker still
                 # holds and a fresh prompt), so the segment keeps asking
@@ -877,22 +878,18 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 record_unit_failure(stage="agentic-generation", unit=seg_id, exc=exc, attempts=passes)
                 gen_output = None
                 last_error = str(exc)
-                verdict = FailureVerdict(action=ErrorAction.SKIP, from_model=False)
-                if kind is AgentFailureKind.TRANSIENT:
-                    verdict = _failure_action(
-                        compiler,
-                        exc,
-                        stage=f"agentic-generation:{seg_id}",
-                        attempt=passes,
-                        max_attempts=cap,
-                        transient=True,
-                    )
-                    action = verdict.action
-                    if action is ErrorAction.ABORT:
-                        raise LLMOutputError(f"Agentic generation aborted for '{seg_id}': {exc}") from exc
-                    retry_pass = action is ErrorAction.RETRY
-                else:
-                    retry_pass = kind in _PASS_CONTINUATION_KINDS
+                verdict = _failure_action(
+                    compiler,
+                    exc,
+                    stage=f"agentic-generation:{seg_id}",
+                    attempt=passes,
+                    max_attempts=cap,
+                    transient=kind is AgentFailureKind.TRANSIENT,
+                )
+                action = verdict.action
+                if action is ErrorAction.ABORT:
+                    raise LLMOutputError(f"Agentic generation aborted for '{seg_id}': {exc}") from exc
+                retry_pass = kind in _PASS_CONTINUATION_KINDS or _retry_advised(kind, verdict)
                 outcome = _shrink_and_requeue(
                     broker,
                     coverage,
@@ -1034,11 +1031,14 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             sample = _format_uncovered_concepts(broker, seg_id, limit=10)
             debug_hint = f" (debug: {debug_file})" if debug_file else ""
             if not seg_titles:
-                if model_skip and last_kind is AgentFailureKind.EMPTY_ANSWER:
+                if model_skip and last_kind not in _DEAD_REQUEST_KINDS:
                     # The decision model told us to stop spending passes on
-                    # this segment, and the request did not die - it came
-                    # back empty. The segment has no page; the run continues
-                    # with the other segments and the reason is recorded.
+                    # this segment, and the request did not die — it answered
+                    # and the session was wasted. A deliberate verdict, not a
+                    # hole in the run: the segment has no page, the reason is
+                    # recorded, and the run continues (run ca5ed259 ended the
+                    # compile on exactly this because the kind was not an
+                    # empty answer).
                     logger.warning(
                         "TwoPhase: agentic %s (caller_id=%s) produced no page(s) for any of its %d assigned "
                         "concept(s) (passes=%d, cap=%d, verdict=%s) - the decision model skipped it: %s. "

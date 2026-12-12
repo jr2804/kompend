@@ -261,7 +261,13 @@ merging and an optional iterative WiCER refinement loop.
   empty because the model skipped it is a recorded hole — the warning
   names the verdict, the pass count and the cap, and the run continues —
   while a segment whose request died still fails the compile. A run that
-  produced no page at all still fails (`Generation failed: 0 of …`).
+  produced no page at all still fails (`Generation failed: 0 of …`). A model
+  `RETRY` is honoured for every kind (`_retry_advised`), not only for a
+  transport failure — a wasted session is not a dead request (run ca5ed259
+  answered "try again" and the flow ended the compile anyway). A model `SKIP`
+  is a hole unless the request itself died (`_DEAD_REQUEST_KINDS`: transport,
+  provider refusal), because a segment the provider never answered is not a
+  deliberate stop.
 - **A spent session request budget halves the batch, not the source**
   (`flows/generation/`). Pydantic-ai's per-run request budget is arithmetic,
   not a model judgment, so `_failure_action` retries without consulting the

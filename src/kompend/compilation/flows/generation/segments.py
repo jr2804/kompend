@@ -54,6 +54,14 @@ _PASS_CONTINUATION_KINDS: Final[frozenset[AgentFailureKind]] = frozenset(
 _COVER_SEMANTIC_THRESHOLD = 0.65
 
 
+#: Failure kinds where the request itself died — transport, or a provider that
+#: refused the size. A decision-model skip cannot turn those into a hole: the
+#: run would otherwise report a segment the provider never answered as a
+#: deliberate stop. Every other kind answers, so a model skip there is a
+#: judgment and the segment becomes a recorded hole.
+_DEAD_REQUEST_KINDS: Final[frozenset[AgentFailureKind]] = frozenset({AgentFailureKind.TRANSIENT, AgentFailureKind.CONTEXT_OVERFLOW})
+
+
 #: Failure kinds whose remedy is a judgment call: Loop 2 may be consulted
 #: when the deterministic policy declines them. Transport failures and
 #: provider overflows are arithmetic — the model is never asked about those.
@@ -560,6 +568,20 @@ def _format_uncovered_concepts(
         rendered.append(f"{name} [sources: {sources_str}]")
     suffix = "…" if len(items) > limit else ""
     return ", ".join(rendered) + suffix
+
+
+def _retry_advised(kind: AgentFailureKind, verdict: FailureVerdict) -> bool:
+    """Whether a failed pass's verdict asks for another one.
+
+    A transport failure is worth repeating on the deterministic path; for
+    every other kind only the decision model's ``RETRY`` earns one. The flow
+    used to honour a model ``RETRY`` only for a transport failure, so a model
+    that answered "try again" on a tool-retry exhaustion still ended the
+    compile after a single pass (run ca5ed259, 14 hours in).
+    """
+    if verdict.action is not ErrorAction.RETRY:
+        return False
+    return verdict.from_model or kind is AgentFailureKind.TRANSIENT
 
 
 def _failure_action(
