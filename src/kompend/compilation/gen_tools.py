@@ -27,7 +27,7 @@ from typing import Any, Final
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.messages import ModelMessage, ModelResponse
 
-from kompend.agents.types import ToolGenerationDeps
+from kompend.agents.types import ResearchRefusal, ToolGenerationDeps
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.templates import get_template_loader
 from kompend.llm.format import encode_for_llm
@@ -41,6 +41,8 @@ _LISTED_STEMS: Final[int] = 20
 
 #: What a research tool answers once the pass's research budget is spent.
 _RESEARCH_SPENT_TEMPLATE: Final[str] = "compilation/generation_research_spent.md.j2"
+#: What it answers when the turn already made its research call.
+_RESEARCH_TURN_TEMPLATE: Final[str] = "compilation/generation_research_turn_limit.md.j2"
 
 _loader = get_template_loader()
 logger = get_logger(__name__)
@@ -190,8 +192,13 @@ def _charge_research(ctx: RunContext[ToolGenerationDeps]) -> str | None:
     budget = ctx.deps.research_budget
     if budget is None:
         return None
-    if budget.charge(_turn_index(ctx.messages)):
+    refusal = budget.charge(_turn_index(ctx.messages))
+    if refusal is None:
         return None
+    if refusal is ResearchRefusal.TURN_CALLS:
+        # Not a log line of its own: the turn already got its window, and the
+        # model reads the redirect in the tool result.
+        return _loader.render(_RESEARCH_TURN_TEMPLATE, calls=budget.calls_per_turn)
     # Once per pass at INFO - it is the line an operator tunes the share by -
     # and at DEBUG for a model that keeps asking afterwards.
     log = logger.info if budget.refused_turns == 1 else logger.debug

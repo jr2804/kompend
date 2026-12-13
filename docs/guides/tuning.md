@@ -175,6 +175,18 @@ every pass that researched past three quarters wrote nothing. Hence `0.7`.
 Set `0` to leave research unbounded — useful with a strong tool model on a
 corpus where cross-source synthesis is the point.
 
+A turn's tool results arrive as **one message**, so a model that batches
+three windows in one turn creates a ~25k-token message that compaction
+cannot shrink below the window — the request then fails the input-fit guard
+and the segment resets until the run dies. `generation_research_calls_per_turn`
+(default `1`) bounds that: a model that wants several windows spends several
+turns, which the turn allowance already limits.
+
+| Parameter | Default | Effect |
+|---|---|---|
+| `compile.budget.generation_research_share` | `0.7` | research turns a pass may spend, as a share of its request budget; `0` leaves research unbounded |
+| `compile.budget.generation_research_calls_per_turn` | `1` | research calls one turn may make; each window is one message, so a batch can outgrow the window |
+
 Once the share is spent, both tools answer with a redirect instead of
 searching, and the pass writes from its segment and the concept definitions.
 A unit that still produces nothing is recorded in the wiki's

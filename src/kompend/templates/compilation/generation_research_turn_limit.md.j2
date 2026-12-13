@@ -1,0 +1,10 @@
+---
+variables:
+  - name: calls
+    required: true
+role: compile.generate
+response_format: text
+---
+This turn already made its {{ calls }} research call(s). Do not call search_sources or read_source_window again in this turn.
+
+Write pages now from what you have read, or make your next turn a tool turn that reads only the segment itself (read_segment).

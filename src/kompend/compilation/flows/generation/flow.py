@@ -1189,11 +1189,15 @@ def _research_budget(compiler: TwoPhaseRuntime, agent: AgenticGenerationAgent, d
     the batch instead of being a number of its own. ``None`` leaves research
     unbounded: the share is ``0``, or the pass has no request budget.
     """
-    share = compiler._config.budget.generation_research_share
+    budget_config = compiler._config.budget
+    share = budget_config.generation_research_share
     request_limit = agent.request_budget_for(deps)
     if share <= 0 or not isinstance(request_limit, int):
         return None
-    return ResearchBudget(limit=max(1, math.floor(request_limit * share)))
+    return ResearchBudget(
+        limit=max(1, math.floor(request_limit * share)),
+        calls_per_turn=budget_config.generation_research_calls_per_turn,
+    )
 
 
 def _priced_request_tokens(

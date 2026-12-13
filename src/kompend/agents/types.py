@@ -8,10 +8,20 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any, NotRequired, Protocol, TypedDict
 
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.models import ImageRef
+
+
+class ResearchRefusal(StrEnum):
+    """Why a research call was answered with a redirect instead of running."""
+
+    #: The pass spent its research turns.
+    TURN_BUDGET = "turn-budget"
+    #: The turn already made as many calls as one turn may make.
+    TURN_CALLS = "turn-calls"
 
 
 @dataclass
@@ -73,29 +83,43 @@ class ResearchBudget:
     reads as a new turn and is charged, never refunded. The generation flow
     arms a fresh budget per pass from the pass's request budget times
     ``compile.budget.generation_research_share``.
+
+    ``calls_per_turn`` bounds one turn separately, because a turn's results
+    arrive as ONE message: a model batching five windows creates a ~41k-token
+    message that compaction can never shrink below the window (run
+    8b200b50). A model that wants more than one window per turn spends more
+    turns, which the turn allowance already bounds.
     """
 
     limit: int
-    _charged: int = field(default=0, repr=False)
-    _refused: int = field(default=0, repr=False)
-    _turn: int | None = field(default=None, repr=False)
-    _allowed: bool = field(default=True, repr=False)
+    calls_per_turn: int = 1
+    _charged: int = 0
+    _refused: int = 0
+    _turn: int | None = None
+    _turn_calls: int = 0
+    _allowed: bool = True
 
-    def charge(self, turn: int) -> bool:
-        """Charge *turn*; ``False`` once the allowance is spent.
+    def charge(self, turn: int) -> ResearchRefusal | None:
+        """Charge one research call in *turn*; the refusal, or ``None``.
 
-        Every call of one turn gets the same answer, so the second research
-        call of a refused turn is refused too instead of slipping through
-        because its turn was already seen.
+        Every call of one turn sees the same turn verdict, so the second
+        research call of an exhausted pass is refused too instead of slipping
+        through because its turn was already seen.
         """
         if turn != self._turn:
             self._turn = turn
+            self._turn_calls = 0
             self._allowed = self._charged < self.limit
             if self._allowed:
                 self._charged += 1
             else:
                 self._refused += 1
-        return self._allowed
+        if not self._allowed:
+            return ResearchRefusal.TURN_BUDGET
+        self._turn_calls += 1
+        if self._turn_calls > self.calls_per_turn:
+            return ResearchRefusal.TURN_CALLS
+        return None
 
     @property
     def spent(self) -> int:

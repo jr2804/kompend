@@ -416,6 +416,10 @@ segment_shrink_attempts = 2
 # from its segment and the concept definitions instead of dying on its
 # request budget with no page. 0 leaves research unbounded.
 generation_research_share = 0.7
+# Research calls one model turn may make. A turn's results arrive as one
+# message, so a model batching several windows creates a message compaction
+# cannot shrink below the window. 1 keeps a turn at one window.
+generation_research_calls_per_turn = 1
 summary_session_batch_size = 20
 summary_session_stall_retries = 1
 # Consecutive successful sessions that restore one step of a batch limit a

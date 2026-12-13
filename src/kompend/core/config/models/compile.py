@@ -90,6 +90,13 @@ class BudgetConfig(_KompendBaseModel):
     #: thirds of its budget, and every pass that reached three quarters wrote
     #: nothing (run bc53b419). ``0`` leaves research unbounded.
     generation_research_share: float = Field(default=0.7, ge=0.0, le=1.0, validation_alias=EnvVar.BUDGET_GENERATION_RESEARCH_SHARE)
+    #: Research calls one model turn may make. A turn's returns arrive as ONE
+    #: message, so a model that batches five windows in a turn creates a
+    #: ~41k-token message the compaction clamp can never shrink below the
+    #: window - the request then fails the input-fit guard (run 8b200b50).
+    #: ``1`` keeps one turn at one window; a model that wants more spends more
+    #: turns, which the research share already bounds.
+    generation_research_calls_per_turn: int = Field(default=1, ge=1, validation_alias=EnvVar.BUDGET_GENERATION_RESEARCH_CALLS_PER_TURN)
     summary_session_batch_size: int = Field(default=20, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_BATCH_SIZE)
     summary_session_stall_retries: int = Field(default=1, ge=0, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_STALL_RETRIES)
     #: Consecutive successful sessions that restore one step of a batch

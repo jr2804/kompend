@@ -26,7 +26,7 @@ from pydantic_ai import RunContext, _output
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import decision as decision_grammar
 
-from kompend.agents.types import ResearchBudget, ToolGenerationDeps
+from kompend.agents.types import ResearchBudget, ResearchRefusal, ToolGenerationDeps
 from kompend.compilation import source_search
 from kompend.compilation.gen_tools import read_segment, read_source_window, search_sources
 from kompend.compilation.source_search import (
@@ -268,22 +268,30 @@ class TestResearchBudget:
     """
 
     def test_a_turn_is_charged_once_however_many_calls_it_makes(self) -> None:
-        budget = ResearchBudget(limit=2)
-        assert budget.charge(3) is True
-        assert budget.charge(3) is True
-        assert budget.charge(4) is True
-        assert budget.charge(4) is True
-        assert budget.charge(5) is False
-        assert budget.charge(5) is False, "a refused turn stays refused"
-        assert budget.charge(6) is False
+        budget = ResearchBudget(limit=2, calls_per_turn=9)
+        assert budget.charge(3) is None
+        assert budget.charge(3) is None
+        assert budget.charge(4) is None
+        assert budget.charge(4) is None
+        assert budget.charge(5) is ResearchRefusal.TURN_BUDGET
+        assert budget.charge(5) is ResearchRefusal.TURN_BUDGET, "a refused turn stays refused"
+        assert budget.charge(6) is ResearchRefusal.TURN_BUDGET
         assert budget.spent == 2
         assert budget.refused_turns == 2, "each refused turn counts once, however many calls it makes"
+
+    def test_one_turn_may_make_only_its_call_allowance(self) -> None:
+        """A turn's results are ONE message: three windows would be ~25k tokens."""
+        budget = ResearchBudget(limit=5, calls_per_turn=1)
+        assert budget.charge(0) is None
+        assert budget.charge(0) is ResearchRefusal.TURN_CALLS
+        assert budget.charge(1) is None, "a new turn gets its own call"
+        assert budget.spent == 2, "a refused call does not spend a second turn"
 
     def test_a_shortened_history_is_a_new_turn(self) -> None:
         """Compaction shrinks the history; the position repeats, the turn does not."""
         budget = ResearchBudget(limit=1)
-        assert budget.charge(9) is True
-        assert budget.charge(4) is False
+        assert budget.charge(9) is None
+        assert budget.charge(4) is ResearchRefusal.TURN_BUDGET
 
     def test_the_tools_research_freely_without_a_budget(self) -> None:
         deps = ToolGenerationDeps(source_id="seg", source_index=_index(("beta.md", _BETA)))
@@ -291,10 +299,10 @@ class TestResearchBudget:
         assert _BETA in _call(read_source_window, deps, "beta.md", 0)
 
     def test_research_stops_at_the_share_and_says_so(self) -> None:
-        deps = ToolGenerationDeps(source_id="seg", source_index=_index(("beta.md", _BETA)), research_budget=ResearchBudget(limit=1))
+        deps = ToolGenerationDeps(source_id="seg", source_index=_index(("beta.md", _BETA)), research_budget=ResearchBudget(limit=1, calls_per_turn=2))
         first_turn = _history(responses=1)
         assert "beta.md" in _call(search_sources, deps, "POLQA", messages=first_turn)
-        assert _BETA in _call(read_source_window, deps, "beta.md", 0, messages=first_turn), "a second call of the same turn is still allowed"
+        assert _BETA in _call(read_source_window, deps, "beta.md", 0, messages=first_turn)
 
         next_turn = _history(responses=2)
         reply = _call(search_sources, deps, "POLQA", messages=next_turn)
@@ -304,11 +312,22 @@ class TestResearchBudget:
         assert "beta.md" not in reply
         assert "Research budget spent" in _call(read_source_window, deps, "beta.md", 0, messages=next_turn)
 
+    def test_a_second_call_in_one_turn_is_redirected(self) -> None:
+        """One turn stacks its results into one message; two windows can exceed the window."""
+        deps = ToolGenerationDeps(source_id="seg", source_index=_index(("beta.md", _BETA)), research_budget=ResearchBudget(limit=9, calls_per_turn=1))
+        turn = _history(responses=1)
+
+        assert "beta.md" in _call(search_sources, deps, "POLQA", messages=turn)
+        reply = _call(read_source_window, deps, "beta.md", 0, messages=turn)
+
+        assert "already made its 1 research call(s)" in reply
+        assert _BETA not in reply
+
     def test_reading_the_own_segment_never_costs_research(self) -> None:
         """``read_segment`` serves the pass's own segment; it is not research."""
         budget = ResearchBudget(limit=0)
         deps = ToolGenerationDeps(source_id="seg", source_content=_ALPHA, research_budget=budget)
-        assert budget.charge(0) is False
+        assert budget.charge(0) is ResearchRefusal.TURN_BUDGET
 
         assert _ALPHA in _call(read_segment, deps, 0, messages=_history(responses=1))
 

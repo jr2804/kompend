@@ -180,6 +180,7 @@ class TestAgenticPassLoop:
 
         assert len(armed) == 2, "the one-concept segment runs its two passes"
         assert all(isinstance(budget, ResearchBudget) and budget.limit == 44 for budget in armed)
+        assert all(budget is not None and budget.calls_per_turn == 1 for budget in armed), "one turn, one window"
         assert all(budget is not None and budget.spent == 0 for budget in armed), "a new pass does not inherit the last pass's research"
         assert armed[0] is not armed[1]
 
@@ -239,6 +240,7 @@ class TestResearchAllowance:
     def test_the_allowance_is_a_share_of_the_pass_plan(self) -> None:
         compiler = MagicMock()
         compiler._config.budget.generation_research_share = 0.7
+        compiler._config.budget.generation_research_calls_per_turn = 1
         agent = MagicMock()
         agent.request_budget_for.return_value = 63
 
@@ -246,6 +248,7 @@ class TestResearchAllowance:
 
         assert budget is not None
         assert budget.limit == 44
+        assert budget.calls_per_turn == 1
 
     def test_a_small_batch_keeps_at_least_one_research_turn(self) -> None:
         compiler = MagicMock()
