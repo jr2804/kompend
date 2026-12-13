@@ -97,6 +97,7 @@ nav:
     - Input Pipeline: guides/input-pipeline.md
     - Query & Memory: guides/query-memory.md
     - Configuration: guides/configuration.md
+    - Tuning Compilation: guides/tuning.md
     - Duplicate Detection: guides/dedup.md
   - Architecture:
     - Overview: architecture/index.md

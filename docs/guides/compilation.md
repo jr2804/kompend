@@ -227,7 +227,9 @@ that owns them is released when generation ends (including when it fails),
 so repeated compiles in one process do not accumulate idle threads.
 To give generation more
 source text, raise the model's context window - a bigger `chunk_size_max`
-alone cannot create room an answer needs:
+alone cannot create room an answer needs. For the parameters that move
+compile time and page count - segment size, the research share, the merge
+thresholds, retries - see [Tuning Compilation](tuning.md):
 
 ```bash
 kompend compile *.pdf --set compile.llm.context_window=65536

@@ -1,0 +1,353 @@
+# Tuning Compilation
+
+This guide collects every parameter that moves compile time or wiki quality,
+in the order the pipeline meets them. It is a how-to, not the parameter
+reference: [Configuration](configuration.md) explains the six config layers,
+[Model Context Adaptation](model-context.md) explains window discovery and
+sizing, and [LLM Configuration](llm-config.md) explains providers and models.
+
+!!! note "Budgets shape work, they never exclude it"
+    A budget parameter splits text into more windows, batches or segments; it
+    never drops content to fit. The only parameters that *exclude* anything
+    are thresholds that warn — see
+    [Warning thresholds](#warning-thresholds-they-never-exclude) — and the
+    concept merge, which is a deduplication judgement, not a size limit.
+
+## Before you tune: measure
+
+Changing numbers blind is how two weeks go. The run log already reports the
+four signals that matter; `kompend doctor` verifies model and decision-model
+reachability before you spend hours.
+
+| Log signal | What it means | First knob to look at |
+|---|---|---|
+| `request_budget ... re-queued as 2 sub-units` | passes are researching instead of writing | `compile.budget.generation_research_share`, then model tool discipline |
+| `Compaction escalation: dropped ... [compaction]` | a history above the usable window lost a turn | `compile.llm.context_window` (too small for the segments) |
+| `Source search judge on '…': 0 of N candidates relevant` | previews rejected; ranking falls through to lexical | nothing — by design; watch for it becoming the majority |
+| `Concept merge refused` | a cluster broke the merge budget | `compile.budget.concept_merge_threshold`, not the budget |
+| `repaired … via salvage_json` repeatedly | the model struggles with structured output | model choice, then `compile.llm.delta_retry_enabled` |
+
+A useful sanity check after any change: compare *pages per model request*
+and *requests per finished unit* between runs. Both are in the step store
+transcripts (`.kompend/steps.db`) and in the progress line.
+
+!!! warning "Changing extraction-affecting settings restarts generation"
+    The generation conversation is keyed on the extraction result, the model
+    and the chunk sizes. Change any of those — different extraction model,
+    chunk sizes, categories — and finished segments do **not** resume; a
+    fresh conversation starts and every page is regenerated. Change
+    generation-only parameters (concepts per segment, research share,
+    merge settings) when you can, and expect a restart to be a full re-run
+    whenever extraction moves.
+
+## Model and context window
+
+The window decides everything downstream: segment size, batch size, how much
+history compaction must fold.
+
+| Parameter | Default | Effect | Recommendation |
+|---|---|---|---|
+| `compile.llm.default_model` | — | every stage's model unless overridden per role | pick for tool discipline first, speed second; a model that cannot follow tools costs more than a slow one |
+| `compile.llm.context_window` | auto-discovered | hard cap on the discovered window | set only to *lower* it to what your server actually serves; a value above the served window fails late and expensively |
+| `compile.llm.content_window_tokens` | `None` | caps usable content per request below the window fraction | leave unset; set it only for a model that answers long prompts badly |
+| `compile.llm.request_utilization` | `0.9` | share of usable window content may occupy | `0.9` is the calibrated default; lower to `0.8` when the provider enforces less than advertised |
+| `compile.llm.min_segment_tokens` | `512` | smallest generation segment the planner may emit | leave; planning fails loudly below it instead of sending an unfittable request |
+| `compile.llm.fallback_chain` | `[]` | failover models for dead-model errors | list a second provider for long unattended runs; a quota-dead primary otherwise ends the compile |
+| `compile.llm.fallback_max_input` / `fallback_max_output` | `32768` / `4096` | planning window for fallback models without catalog data | size to your fallback, not your primary |
+| `compile.llm.reasoning_effort` | unset | thinking controls sent to the provider | `none` for local models whose chat template ignores or mishandles reasoning blocks in tool loops |
+
+### Density and throughput calibration
+
+kompend prices prompts with a measured density (characters per token) and
+prices timeouts from measured throughput. Both tighten themselves from real
+responses; these knobs bound the learning, they do not replace it.
+
+| Parameter | Default | Effect |
+|---|---|---|
+| `compile.llm.default_chars_per_token` | `2.5` | density floor before samples exist, and the loosest density ever used |
+| `compile.llm.density_min_samples` | `5` | samples before the measured density replaces the floor |
+| `compile.llm.throughput_window_tokens` | `1000` | tokens of measured throughput the deadline fit is priced from |
+| `compile.llm.request_ceiling_s` | `120` | per-request timeout ceiling; a fitted deadline may be shorter, never longer |
+| `compile.llm.prompt_cache` | `true` | provider prompt caching; auto-disabled with one retry if the gateway rejects the cache field |
+
+A slow model is not a reason to raise `request_ceiling_s` first: a request
+that needs the ceiling is usually oversized. Halve the payload
+(`chunk_size_max`, `concepts_per_segment`) before buying time.
+
+## Extraction and chunking
+
+Extraction decides what concepts exist. Everything after it only pages them.
+
+| Parameter | Default | Effect | Recommendation |
+|---|---|---|---|
+| `compile.llm.extraction_strategy` | `incremental` | `incremental` threads a digest between batches; `agentic` gives each section an agent with memory | `incremental` for large repetitive documents (cheaper, cache-stable); `agentic` when sections need cross-references |
+| `compile.budget.chunk_size_min` | `2048` | smallest chunk; also extraction's shrink floor | raise only when tiny chunks fragment tables; it is part of every cache key |
+| `compile.budget.chunk_size_max` | `131072` | largest chunk; the planner clamps it to the window anyway | leave at default — the window, not this number, sizes requests |
+| `compile.budget.summary_window_chars` | `0` | payload window for one summarize call; `0` derives it from the window | `0` unless the model handles long prompts poorly |
+| `compile.budget.summary_requests_per_node` | `2` | request budget per node in an agentic summarizer session | raise for models that spend turns before calling tools |
+| `compile.budget.summary_session_batch_size` | `20` | nodes per summarizer session | smaller batches bound the blast radius of a model that stops calling tools |
+| `compile.budget.summary_session_stall_retries` | `1` | extra attempts for a session that records nothing | `1`–`2`; more hides a broken session as slow extraction |
+| `compile.budget.summary_recovery_sessions` | `3` | consecutive good sessions that restore one step of a halved batch limit | leave |
+| `compile.budget.summary_traversal` | `off` | `auto` plans the chunk tree with the decision model, skipping unneeded branches | `auto` for very large trees with a decision model; pure overhead on small ones |
+| `compile.budget.summary_traversal_max_nodes` / `_max_windows` | `200` / `2000` | plan contract caps | raise only when the log says a plan was sent back for budget |
+| `compile.budget.summary_traversal_min_nodes` | `50` | trees below this skip planning | leave |
+| `compile.budget.summary_traversal_model` | unset | decision-model override for planning | unset — falls back to `decision.model` |
+| `compile.budget.capture_source_char_max` | `4000` | characters per `read_source()` window in write-page synthesis | raise for models that read several windows per page anyway |
+| `compile.extraction.categories` | `{}` | extra page kinds beyond the mandatory taxonomy | add kinds only when the corpus uses them; every kind is a modelling decision the LLM must make |
+
+Extraction failures are size signals before they are model failures: a
+timeout or empty answer at a window-legal size halves the batch and relearns
+per source. If extraction stalls repeatedly at the same size, the batch is
+right and the model is wrong for the job.
+
+## Concept merge and entities
+
+Merging runs before generation and decides how many pages exist. This is
+where page counts come from — not from the generation loop.
+
+| Parameter | Default | Effect | Recommendation |
+|---|---|---|---|
+| `compile.budget.concept_merge_threshold` | `0.82` | cosine over name+definition above which concepts cluster | **the** page-count knob; see the calibration below |
+| `compile.budget.concept_merge_string_threshold` | `0.7` | name-similarity fallback when no embedding model is configured | leave unless you run without embeddings |
+| `compile.budget.concept_merge_max_reduction` | `0.5` | largest fraction of the pool one merge may remove | **keep `0.5`**; see below |
+| `compile.budget.concept_merge_max_sources` | `24` | largest number of sources one merged concept may hold | lower for multi-document corpora to stop domain-level merges |
+| `compile.budget.concept_merge_similarity_margin` | `0.95` | inside an oversized cluster, only pairs at least this fraction of the cluster's best pair merge | leave; it is relative, so it needs no calibration |
+| `compile.budget.jaccard_min_token_len` | `1` | shortest token the string merge considers | raise if acronyms merge spuriously |
+| `compile.embedding.model` | unset | embedding model for the merge (and semantic search tier) | unset = name-similarity merge only; set for cross-document corpora |
+| `compile.budget.entity_min_sources` | `2` | an entity spanning fewer sources folds into its source summary page | `2` for multi-source corpora, `1` for single-document vaults that still want entity pages |
+| `compile.budget.entity_min_sources_by_type` | `{}` | per-type overrides of the entity source gate | use for standards/bodies you always want paged |
+
+!!! warning "Do not raise `concept_merge_max_reduction` to shrink a wiki"
+    Measured on a 982-concept pool (two large specifications): the budget
+    changes nothing between `0.3` and `0.7`, is non-monotonic and
+    order-dependent at `0.9` (99–710 concepts depending on concept order),
+    and at `1.0` collapses the corpus to **14 concepts**. The budget is a
+    safety guard against a mis-set threshold, not a size dial. If the pool
+    is too large, raise `concept_merge_threshold` — and read the merged
+    groups before believing the count.
+
+### Calibrating the merge threshold
+
+At `0.82`, 916 of 982 concepts fell into 7 clusters: the embedding space is
+so dense that almost everything is "similar". The merge then does almost
+nothing by design and the budget refuses the rest. Raising the threshold
+makes the pairwise merge take only the closest pairs:
+
+| Threshold | Concepts after merge (budget `0.5`) | Reading |
+|---|---|---|
+| `0.82` | 663–760 (order-dependent) | budget refuses; ~770–860 pages |
+| `0.88` | 491–561 | budget is the cap; ~600 pages |
+| `0.90` | 491 | budget is the cap; ~595 pages |
+
+Two cautions. First, what merges at those thresholds is not only true
+duplicates: neighbouring tools (`VBAP`, `SPAR`, `AllRAD`) and sibling
+parameters (`ICLD` estimation vs quantization) merge too. Second, roughly
+11 % of a measured pool was name-identical duplicates — the rest is
+extraction granularity (one concept per aspect: coding, decoding, panning).
+If you want fewer, broader pages, that is an extraction-prompt decision,
+not a merge setting.
+
+## Generation: segments, passes and research
+
+| Parameter | Default | Effect | Recommendation |
+|---|---|---|---|
+| `compile.budget.concepts_per_segment` | `12` | concepts one segment owns; sizes the pass request budget | `12` for strong tool models; `6` when passes keep dying on their request budget — each pass then costs half the research |
+| `compile.budget.segment_shrink_attempts` | `2` | how often an overflowing unit halves (text or batch) before failing | `2`; `0` restores the old loud failure |
+| `compile.budget.generation_research_share` | `0.7` | share of a pass's request budget that corpus-wide research may spend | see below |
+| `compile.llm.context_manager` | `default` | compaction preset: `default`, `aggressive`, `sliding`, `false` | `default` everywhere; `sliding` only for models whose summarizer calls fail repeatedly |
+| `compile.llm.compaction.judge` | unset (from `[decision]`) | relevance tier inside compaction | leave unset — it inherits the decision model |
+| `compile.llm.compaction.keep_tokens` | `8000` | recent tail the judge tier may never touch | raise for agents that thread long histories |
+| `compile.llm.compaction.min_growth_tokens` | `2048` | growth that re-arms a compaction pass | leave |
+| `compile.llm.compaction.fallback_step_after` / `_fraction` | `2` / `0.9` | trigger steps down after consecutive summarizer failures | leave |
+
+### Research share
+
+`search_sources` and `read_source_window` reach outside the segment. They
+are also how a pass dies: a model that keeps searching spends its whole
+request budget and writes nothing. The bound is a **share of the pass's own
+request budget**, counted in turns (one model response, however many
+research calls it batches), and it is armed fresh for every pass. Reading
+the segment itself (`read_segment`) is not research and is never charged.
+
+Measured on a 34-pass run: passes that wrote 10+ pages researched for a
+median of 11 turns (max 41, never more than two thirds of their budget);
+every pass that researched past three quarters wrote nothing. Hence `0.7`.
+Set `0` to leave research unbounded — useful with a strong tool model on a
+corpus where cross-source synthesis is the point.
+
+Once the share is spent, both tools answer with a redirect instead of
+searching, and the pass writes from its segment and the concept definitions.
+A unit that still produces nothing is recorded in the wiki's
+`budget_exhausted_segments` metadata and named by `kompend lint gaps`.
+The log line `Generation research budget spent after N turn(s)` is the one
+to watch: if it fires on most passes, the share is too low or the model is
+searching because its segment does not hold the material — which is an
+assignment problem, not a budget problem.
+
+### What is *not* a parameter
+
+- **Requests per concept** (`4`, internal): the per-pass request budget is
+  derived from it — `concepts_per_segment × 4 + overhead + retries`, scaled
+  by headroom. Tune it only indirectly, through `concepts_per_segment`.
+- **Window size for `read_source_window`**: the pass's segment window,
+  derived from the request budget. A fixed character count would decide how
+  many calls a long source takes; it must not.
+- **Pages per pass**: bounded by the answer reserve and the window, not by a
+  setting. A pass that wants more pages than the reserve holds gets
+  `output_limit` and the unit halves.
+
+## Retries and failure policy
+
+| Parameter | Default | Effect | Recommendation |
+|---|---|---|---|
+| `compile.llm.transient_retries` | `2` | whole-request retries for timeouts, drops, 429/5xx — the only verbatim retry | raise for flaky endpoints; it also sets the circuit breaker's trip run |
+| `compile.llm.transient_backoff` | `5.0` | first backoff in seconds, doubling | leave; `0` for tests |
+| `compile.llm.tool_retries` | `3` | retries for a tool that answers `ModelRetry` | raise for small models with shaky argument shapes |
+| `compile.llm.output_retries` | `2` | schema-validation retries for single-shot agents | leave |
+| `compile.llm.agentic_output_retries` | `4` | same, for multi-turn agents (generation uses this) | raise when structured output arrives after several corrections |
+| `compile.llm.output_retries_enabled` | `true` | `false` collapses the output budget to `0` | `false` only for models derailed by correction messages |
+| `compile.llm.delta_retry_enabled` | `true` | salvage hook for partially valid structured output | disable after a log full of salvage failures from a very small model |
+| `compile.llm.batch_retry_attempts` | `3` | extraction batch retries before a unit is recorded failed | leave |
+| `compile.llm.batch_failure_threshold_ratio` | `0.5` | declare a batch failed when more than this share of units failed | leave; lowering it fails runs earlier and louder |
+| `compile.llm.batch_failure_threshold_min` | `5` | minimum units before the ratio applies | leave |
+
+A spent request budget, a size refusal and a dead model are three different
+failures with three different remedies (halve the batch, halve the payload,
+fail over). Only the third trips the circuit breaker; the first two never do.
+
+## Decision model
+
+`[decision]` enables a typed yes/no sidecar (TypeSafe SystemOne, e.g.
+`typesafe/jev-latest`). **Enabled alone does nothing** — a model must be
+named, or `resolved_model()` returns `None` and every consumer keeps its
+deterministic path:
+
+```toml
+[decision]
+enabled = true
+model = "typesafe/jev-latest"   # without this line the tier is off
+timeout = 10.0
+```
+
+With a model named, it decides: error triage (`RETRY` / `SKIP` / `ABORT`)
+after a failed pass, whether a declined unit earns one more split, reference
+navigation, the source-search judge tier, the VLM relevance gate, and — by
+default — the compaction relevance judge (`compile.llm.compaction.judge`).
+
+It deliberately does **not** decide arithmetic: halving a batch or a payload
+after a spent budget or an overflow is deterministic and never consults the
+tier. Only the floor case — a batch that cannot halve further — is judged.
+`kompend doctor` runs both decision checks (offline schema, one live
+request); run it before a long compile.
+
+| Parameter | Default | Effect |
+|---|---|---|
+| `decision.enabled` | `false` | master switch; meaningless without `model` |
+| `decision.model` | unset | the sidecar model string; also the default compaction judge |
+| `decision.timeout` | `10.0` | per-request timeout; a slow sidecar degrades to the deterministic path, never blocks the caller |
+
+## Warning thresholds (they never exclude)
+
+These three only warn. Lowering them does not remove content, and raising
+them does not create any.
+
+| Parameter | Default | Behaviour |
+|---|---|---|
+| `compile.budget.min_content_length` | `50` | pages shorter than this are kept and named in a warning |
+| `compile.budget.min_concept_sources` | `2` | concepts below this source count are warned about, still paged |
+| `compile.budget.max_concept_pages` | `50` | every candidate page is generated; the log names how many exceeded the threshold |
+
+## WiCER and vision
+
+| Parameter | Default | Effect | Recommendation |
+|---|---|---|---|
+| `compile.compiler` | `graph` | `wicer` adds the probe/evaluate/refine loop after the blind compile | enable when correctness probing matters more than wall time |
+| `compile.budget.wicer_max_iterations` | `0` | `0` = until the loop converges | leave `0` with a `wicer_max_seconds` cap |
+| `compile.budget.wicer_max_seconds` | `1800` | derived per-pass refinement budget ceiling; the blind compile is not charged to it | raise for very large corpora |
+| `compile.llm.vlm_model` | unset | image captioning model; unset disables captioning | set only with a capable VLM — a weak one captions worse than none |
+| `compile.vlm_context_chars` | `1200` | surrounding text per image caption request | leave |
+| `compile.vlm_min_image_bytes` / `_min_image_dimension` | `2048` / `64` | smallest images worth a VLM call | raise to cut captioning cost on icon-heavy corpora |
+| `compile.vlm_heuristic_*` | various | cheap pre-filters (aspect ratio, confidence, blankness) before the VLM gate | leave; they are calibrated against decorative images |
+
+## Cache and resume
+
+| Parameter | Default | Effect | Recommendation |
+|---|---|---|---|
+| `compile.no_cache` | `false` | ignores step-store transcripts and the wiki cache | use for a genuinely fresh start; it discards resumable work |
+| `compile.cache_ignore_model` | `false` | drops the model from extraction/generation cache keys | only when finishing a run on a second model on purpose — the per-page `model` tag keeps it attributable |
+| `compile.reparse` | `false` | re-parse sources instead of reusing parsed state | leave |
+| `compile.force` | `false` | force the chosen tiers | leave |
+| `compile.start_at_tier` / `stop_at_tier` | `index` / `output` | tier range for this run | `compile` to skip a finished parse; see the tier list in the [Compilation guide](compilation.md#tier-listing) |
+
+Generation transcripts live in the step store, so a killed run resumes only
+the unfinished segments — provided the extraction result is unchanged. A
+run that re-extracts even a few new texts opens a new conversation and
+starts generation over; that is the single most expensive surprise in long
+compiles, and the reason to freeze extraction settings before a long run.
+
+## Recipes
+
+### Small local model (8K–32K window)
+
+```toml
+[compile.llm]
+context_window = 32768          # what the server actually serves
+request_utilization = 0.8
+
+[compile.budget]
+concepts_per_segment = 6        # passes must finish inside ~30 requests
+generation_research_share = 0.6
+chunk_size_max = 32768
+```
+
+Expect lower page quality and more recorded holes; the machinery keeps the
+run alive instead of failing it.
+
+### Large local model, long specifications (64K window)
+
+```toml
+[compile.budget]
+generation_research_share = 0.7   # default; productive passes stay under it
+concepts_per_segment = 12         # default
+concept_merge_threshold = 0.82    # default; raise only after reading merged groups
+
+[decision]
+enabled = true
+model = "typesafe/jev-latest"     # reference navigation + judge tiers
+```
+
+The binding constraint is model tool discipline, not the window: budget for
+roughly half the units to need a halving, and watch the research-spent line.
+
+### Hosted model, large window (128K+)
+
+Defaults. Raise `compile.budget.chunk_size_max` only if extraction batches
+feel fragmented; the planner already sizes to the window. Consider
+`compile.llm.reasoning_effort = "low"` for extraction-heavy corpora — it is
+the stage where speed buys the most and reasoning the least.
+
+### Many small documents
+
+Lower `compile.budget.entity_min_sources` to `1` if entity pages never
+appear, and prefer `compile.budget.concept_merge_max_sources` small: with
+many sources, one over-merged concept can span the whole corpus.
+
+### Long repetitive specifications
+
+This is the merge case above. Keep the reduction guard at `0.5`, raise the
+threshold in steps of `0.03`, and inspect the merged groups each time.
+Expect page counts to fall by roughly a quarter per `0.05` of threshold —
+with neighbouring topics merging alongside the duplicates.
+
+## Symptom → knob
+
+| Symptom in the log | Look at | Not at |
+|---|---|---|
+| passes die on `request_limit` with no page | `generation_research_share`, model tool discipline | `concept_merge_max_reduction` |
+| `0 of N candidates relevant` on most searches | decision-model endpoint health (`kompend doctor`) | the merge threshold |
+| history keeps escalating | discovered window vs served window | `compaction.keep_tokens` |
+| `output_limit` on large passes | `concepts_per_segment` | `max_tokens` (kompend sends none) |
+| pool collapses to a handful of concepts | `concept_merge_threshold`, `concept_merge_max_reduction = 1.0` | extraction |
+| extraction times out at legal sizes | model speed vs batch size; `chunk_size_max` | `request_ceiling_s` first |
+| pages are short or empty-prose | model, `delta_retry_enabled` | `min_content_length` (it only warns) |
+| a restart regenerates everything | extraction settings moved between runs | `no_cache` |
