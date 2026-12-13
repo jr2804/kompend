@@ -56,22 +56,37 @@ class TestSetModuleLevels:
         assert logging.getLogger("transformers").level == logging.NOTSET
 
 
-class TestTeardownNoise:
-    """Windows proactor teardown noise must not print a second traceback.
+class TestTeardownNoiseFilter:
+    """The proactor's pipe-handle teardown error never reaches the terminal.
 
-    ``asyncio.windows_events`` logs one ERROR with a traceback when a pipe's
-    handle dies before the loop cancels it - after the command already
-    reported its own failure, and about nothing the user can act on.
+    It is logged by the loop's exception handler, i.e. under
+    ``asyncio.base_events`` — a logger-name rule (``asyncio.windows_events``)
+    missed it and the traceback kept printing after the command's own error.
     """
 
-    def test_the_terminal_handler_drops_the_teardown_logger(self) -> None:
-        configure_logging()
-        handler = next(handler for handler in logging.root.handlers if isinstance(handler, RichHandler))
-        teardown = logging.LogRecord("asyncio.windows_events", logging.ERROR, __file__, 72, "Cancelling an overlapped future failed", None, None)
-        real = logging.LogRecord("kompend.compilation", logging.WARNING, __file__, 1, "a real failure", None, None)
+    def test_the_teardown_error_is_dropped(self, caplog: pytest.LogCaptureFixture) -> None:
+        handler = _terminal_handler()
 
-        assert handler.filter(teardown) is False
-        assert handler.filter(real), "a real failure still reaches the terminal"
+        record = self._record("asyncio.base_events", "Cancelling an overlapped future failed")
+
+        assert not handler.filter(record)
+
+    def test_one_compact_line_replaces_it(self, caplog: pytest.LogCaptureFixture) -> None:
+        handler = _terminal_handler()
+
+        with caplog.at_level(logging.INFO, logger="kompend.logging"):
+            handler.filter(self._record("asyncio.windows_events", "Cancelling an overlapped future failed"))
+
+        assert "Windows pipe handle was already gone" in caplog.text
+
+    def test_other_asyncio_errors_still_reach_the_terminal(self) -> None:
+        handler = _terminal_handler()
+
+        assert handler.filter(self._record("asyncio.base_events", "Task exception was never retrieved"))
+        assert handler.filter(self._record("kompend.compilation", "a real failure"))
+
+    def _record(self, name: str, message: str) -> logging.LogRecord:
+        return logging.LogRecord(name, logging.ERROR, __file__, 72, message, None, None)
 
 
 class TestThirdPartyRouting:
@@ -137,6 +152,12 @@ class TestApplyLoggingConfig:
             assert logging.getLogger("docling").level == logging.DEBUG
         finally:
             set_module_levels({})
+
+
+def _terminal_handler() -> RichHandler:
+    """The rich console handler the CLI installs, with its filters."""
+    configure_logging()
+    return next(handler for handler in logging.root.handlers if isinstance(handler, RichHandler))
 
 
 def test_the_terminal_handler_does_not_read_config_brackets_as_markup() -> None:

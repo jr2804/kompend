@@ -78,10 +78,14 @@ THIRD_PARTY_LOG_LEVELS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
-#: The stdlib logger that reports a Windows proactor pipe whose handle is
+#: The stdlib loggers that report a Windows proactor pipe whose handle is
 #: already gone when the loop closes it. It fires during teardown, after the
 #: command has already reported its own outcome, and says nothing about it.
-_TEARDOWN_LOGGER: Final[str] = "asyncio.windows_events"
+#: The message reaches logging through the loop's exception handler, so its
+#: logger is ``asyncio.base_events`` (not ``asyncio.windows_events``, where it
+#: is raised), which is why the filter matches the message as well.
+_TEARDOWN_LOGGERS: Final[tuple[str, ...]] = ("asyncio",)
+_TEARDOWN_MESSAGES: Final[tuple[str, ...]] = ("Cancelling an overlapped future failed",)
 
 
 @dataclass
@@ -102,23 +106,41 @@ class _LoggingState:
 class _TeardownNoiseFilter(logging.Filter):
     """Keep event-loop teardown noise off the terminal; the run log keeps it.
 
-    ``asyncio.windows_events`` logs one ERROR with a traceback when a pipe's
-    handle dies before the loop cancels it. Rendered through the Rich handler
-    it is a full traceback next to the one-line error the command already
-    printed, so the run looks like it crashed twice for one failure. The
-    filter sits on the terminal handler only.
+    A Windows proactor logs one ERROR with a traceback when a pipe's handle
+    dies before the loop cancels it. Rendered through the Rich handler it is a
+    full traceback next to the one-line error the command already printed, so
+    the run looks like it crashed twice for one failure. The filter sits on
+    the terminal handler only: the run log keeps the record, and the terminal
+    gets one compact line instead of the traceback.
     """
 
     @override
     def filter(self, record: logging.LogRecord) -> bool:
-        """False for the teardown logger's records, True for everything else."""
-        return not record.name.startswith(_TEARDOWN_LOGGER)
+        """Drop the teardown records; keep every other asyncio record."""
+        if not _is_teardown_noise(record):
+            return True
+        logging.getLogger(__name__).info("Event loop teardown: a Windows pipe handle was already gone (see the run log).")
+
+        return False
 
 
 class _ConfigLike(Protocol):
     """The piece of a resolved config :func:`apply_logging_config` needs."""
 
     def get(self, key: str, default: RawConfigValue = None) -> RawConfigValue: ...
+
+
+def _is_teardown_noise(record: logging.LogRecord) -> bool:
+    """Whether *record* is the proactor's pipe-handle teardown error.
+
+    Matched on the message, not only the logger: the loop's exception handler
+    re-logs it under ``asyncio.base_events``, and a logger-name rule missed
+    exactly that (the traceback kept reaching the terminal).
+    """
+    if not any(record.name == name or record.name.startswith(f"{name}.") for name in _TEARDOWN_LOGGERS):
+        return False
+    message = record.getMessage()
+    return any(marker in message for marker in _TEARDOWN_MESSAGES)
 
 
 _state: Final[_LoggingState] = _LoggingState()
