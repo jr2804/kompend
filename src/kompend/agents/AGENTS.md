@@ -114,8 +114,11 @@ The base class provides:
   summaries come from `templates/compaction/doctrine.md.j2`; every trim is logged; a
   retained message that alone exceeds the trigger — a fraction of the *usable*
   window (`llm/AGENTS.md`), never of the raw one — or the per-message history
-  budget is dropped (never the pin, never half a tool call/return pair); a
-  history the tiers cannot shrink loses its largest turn, named in the log —
+  budget is dropped (never the pin, never half a tool call/return pair); the
+  one exception is a turn whose calls are all idempotent reads, dropped whole
+  because the model can re-issue the identical call (a turn of parallel
+  windows reached 41k tokens, run 8b200b50); a history the tiers cannot shrink
+  loses its largest turn, named in the log —
   but only down to the *usable window*, not down to the compaction target: the
   target is an optimisation point, and dropping the summary to reach it cost
   the model its digest on every pass (run 9a57ec80).

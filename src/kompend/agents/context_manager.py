@@ -1305,26 +1305,6 @@ def _restore_protected_results(
     return [*compacted[:index], *restored, *compacted[index:]]
 
 
-def _file_key(call: ToolCallPart) -> str | None:
-    """Stable identity of an idempotent read tool call, else ``None``.
-
-    The key includes the arguments, so windowed reads (``offset``) of the
-    same source keep distinct results and only a true re-read of the same
-    window is deduplicated. ``None`` also marks a call whose result cannot be
-    requested again — a queue such as ``fetch_concepts`` — which the restore
-    pass after a fold must put back.
-    """
-    if call.tool_name not in _IDEMPOTENT_READ_TOOLS:
-        return None
-    try:
-        args = call.args_as_dict()
-    except ValidationError:  # unparseable args cannot be identified safely
-        return None
-    if INVALID_JSON_KEY in args:  # the harness's marker for raw, unparsed args
-        return None
-    return f"{call.tool_name}:{sorted(args.items())!r}"
-
-
 def _protected_pairs(messages: Sequence[ModelMessage], tools: frozenset[str]) -> list[tuple[ToolCallPart, ToolReturnPart]]:
     """The call/return pairs *tools* produced in *messages*, in call order."""
     calls: dict[str, ToolCallPart] = {}
@@ -1471,8 +1451,16 @@ def _clamp_oversized(
       pin contract marks: every strategy re-injects each one, so the clamp
       may not drop them either. If one alone is over budget the request
       cannot be saved, and the caller says so loudly.
-    * either half of a tool call/return pair — a provider rejects a return
+    * either half of a tool call/return pair - a provider rejects a return
       whose call is gone, so the pair outlives the budget instead.
+
+    One exception to the pair rule: a turn whose returns all come from
+    *idempotent reads* (``read_segment``, ``read_source_window``, ...) is
+    dropped as a whole - the call message and its returns together. The model
+    can re-issue the identical call for the identical text, so keeping a
+    41k-token turn of parallel windows only makes the request unsendable
+    (run 8b200b50: three messages at 64-80k against a 64k window, then the
+    input-fit guard refused and the segment reset twice before the run died).
     """
     if trigger is None or not messages:
         return _ClampOutcome(messages, [], False)
@@ -1485,9 +1473,15 @@ def _clamp_oversized(
         return _ClampOutcome(messages, [], False)
     protected = _protected_message_indexes(messages)
     request_index = _current_request_index(messages)
+    droppable = _idempotent_turn_indexes(messages, oversized)
     dropped: list[str] = []
     survivors: list[ModelMessage] = []
     for index, message in enumerate(messages):
+        if index in droppable:
+            # Both halves of an idempotent turn go together: a dangling call
+            # without its return is what the pair rule exists to prevent.
+            dropped.append(_describe(message, counts[index]))
+            continue
         if index not in oversized or index in protected:
             survivors.append(message)
             continue
@@ -1508,6 +1502,56 @@ def _clamp_oversized(
         bool(_pinned_indexes(messages).intersection(trigger_oversized)),
         request_over=request_over,
     )
+
+
+def _idempotent_turn_indexes(messages: Sequence[ModelMessage], oversized: list[int]) -> set[int]:
+    """Messages of an oversized turn whose reads can simply be re-issued.
+
+    A turn is a model response and the request answering it. When every tool
+    call of that response is an idempotent read, the turn is reproducible: the
+    model can ask again for the same text. Such a turn is the one exception to
+    the pair rule in :func:`_clamp_oversized`, because keeping it can make the
+    request unsendable while dropping it costs one repeatable call.
+
+    Only a *fully* idempotent turn qualifies: one queue call
+    (``fetch_concepts`` advances a cursor) makes the whole turn irreplaceable,
+    and the pair rule keeps it.
+    """
+    drops: set[int] = set()
+    for position, message in enumerate(messages):
+        if not isinstance(message, ModelResponse):
+            continue
+        calls = [part for part in message.parts if isinstance(part, ToolCallPart)]
+        if not calls or any(_file_key(call) is None for call in calls):
+            continue
+        answered = position + 1
+        if answered >= len(messages) or not isinstance(messages[answered], ModelRequest):
+            continue
+        if not any(isinstance(part, ToolReturnPart) for part in messages[answered].parts):
+            continue
+        if position in oversized or answered in oversized:
+            drops.update((position, answered))
+    return drops
+
+
+def _file_key(call: ToolCallPart) -> str | None:
+    """Stable identity of an idempotent read tool call, else ``None``.
+
+    The key includes the arguments, so windowed reads (``offset``) of the
+    same source keep distinct results and only a true re-read of the same
+    window is deduplicated. ``None`` also marks a call whose result cannot be
+    requested again — a queue such as ``fetch_concepts`` — which the restore
+    pass after a fold must put back.
+    """
+    if call.tool_name not in _IDEMPOTENT_READ_TOOLS:
+        return None
+    try:
+        args = call.args_as_dict()
+    except ValidationError:  # unparseable args cannot be identified safely
+        return None
+    if INVALID_JSON_KEY in args:  # the harness's marker for raw, unparsed args
+        return None
+    return f"{call.tool_name}:{sorted(args.items())!r}"
 
 
 def _escalate(

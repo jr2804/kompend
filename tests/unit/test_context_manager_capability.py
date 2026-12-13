@@ -724,8 +724,8 @@ class TestConservativeDensity:
             keep_tokens=8_000,
         )
         messages = _heavy_history(messages=6, chars_per_message=9_200)
-        messages.append(ModelResponse(parts=[ToolCallPart(tool_name="read_source", args={}, tool_call_id="call-1")]))
-        messages.append(ModelRequest(parts=[ToolReturnPart(tool_name="read_source", content="z" * 300_000, tool_call_id="call-1")]))
+        messages.append(ModelResponse(parts=[ToolCallPart(tool_name="fetch_concepts", args={}, tool_call_id="call-1")]))
+        messages.append(ModelRequest(parts=[ToolReturnPart(tool_name="fetch_concepts", content="z" * 300_000, tool_call_id="call-1")]))
         ctx = _ctx()
         ctx.messages[:] = messages
 
@@ -737,6 +737,29 @@ class TestConservativeDensity:
         assert "largest ~" in text
         assert "cannot reclaim more" in text
         assert "dropped the oversized part(s)" not in text
+
+    async def test_an_oversized_turn_of_idempotent_reads_is_dropped(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A turn of parallel windows can be re-issued, so it may go whole.
+
+        Run 8b200b50: a turn of windows reached 41k tokens, the clamp kept it
+        (it is a tool pair), and the request failed the input-fit guard.
+        """
+        capability = build_sliding_compaction(
+            context_window=64_000,
+            compress_threshold=_SLIDING_COMPRESS_THRESHOLD,
+            keep_messages=_SLIDING_KEEP_MESSAGES,
+            keep_tokens=8_000,
+        )
+        messages = _heavy_history(messages=3, chars_per_message=9_200)
+        messages.append(ModelResponse(parts=[ToolCallPart(tool_name="read_source_window", args={"stem": "a", "offset": 0}, tool_call_id="call-1")]))
+        messages.append(ModelRequest(parts=[ToolReturnPart(tool_name="read_source_window", content="z" * 300_000, tool_call_id="call-1")]))
+        ctx = _ctx()
+        ctx.messages[:] = messages
+
+        with caplog.at_level("INFO", logger="kompend.agents.context_manager"):
+            trimmed = await capability.compact(list(messages), ctx)
+
+        assert not any(part.tool_call_id == "call-1" for message in trimmed for part in message.parts if isinstance(part, ToolCallPart))
 
     async def test_a_repeated_no_op_trim_warns_once_per_streak(self, caplog: pytest.LogCaptureFixture) -> None:
         """The same fact must not flood the log request after request.
@@ -771,10 +794,10 @@ class TestConservativeDensity:
         tail reports once and a grown tail warns again.
         """
         capability = self._capability()
-        call_1 = ModelResponse(parts=[ToolCallPart(tool_name="read_source", args={}, tool_call_id="call-1")])
-        ret_1 = ModelRequest(parts=[ToolReturnPart(tool_name="read_source", content="z" * 300_000, tool_call_id="call-1")])
-        call_2 = ModelResponse(parts=[ToolCallPart(tool_name="read_source", args={}, tool_call_id="call-2")])
-        ret_2 = ModelRequest(parts=[ToolReturnPart(tool_name="read_source", content="z" * 400_000, tool_call_id="call-2")])
+        call_1 = ModelResponse(parts=[ToolCallPart(tool_name="fetch_concepts", args={}, tool_call_id="call-1")])
+        ret_1 = ModelRequest(parts=[ToolReturnPart(tool_name="fetch_concepts", content="z" * 300_000, tool_call_id="call-1")])
+        call_2 = ModelResponse(parts=[ToolCallPart(tool_name="fetch_concepts", args={}, tool_call_id="call-2")])
+        ret_2 = ModelRequest(parts=[ToolReturnPart(tool_name="fetch_concepts", content="z" * 400_000, tool_call_id="call-2")])
         base = _heavy_history(messages=6, chars_per_message=9_200)
         ctx = _ctx()
 
