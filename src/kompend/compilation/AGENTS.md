@@ -285,6 +285,30 @@ merging and an optional iterative WiCER refinement loop.
   is a hole unless the request itself died (`_DEAD_REQUEST_KINDS`: transport,
   provider refusal), because a segment the provider never answered is not a
   deliberate stop.
+- **A concept is a topic; its aspects are sections** (`compile.llm.extraction_granularity`).
+  At `aspect` (default) extraction emits one concept per aspect of a mechanism,
+  so every aspect gets a page. At `topic` it emits the subject once with its
+  aspects in `Concept.aspects`, `ExtractionSet.concept_pages()` unions those
+  across mentions, and the generation prompt covers each as its own `##`
+  section — the wiki reads per topic while no aspect is lost. The granularity
+  is part of the extraction cache key (`CacheDeps.CONCEPT_GRANULARITY`), so a
+  switch re-extracts on purpose: an aspect-era entry has no aspects and must
+  never replay into a topic run. The extraction system template declares
+  `concept_granularity` and carries both branches; the agent supplies the
+  configured value through `_prompt_vars` (no prompt text in code). Do not
+  emulate topic pages with `concept_merge_threshold`: that merges neighbouring
+  tools into one wrong page (measured at 0.90).
+- **Concepts are owned by the segment that contains them**
+  (`flows/generation/flow.py::_plan_units`). A round-robin slice handed a
+  concept to whichever unit owned its index, so ~40 % of concepts sat in a
+  segment that never mentions them and were paged from definitions alone
+  (measured: 62 % present for successful units, 59 % for burned ones). The
+  planner now scores each concept's distinctive name tokens against every
+  source segment's vocabulary, breaks ties toward the segment of the
+  concept's own source and then toward the least-loaded segment, and caps
+  each unit at `budget.concepts_per_segment` (a source segment holding more
+  is served by several units over the same text). Every concept is assigned
+  exactly once; nothing is excluded.
 - **A spent session request budget halves the batch, not the source**
   (`flows/generation/`). Pydantic-ai's per-run request budget is arithmetic,
   not a model judgment, so `_failure_action` retries without consulting the

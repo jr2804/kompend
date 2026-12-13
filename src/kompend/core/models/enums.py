@@ -79,6 +79,10 @@ class CacheDeps(StrEnum):
     CHUNK_SIZE_MIN = "chunk_size_min"
     CHUNK_SIZE_MAX = "chunk_size_max"
     EXTRACTIONS = "extractions"
+    #: What one concept is (``compile.llm.extraction_granularity``). Part of
+    #: the extraction key: an aspect-era extraction must not replay as a
+    #: topic run.
+    CONCEPT_GRANULARITY = "concept_granularity"
     MODEL = "model"
     PINNED_FACTS = "pinned_facts"
     STAGE = "stage"

@@ -428,6 +428,20 @@ class TestResolveConfig:
         monkeypatch.setenv("KOMP_BUDGET_SUMMARY_WINDOW_CHARS", "6000")
         assert resolve_config().get("compile.budget.summary_window_chars") == 6000
 
+    def test_extraction_granularity_is_configurable(self, tmp_path: Any, monkeypatch: Any) -> None:
+        """Aspect vs topic is a config value, and it changes the extraction key."""
+        monkeypatch.chdir(tmp_path)
+        assert resolve_config().get("compile.llm.extraction_granularity") == "aspect"
+
+        (tmp_path / "kompend.toml").write_text('[compile.llm]\nextraction_granularity = "topic"\n')
+        assert resolve_config().get("compile.llm.extraction_granularity") == "topic"
+
+        monkeypatch.setenv("KOMP_LLM_EXTRACTION_GRANULARITY", "aspect")
+        assert resolve_config().get("compile.llm.extraction_granularity") == "aspect"
+
+        with pytest.raises(ValidationError):
+            LLMConfig.model_validate({"extraction_granularity": "chapters"})
+
     def test_generation_research_share_is_configurable(self, tmp_path: Any, monkeypatch: Any) -> None:
         """The research bound is a share of the request budget, never a number in code."""
         monkeypatch.chdir(tmp_path)

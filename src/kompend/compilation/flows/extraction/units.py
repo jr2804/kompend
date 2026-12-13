@@ -766,6 +766,7 @@ def _extract_cache_deps(compiler: TwoPhaseRuntime, text: str) -> dict[str, str]:
         CacheDeps.SOURCE_TEXT: hashlib.sha256(text.encode()).hexdigest(),
         CacheDeps.CHUNK_SIZE_MIN: str(budget.chunk_size_min),
         CacheDeps.CHUNK_SIZE_MAX: str(budget.chunk_size_max),
+        CacheDeps.CONCEPT_GRANULARITY: str(compiler._config.llm.extraction_granularity),
     }
     if not compiler._config.cache_ignore_model:
         deps[CacheDeps.MODEL] = compiler._model or ""

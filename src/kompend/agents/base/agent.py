@@ -312,9 +312,13 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         """
         if not self.system_template_name:
             return ""
-        prompt = self._template_loader.render(
-            f"{self.template_prefix}{self.system_template_name}",
-        )
+        template_file = f"{self.template_prefix}{self.system_template_name}"
+        # A system template may declare config-derived variables (the
+        # extraction prompt branches on the concept granularity); only the
+        # declared ones are passed, so a static template renders unchanged.
+        declared = self._template_loader.get_meta(template_file).declared_variable_names()
+        extra = {key: value for key, value in self._prompt_vars(deps).items() if key in declared} if declared else {}
+        prompt = self._template_loader.render(template_file, **extra)
         if self.skills:
             skill_blocks = []
             for name, instructions in self.skills.items():
@@ -777,6 +781,18 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     def _on_usage_update(self, usage: ContextUsageMeasuredEvent) -> None:
         """Delegate to :func:`kompend.agents.base.context.on_usage_update`."""
         on_usage_update(self, usage)
+
+    @staticmethod
+    def _prompt_vars(deps: DepsT) -> dict[str, object]:
+        """Config-derived variables a template may declare; ``{}`` by default.
+
+        A prompt template is a resource, so a branch that depends on a
+        configuration value receives that value here rather than reading the
+        config itself (Jinja never touches config). Only names the template
+        declares are passed.
+        """
+        del deps
+        return {}
 
     @staticmethod
     def _deps_to_template_vars(deps: DepsT) -> dict[str, object]:

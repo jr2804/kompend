@@ -16,7 +16,7 @@ import pytest
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.extraction import ExtractionAgent
 from kompend.compilation.schema import Concept, Entity, ExtractionOutput, Finding, LLMOutputError
-from kompend.core.config._configs import ContextManagerPreset
+from kompend.core.config._configs import ContextManagerPreset, LLMConfig
 
 
 class TestExtractionAgentConstruction:
@@ -131,6 +131,44 @@ class TestExtractionAgentRun:
         agent._agent = MagicMock()
         agent._agent.run_sync = mock_run
         return agent, mock_run
+
+
+class TestExtractionGranularity:
+    """The concept granularity branches the extraction system prompt.
+
+    ``compile.llm.extraction_granularity`` is a resource branch, never text in
+    code: the template declares ``concept_granularity`` and the agent supplies
+    the configured value.
+    """
+
+    def test_aspect_is_the_default_branch(self) -> None:
+        agent = ExtractionAgent(model_string="ollama/gpt-oss:20b")
+        deps = PipelineAgentDeps(text="x", source_id="doc")
+
+        prompt = agent.render_system_prompt(deps)
+
+        assert "one concept per aspect" in prompt
+        assert "Extract **topics**" not in prompt
+
+    def test_topic_granularity_asks_for_topics_with_aspects(self) -> None:
+        agent = ExtractionAgent(model_string="ollama/gpt-oss:20b", llm=LLMConfig(extraction_granularity="topic"))
+        deps = PipelineAgentDeps(text="x", source_id="doc")
+
+        prompt = agent.render_system_prompt(deps)
+
+        assert "Extract **topics**" in prompt
+        assert "aspects" in prompt
+        assert "one concept per aspect" not in prompt
+
+    def test_the_topic_branch_reaches_the_model_as_instructions(self) -> None:
+        agent = ExtractionAgent(model_string="ollama/gpt-oss:20b", llm=LLMConfig(extraction_granularity="topic"))
+        agent._agent = MagicMock()
+        agent._agent.run_sync.return_value = MagicMock(output=ExtractionOutput(), new_messages=MagicMock(return_value=[]))
+        deps = PipelineAgentDeps(text="x", source_id="doc")
+
+        agent.run(deps)
+
+        assert "Extract **topics**" in agent._agent.run_sync.call_args.kwargs["instructions"]
 
 
 class TestPipelineAgentDeps:

@@ -17,7 +17,7 @@ Usage::
 
 from __future__ import annotations
 
-from typing import ClassVar, Final
+from typing import ClassVar, Final, override
 
 from kompend.agents.base import AgentSpec, KompendAgentBase
 from kompend.agents.types import PipelineAgentDeps
@@ -46,3 +46,10 @@ class ExtractionAgent(KompendAgentBase[ExtractionOutput, PipelineAgentDeps]):
     #: tier can never shrink it below itself. The compilation layer folds the
     #: threaded history itself (``_compact_history_inplace``).
     auto_compaction: ClassVar[bool] = False
+
+    @override
+    def _prompt_vars(self, deps: PipelineAgentDeps) -> dict[str, object]:
+        """The concept granularity the extraction prompt branches on."""
+        del deps
+        granularity = self.llm.extraction_granularity if self.llm is not None else "aspect"
+        return {"concept_granularity": str(granularity)}

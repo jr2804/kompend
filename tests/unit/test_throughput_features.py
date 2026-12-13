@@ -509,6 +509,26 @@ class TestWikiPipelineTiered:
 class TestExtractionData:
     """Extraction / ExtractionSet behaviour."""
 
+    def test_concept_pages_unions_aspects_across_sources(self) -> None:
+        """A topic keeps every aspect its mentions name, in first-seen order."""
+        ext = ExtractionSet(
+            extractions=[
+                Extraction(source="a.pdf", concepts=[Concept(name="Spread Coherence", definition="d1", aspects=["coding", "panning"])]),
+                Extraction(source="b.pdf", concepts=[Concept(name="Spread Coherence", definition="d2", aspects=["panning", "decoding"])]),
+            ]
+        )
+
+        pages = ext.concept_pages()
+
+        assert len(pages) == 1
+        assert pages[0]["aspects"] == ["coding", "panning", "decoding"]
+        assert pages[0]["sources"] == ["a.pdf", "b.pdf"]
+
+    def test_an_aspect_granularity_concept_has_no_aspects(self) -> None:
+        ext = ExtractionSet(extractions=[Extraction(source="a.pdf", concepts=[Concept(name="Packet Loss Concealment", definition="d")])])
+
+        assert ext.concept_pages()[0]["aspects"] == []
+
     def test_concept_pages_merges_by_name(self) -> None:
         ext = ExtractionSet(
             extractions=[

@@ -764,6 +764,24 @@ class TestExtractCacheDeps:
         assert deps_a[CacheDeps.SOURCE_TEXT] == deps_b[CacheDeps.SOURCE_TEXT]
         assert make_cache_key(deps_a) != make_cache_key(deps_b)
 
+    def test_the_concept_granularity_is_part_of_the_key(self) -> None:
+        """Switching aspect <-> topic must re-extract, never replay the other shape.
+
+        A cached extraction from the aspect era carries no aspects, so a topic
+        run that replayed it would silently produce aspect-level pages.
+        """
+        text = "same text"
+        aspect = _make_compiler()
+        topic = _make_compiler()
+        topic._config.llm.extraction_granularity = "topic"
+
+        deps_aspect = units_module._extract_cache_deps(aspect, text)
+        deps_topic = units_module._extract_cache_deps(topic, text)
+
+        assert deps_aspect[CacheDeps.CONCEPT_GRANULARITY] == "aspect"
+        assert deps_topic[CacheDeps.CONCEPT_GRANULARITY] == "topic"
+        assert make_cache_key(deps_aspect) != make_cache_key(deps_topic)
+
     def test_extract_one_looks_up_with_model_dep(self) -> None:
         """A cache read that omits the model cannot invalidate on model change."""
         compiler = _make_compiler()

@@ -104,7 +104,7 @@ class ExtractionSet:
                 if not key:
                     continue
                 if key not in merged:
-                    merged[key] = {"name": name, "sources": [], "definitions": []}
+                    merged[key] = {"name": name, "sources": [], "definitions": [], "aspects": []}
                 # Keep most descriptive canonical name (longest).
                 elif len(name) > len(merged[key]["name"]):
                     merged[key]["name"] = name
@@ -113,6 +113,10 @@ class ExtractionSet:
                 definition = concept.definition or concept.importance
                 if definition:
                     bucket["definitions"].append(definition)
+                for aspect in concept.aspects:
+                    cleaned = aspect.strip()
+                    if cleaned and cleaned not in bucket["aspects"]:
+                        bucket["aspects"].append(cleaned)
         return list(merged.values())
 
     def entity_index(self) -> dict[str, list[str]]:

@@ -81,6 +81,7 @@ Extraction decides what concepts exist. Everything after it only pages them.
 | Parameter | Default | Effect | Recommendation |
 |---|---|---|---|
 | `compile.llm.extraction_strategy` | `incremental` | `incremental` threads a digest between batches; `agentic` gives each section an agent with memory | `incremental` for large repetitive documents (cheaper, cache-stable); `agentic` when sections need cross-references |
+| `compile.llm.extraction_granularity` | `aspect` | what one concept is: `aspect` emits one concept per aspect of a topic (each gets a page); `topic` emits the topic with its aspects listed, and the page renders each aspect as a `##` section | `topic` for specification corpora, where aspect pages read as a term index; `aspect` when the wiki is a lookup reference |
 | `compile.budget.chunk_size_min` | `2048` | smallest chunk; also extraction's shrink floor | raise only when tiny chunks fragment tables; it is part of every cache key |
 | `compile.budget.chunk_size_max` | `131072` | largest chunk; the planner clamps it to the window anyway | leave at default — the window, not this number, sizes requests |
 | `compile.budget.summary_window_chars` | `0` | payload window for one summarize call; `0` derives it from the window | `0` unless the model handles long prompts poorly |
@@ -195,6 +196,28 @@ The log line `Generation research budget spent after N turn(s)` is the one
 to watch: if it fires on most passes, the share is too low or the model is
 searching because its segment does not hold the material — which is an
 assignment problem, not a budget problem.
+
+### Extraction granularity: aspect pages or topic pages
+
+`compile.llm.extraction_granularity` decides what one page *is*. At
+`aspect` (the default) the extractor emits every aspect of a mechanism as
+its own concept — `Spread Coherence Coding`, `… Decoding`, `… Panning` — so
+a corpus of two specifications yielded ~930 concepts and ~810 pages, ~11 %
+of them name-level duplicates. At `topic` the extractor emits the subject
+once, lists the aspects it covers in the concept's `aspects` field, and the
+page writer renders each aspect as its own `##` section: fewer, longer
+pages that read as an encyclopedia instead of an index.
+
+The choice is part of the extraction cache key
+(`CacheDeps.CONCEPT_GRANULARITY`), so switching it is a deliberate miss:
+an aspect-era extraction carries no aspects, and replaying it into a topic
+run would silently produce aspect pages. Expect one full re-extraction per
+switch — budget it like a new corpus, not like a config tweak.
+
+Do not reach for the merge threshold to fake topics: at `0.90` the merge
+groups neighbouring tools (`VBAP`/`SPAR`/`AllRAD`) into one page, which is a
+wrong page rather than a broader one. Granularity belongs to extraction;
+merging belongs to duplicates.
 
 ### What is *not* a parameter
 

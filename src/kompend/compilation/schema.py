@@ -54,11 +54,19 @@ class Entity(BaseModel):
 
 
 class Concept(BaseModel):
-    """Key technical concept extracted from a source document."""
+    """Key technical concept extracted from a source document.
+
+    ``aspects`` carries the sub-parts of a topic when extraction runs at
+    ``compile.llm.extraction_granularity = "topic"``: the concept is the
+    topic page, and each aspect becomes one ``##`` section of it. At
+    ``"aspect"`` granularity the list stays empty and every aspect is its own
+    concept.
+    """
 
     name: str
     definition: str = ""
     importance: str = ""
+    aspects: list[str] = Field(default_factory=list)
 
 
 class Finding(BaseModel):

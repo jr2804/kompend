@@ -657,6 +657,13 @@ reasoning_effort = "none"  # none, low, medium, high, max, default
 #                 chunk_size_max (nothing is cropped). Source-level cache
 #                 only: a rerun re-extracts the whole source.
 extraction_strategy = "incremental"  # reduce, agentic
+# What one extracted concept is. "aspect" (default) emits one concept per
+# aspect of a topic (Spread Coherence Coding / Decoding / Panning), so every
+# aspect gets its own page. "topic" emits the topic once with its aspects
+# listed inside it, and the page renders each aspect as its own ## section.
+# The choice changes the page count and the extraction cache key (switching
+# re-extracts on purpose).
+extraction_granularity = "aspect"  # topic
 
 # Context-window management for multi-turn / multi-batch agents
 # (WiCER probe/judge loops; NOT incremental extraction, which has its

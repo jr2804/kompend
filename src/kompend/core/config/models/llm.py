@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from pydantic import AliasChoices, BeforeValidator, Field
 
@@ -168,6 +168,19 @@ class LLMConfig(_KompendBaseModel):
     extraction_strategy: ExtractionStrategy = Field(
         default=ExtractionStrategy.INCREMENTAL,
         validation_alias=EnvVar.LLM_EXTRACTION_STRATEGY,
+    )
+    #: What unit of knowledge one extracted concept is. ``aspect`` (default)
+    #: emits one concept per aspect of a topic - "Spread Coherence Coding",
+    #: "... Decoding", "... Panning" - so every aspect gets its own page;
+    #: ``topic`` emits the topic once, with its aspects listed inside it, and
+    #: the page renders each aspect as its own ``##`` section. The choice
+    #: changes how many pages a corpus yields (measured: ~930 concepts from
+    #: two specifications, ~11 % of them name-level duplicates), and it
+    #: changes the extraction cache key, so switching it re-extracts on
+    #: purpose.
+    extraction_granularity: Literal["aspect", "topic"] = Field(
+        default="aspect",
+        validation_alias=EnvVar.LLM_EXTRACTION_GRANULARITY,
     )
     slug_max_length: int = Field(default=80, validation_alias=EnvVar.LLM_SLUG_MAX_LENGTH)
     batch_retry_attempts: int = Field(default=3, validation_alias=EnvVar.LLM_BATCH_RETRY_ATTEMPTS)
