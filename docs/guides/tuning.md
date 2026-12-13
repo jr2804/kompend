@@ -291,11 +291,15 @@ them does not create any.
 | `compile.force` | `false` | force the chosen tiers | leave |
 | `compile.start_at_tier` / `stop_at_tier` | `index` / `output` | tier range for this run | `compile` to skip a finished parse; see the tier list in the [Compilation guide](compilation.md#tier-listing) |
 
-Generation transcripts live in the step store, so a killed run resumes only
-the unfinished segments — provided the extraction result is unchanged. A
-run that re-extracts even a few new texts opens a new conversation and
-starts generation over; that is the single most expensive surprise in long
-compiles, and the reason to freeze extraction settings before a long run.
+Generation transcripts live in the step store and are keyed per unit by the
+material the unit works on — its source segment text plus the concepts
+assigned to it. A killed run resumes every untouched unit even when the
+corpus grew elsewhere in between; a unit whose segment or concepts changed
+gets a new key and runs fresh, and a changed **model** still starts a new
+conversation (the scope carries the model, the chunk sizes and the pinned
+facts). Adding a document therefore costs the new document's units, not the
+whole wiki — earlier versions hashed the extraction set and discarded
+everything.
 
 ## Recipes
 

@@ -9,7 +9,7 @@ Thread safety is *not* required: agents run sequentially.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import Any
 
 
@@ -144,6 +144,27 @@ class ConceptBroker:
     @property
     def all_consumed(self) -> bool:
         return sum(self.remaining(k) for k in self._per_caller) == 0
+
+    @classmethod
+    def from_pools(cls, pools: Sequence[list[dict[str, Any]]]) -> ConceptBroker:
+        """Build a broker whose caller pools are given, not sliced.
+
+        The generation flow assigns concepts by the source segment that
+        actually contains them (a round-robin slice ignores where a concept
+        came from, so ~40% of them were paged from a segment that never
+        mentions them). The pools arrive in caller order - pool *i* belongs
+        to ``caller_id(i)`` - and ``total_concepts`` still counts the whole
+        corpus.
+        """
+        concepts = [concept for pool in pools for concept in pool]
+        broker = cls(concepts, num_callers=max(len(pools), 1))
+        broker._per_caller = {}
+        broker._cursors = {}
+        for index, pool in enumerate(pools):
+            key = _caller_id(index)
+            broker._per_caller[key] = list(pool)
+            broker._cursors[key] = 0
+        return broker
 
     @classmethod
     def caller_id(cls, segment_index: int) -> str:

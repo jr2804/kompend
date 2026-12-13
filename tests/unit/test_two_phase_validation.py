@@ -38,7 +38,7 @@ from kompend.compilation.schema import (
     GenerationOutput,
     GenerationPage,
 )
-from kompend.compilation.step_recovery import generation_conversation, pass_run_id, segment_run_prefix
+from kompend.compilation.step_recovery import generation_conversation, pass_run_id, unit_run_prefix
 from kompend.compilation.two_phase import Extraction, ExtractionSet, TwoPhaseCompiler
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, ElementType, ResolvedChunk
@@ -262,7 +262,7 @@ class TestRecoveryIngestionGate:
         deps = {"MODEL": "ollama/test"}
         compiler._active_gen_deps = deps
         conversation = generation_conversation(deps)
-        run_id = pass_run_id(segment_run_prefix(conversation, 0), 1, 1)
+        run_id = pass_run_id(unit_run_prefix(conversation, [("a", "x" * 500)], ["Listening Effort"]), 1, 1)
         _seed_run(store, run_id, conversation, _snapshot(run_id, _placeholder_payload()))
 
         agent = MagicMock()

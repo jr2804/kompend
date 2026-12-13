@@ -31,7 +31,7 @@ from kompend.compilation.flows.generation import (
 from kompend.compilation.flows.generation.segments import DecisionReport
 from kompend.compilation.gen_tools import list_known_titles
 from kompend.compilation.schema import Concept, Entity, GenerationOutput, GenerationPage
-from kompend.compilation.step_recovery import generation_conversation, pass_run_id, segment_run_prefix
+from kompend.compilation.step_recovery import generation_conversation, pass_run_id, unit_run_prefix
 from kompend.compilation.two_phase import (
     Extraction,
     ExtractionSet,
@@ -1452,8 +1452,8 @@ class TestStepStoreRecovery:
 
         # The seeded transcript yielded no page, so the fresh attempt is the
         # SECOND attempt of the segment (the transcript key must advance).
-        conversation = generation_conversation(compiler._active_gen_deps)
-        assert calls[0]["run_id"] == pass_run_id(segment_run_prefix(conversation, 0), 2, 1)
+        conversation = generation_conversation(self._unit_scope(compiler))
+        assert calls[0]["run_id"] == pass_run_id(self._unit_prefix(conversation), 2, 1)
 
     def test_no_cache_ignores_the_transcript(self) -> None:
         compiler = self._compiler()
@@ -1479,8 +1479,8 @@ class TestStepStoreRecovery:
         # attempt 2.
         assert calls[0]["message_history"]
         assert calls[0]["user_prompt"]
-        conversation = generation_conversation(compiler._active_gen_deps)
-        assert calls[0]["run_id"] == pass_run_id(segment_run_prefix(conversation, 0), 2, 1)
+        conversation = generation_conversation(self._unit_scope(compiler))
+        assert calls[0]["run_id"] == pass_run_id(self._unit_prefix(conversation), 2, 1)
         assert calls[0]["conversation_id"] == conversation
         assert [n.title for n in nodes] == ["Attention"]
 
@@ -1494,9 +1494,9 @@ class TestStepStoreRecovery:
         # The run keys are what the real StepPersistence capability persists
         # under — they must be deterministic per (inputs, segment, attempt)
         # so a later process can find the transcript again.
-        conversation = generation_conversation(compiler._active_gen_deps)
+        conversation = generation_conversation(self._unit_scope(compiler))
         assert calls[0]["conversation_id"] == conversation
-        assert calls[0]["run_id"] == pass_run_id(segment_run_prefix(conversation, 0), 1, 1)
+        assert calls[0]["run_id"] == pass_run_id(self._unit_prefix(conversation), 1, 1)
 
     def test_a_breaker_refusal_ends_generation_instead_of_skipping(self) -> None:
         compiler = self._compiler()
@@ -1544,6 +1544,17 @@ class TestStepStoreRecovery:
             )
 
     @staticmethod
+    def _unit_scope(compiler: TwoPhaseCompiler) -> dict[str, str]:
+        """The scope the flow hashes: the deps without the extraction hash."""
+        return {key: value for key, value in (compiler._active_gen_deps or {}).items() if key.upper() != "EXTRACTIONS"}
+
+    @staticmethod
+    def _unit_prefix(conversation: str) -> str:
+        """The run prefix the flow computes for this class's single unit."""
+        names = [str(concept["name"]) for concept in TestStepStoreRecovery.CONCEPTS]
+        return unit_run_prefix(conversation, TestStepStoreRecovery.SEGMENTS[0], names)
+
+    @staticmethod
     def _seed_finished_run(
         compiler: TwoPhaseCompiler,
         *,
@@ -1552,8 +1563,8 @@ class TestStepStoreRecovery:
         state: SnapshotState = "complete",
     ) -> SqliteStepStore:
         store = SqliteStepStore(database=compiler._config.paths.step_db_file)
-        conversation = generation_conversation(compiler._active_gen_deps)
-        run_id = pass_run_id(segment_run_prefix(conversation, 0), attempt, 1)
+        conversation = generation_conversation(TestStepStoreRecovery._unit_scope(compiler))
+        run_id = pass_run_id(TestStepStoreRecovery._unit_prefix(conversation), attempt, 1)
         payload = GenerationOutput.model_validate({"pages": pages}).model_dump_json()
         messages: list[ModelMessage] = [
             ModelResponse(parts=[ToolCallPart(tool_name="final_result", args=payload, tool_call_id="seed")]),

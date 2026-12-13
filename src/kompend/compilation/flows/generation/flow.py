@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections import deque
 from typing import Any, Final
 
@@ -60,7 +61,7 @@ from kompend.compilation.step_recovery import (
     generation_conversation,
     pass_run_id,
     scan_prefix,
-    segment_run_prefix,
+    unit_run_prefix,
 )
 from kompend.compilation.two_phase import (
     ExtractionSet,
@@ -90,6 +91,14 @@ from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
 #: A unit whose batch can still be halved never reaches this bound - it is
 #: replaced by two smaller units instead.
 _MAX_SPENT_BUDGET_PASSES: Final[int] = 2
+
+
+#: Tokens a concept's name shares with the segment text. Short and stop words
+#: select nothing ("the", "mode", "audio" appear everywhere).
+_CONCEPT_STOPWORDS: Final[frozenset[str]] = frozenset(
+    {"and", "the", "for", "with", "from", "into", "based", "using", "method", "mode", "system", "process", "audio", "signal", "channel"}
+)
+_CONCEPT_TOKEN = re.compile(r"[a-z0-9]+")
 
 logger = get_logger(__name__)
 
@@ -421,7 +430,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
     nodes: list[WikiNode] = []
     slug_to_idx: dict[str, int] = {}
     caller_progress: dict[str, list[str]] = {}
-    num_source_segments = len(source_segments)
+    len(source_segments)
     num_concepts = len(concepts)
     # One segment owns at most ``budget.concepts_per_segment`` concepts: every
     # pass of the agent loop below re-sends the segment content as context, so
@@ -429,19 +438,20 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
     # per batch of pages. Extra segments reuse the source content round-robin -
     # content is read through the read_segment() tool, never cropped.
     per_segment = max(0, int(compiler._config.budget.concepts_per_segment))
-    if per_segment and num_source_segments:
-        wanted = -(-num_concepts // per_segment)
-        segment_plan = [source_segments[i % num_source_segments] for i in range(max(num_source_segments, wanted))]
-    else:
-        segment_plan = list(source_segments)
+    segment_plan, concept_pools = _plan_units(concepts, source_segments, per_segment)
     num_segments = len(segment_plan)
 
-    broker = ConceptBroker(concepts, num_callers=num_segments)
-    # Transcript identity: the generation deps key (extraction set, model,
-    # sizes, pinned facts). Same inputs → same conversation → finished
-    # segments recover from the step store; changed inputs open a fresh
-    # conversation instead of mixing old results into the new wiki.
-    step_conversation = generation_conversation(compiler._active_gen_deps) if step_store is not None and compiler._active_gen_deps else None
+    broker = ConceptBroker.from_pools(concept_pools)
+    # Transcript identity: the *unit scope* (model, chunk sizes, pinned facts),
+    # not the extraction set - a re-run that extracts a few new texts would
+    # otherwise discard every finished unit. A unit's own key is its text plus
+    # its concepts (``unit_run_prefix``), so changed material re-runs and
+    # everything else replays.
+    active_deps = getattr(compiler, "_active_gen_deps", None) if step_store is not None else None
+    # Drop the extraction hash by name, not by value: the deps key is the
+    # uppercase literal in the SDK round-trip and ``extractions`` in the enum.
+    unit_scope = {key: value for key, value in (active_deps or {}).items() if str(key).upper() != CacheDeps.EXTRACTIONS.name}
+    step_conversation = generation_conversation(unit_scope) if unit_scope else None
     resume_enabled = step_conversation is not None and not compiler._config.no_cache
     if step_store is not None and step_conversation is None:
         logger.warning("TwoPhase: step store present but no generation deps — transcripts will not be persisted.")
@@ -541,7 +551,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             label=f"segment {i + 1}/{num_segments}",
             seg_id=ConceptBroker.caller_id(i),
             segment=segment,
-            run_prefix=segment_run_prefix(step_conversation, i) if step_conversation else None,
+            run_prefix=unit_run_prefix(step_conversation, segment, [str(c.get(ExtractionField.NAME, "")) for c in concept_pools[i]])
+            if step_conversation
+            else None,
             seg_idx=i,
             depth=0,
         )
@@ -1174,6 +1186,92 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             budget_spent=tuple(budget_spent_segments),
         ),
     )
+
+
+def _plan_units(
+    concepts: list[dict[str, Any]],
+    source_segments: list[list[tuple[str, str]]],
+    per_segment: int,
+) -> tuple[list[list[tuple[str, str]]], list[list[dict[str, Any]]]]:
+    """Split the concept pool into units that own the segment containing them.
+
+    A round-robin slice hands a concept to whichever unit happens to own its
+    index, so ~40% of concepts sat in a segment that never mentions them and
+    their pages were written from definitions without the passage (measured
+    across 24 units: 62% present for successful units, 59% for burned ones).
+    Concepts are assigned by content instead: the segment whose text holds the
+    most of the concept's name wins, a concept whose source is a segment's own
+    source breaks the tie, and only a concept nothing matches falls back to
+    the least-loaded segment. Each unit still owns at most
+    ``budget.concepts_per_segment`` concepts, so a source segment holding more
+    is served by several units over the same text.
+    """
+    if not source_segments:
+        return [], []
+    if per_segment <= 0:
+        return list(source_segments), _contiguous_pools(concepts, len(source_segments))
+    vocabularies = [_segment_vocabulary(segment) for segment in source_segments]
+    labels = [{label for label, _ in segment} for segment in source_segments]
+    buckets: list[list[dict[str, Any]]] = [[] for _ in source_segments]
+    loads = [0] * len(source_segments)
+    for concept in concepts:
+        index = _concept_segment(concept, vocabularies, labels, loads)
+        buckets[index].append(concept)
+        loads[index] += 1
+    segment_plan: list[list[tuple[str, str]]] = []
+    pools: list[list[dict[str, Any]]] = []
+    for index, bucket in enumerate(buckets):
+        for start in range(0, len(bucket), per_segment):
+            segment_plan.append(source_segments[index])
+            pools.append(bucket[start : start + per_segment])
+    return segment_plan, pools
+
+
+def _contiguous_pools(concepts: list[dict[str, Any]], count: int) -> list[list[dict[str, Any]]]:
+    """The old even split: contiguous slices, one per source segment."""
+    total = len(concepts)
+    return [concepts[i * total // count : (i + 1) * total // count] for i in range(count)]
+
+
+def _segment_vocabulary(segment: list[tuple[str, str]]) -> set[str]:
+    """The distinctive tokens one source segment's text holds."""
+    text = "\n".join(content for _, content in segment).lower()
+    return {token for token in _CONCEPT_TOKEN.findall(text) if len(token) >= 4}
+
+
+def _concept_segment(
+    concept: dict[str, Any],
+    vocabularies: list[set[str]],
+    labels: list[set[str]],
+    loads: list[int],
+) -> int:
+    """Index of the source segment a concept belongs to.
+
+    Score is the number of the concept's distinctive name tokens the segment
+    holds; a concept whose own source is that segment's source adds a point,
+    because the name may be spelled differently in the text than in the
+    extraction. Ties go to the least-loaded segment, so one heavily repeated
+    term cannot pull the whole pool into a single unit.
+    """
+    terms = _concept_terms(concept)
+    sources = concept.get("sources") or []
+    source_stems = {str(source).replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0] for source in sources}
+    best_index = 0
+    best_score = -1.0
+    for index, vocabulary in enumerate(vocabularies):
+        hits = sum(1 for term in terms if term in vocabulary)
+        score = float(hits) + (1.0 if source_stems & labels[index] else 0.0)
+        tie = loads[index] < loads[best_index]
+        if score > best_score or (score == best_score and tie):
+            best_index, best_score = index, score
+    return best_index
+
+
+def _concept_terms(concept: dict[str, Any]) -> list[str]:
+    """Distinctive tokens of one concept's name."""
+    name = str(concept.get(ExtractionField.NAME, ""))
+    terms = [t for t in _CONCEPT_TOKEN.findall(name.lower()) if len(t) >= 4 and t not in _CONCEPT_STOPWORDS]
+    return terms or _CONCEPT_TOKEN.findall(name.lower())
 
 
 def _research_budget(compiler: TwoPhaseRuntime, agent: AgenticGenerationAgent, deps: ToolGenerationDeps) -> ResearchBudget | None:

@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord, SqliteStepStore
 
 from kompend.agents.context import ContextCause, ContextOverflow, ContextSizes
@@ -41,7 +41,7 @@ from kompend.compilation.schema import (
     GenerationOutput,
     GenerationPage,
 )
-from kompend.compilation.step_recovery import generation_conversation, pass_run_id, segment_run_prefix
+from kompend.compilation.step_recovery import generation_conversation, pass_run_id, unit_run_prefix
 from kompend.compilation.two_phase import Extraction, ExtractionSet, TwoPhaseCompiler
 from kompend.core.config import BudgetConfig, EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, ElementType, ResolvedChunk, WikiNode
@@ -274,6 +274,114 @@ class TestResearchAllowance:
         compiler._config.budget.generation_research_share = 0.7
         assert gen_flow._research_budget(compiler, unplanned, MagicMock()) is None
         assert gen_flow._research_budget(compiler, MagicMock(name="no plan method"), MagicMock()) is None
+
+
+class TestConceptAssignment:
+    """Concepts are owned by the segment that contains them, not by index."""
+
+    def test_each_concept_lands_with_the_segment_that_mentions_it(self) -> None:
+        segments = [
+            [("a.pdf", "Quantum chromodynamics describes the strong interaction of quarks and gluons.")],
+            [("b.pdf", "Packet loss concealment rebuilds missing frames from the previous signal.")],
+        ]
+        concepts = [
+            {"name": "Packet Loss Concealment", "sources": ["sources/b.pdf"]},
+            {"name": "Quantum Chromodynamics", "sources": ["sources/a.pdf"]},
+        ]
+
+        plan, pools = gen_flow._plan_units(concepts, segments, per_segment=12)
+
+        assert len(plan) == 2
+        by_label = {plan[i][0][0]: [str(c["name"]) for c in pools[i]] for i in range(len(plan))}
+        assert by_label["a.pdf"] == ["Quantum Chromodynamics"]
+        assert by_label["b.pdf"] == ["Packet Loss Concealment"]
+
+    def test_per_segment_still_caps_one_unit(self) -> None:
+        segments = [[("a.pdf", "packet loss concealment packet loss concealment packet loss concealment")]]
+        concepts = [{"name": f"Packet Loss Concealment {i}", "sources": ["sources/a.pdf"]} for i in range(5)]
+
+        plan, pools = gen_flow._plan_units(concepts, segments, per_segment=2)
+
+        assert [len(pool) for pool in pools] == [2, 2, 1]
+        assert all(unit == segments[0] for unit in plan)
+        assert sum(len(pool) for pool in pools) == len(concepts)
+
+    def test_a_concept_nothing_matches_is_assigned_exactly_once(self) -> None:
+        segments = [[("a.pdf", "alpha alpha alpha")], [("b.pdf", "beta beta beta")]]
+        concepts = [{"name": "Zzyzx", "sources": []}, {"name": "Alpha Method", "sources": ["sources/a.pdf"]}]
+
+        _plan, pools = gen_flow._plan_units(concepts, segments, per_segment=12)
+
+        assigned = [str(c["name"]) for pool in pools for c in pool]
+        assert sorted(assigned) == ["Alpha Method", "Zzyzx"]
+
+    def test_no_cap_keeps_one_pool_per_source_segment(self) -> None:
+        segments = [[("a.pdf", "alpha")], [("b.pdf", "beta")]]
+        concepts = [{"name": "Alpha", "sources": ["sources/a.pdf"]}, {"name": "Beta", "sources": ["sources/b.pdf"]}]
+
+        plan, pools = gen_flow._plan_units(concepts, segments, per_segment=0)
+
+        assert plan == segments
+        assert sum(len(pool) for pool in pools) == len(concepts)
+
+
+class TestUnitResumeAcrossCorpusGrowth:
+    """A finished unit replays when another source arrives; only it was keyed."""
+
+    def test_an_untouched_unit_replays_while_a_new_one_runs(self, tmp_path: Path) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        compiler._active_gen_deps = {"MODEL": "test/model", "EXTRACTIONS": "seed"}
+        segments = [[("a.pdf", "Source body about attention.")], [("b.pdf", "Other source about memory.")]]
+        concepts = [
+            {"name": "Attention", "kind": "concept", "definition": "d"},
+            {"name": "Memory", "kind": "concept", "definition": "d"},
+        ]
+        conversation = gen_flow.generation_conversation({"MODEL": "test/model"})
+        store = SqliteStepStore(database=tmp_path / "steps.db")
+        run_id = gen_flow.pass_run_id(gen_flow.unit_run_prefix(conversation, segments[0], ["Attention"]), 1, 1)
+        payload = GenerationOutput(pages=[GenerationPage(title="Attention", content="Attention body text.", provenance=["sources/a.pdf"])]).model_dump_json()
+
+        async def _seed() -> None:
+            await store.register_run(RunRecord(run_id=run_id, conversation_id=conversation))
+            await store.save_snapshot(
+                ContinuableSnapshot(
+                    run_id=run_id,
+                    step_index=1,
+                    state="complete",
+                    messages=[
+                        ModelResponse(parts=[ToolCallPart(tool_name="final_result", args=payload, tool_call_id="seed")]),
+                        ModelRequest(parts=[ToolReturnPart(tool_name="final_result", content="ok", tool_call_id="seed")]),
+                    ],
+                )
+            )
+
+        asyncio.run(_seed())
+
+        calls: list[ToolGenerationDeps] = []
+
+        def _factory(**_kwargs: object) -> object:
+            agent = MagicMock()
+            agent.result_type = GenerationOutput
+
+            def _run(fresh_deps: ToolGenerationDeps, **_run_kwargs: object) -> GenerationOutput:
+                calls.append(fresh_deps)
+                broker = fresh_deps.concept_broker
+                if broker is not None:
+                    broker.fetch(fresh_deps.source_id, limit=10)
+                return GenerationOutput(pages=[GenerationPage(title="Memory", content="Memory body text.", provenance=["sources/b.pdf"])])
+
+            agent.run = _run
+            return agent
+
+        with patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", side_effect=_factory):
+            nodes, _slug, _progress, _decision = gen_flow.generate_all_pages_agentic(
+                compiler, concepts, segments, [], pinned_facts=[], known_titles=[], step_store=store
+            )
+
+        assert [node.title for node in nodes] == ["Attention", "Memory"]
+        assert len(calls) == 1, "only the unit whose material changed ran"
+        assert calls[0].source_id == "seg_1"
 
 
 class TestHistoryResetTail:
@@ -793,13 +901,13 @@ def _over_thread_setup(tmp_path: Path) -> tuple[TwoPhaseCompiler, SqliteStepStor
     compiler = _compiler()
     compiler._config.no_cache = False
     compiler._active_gen_deps = {"MODEL": "test/model", "EXTRACTIONS": "seed"}
-    conversation = generation_conversation(compiler._active_gen_deps)
+    conversation = generation_conversation({"MODEL": "test/model"})
     store = SqliteStepStore(database=tmp_path / "steps.db")
     history: list[ModelMessage] = [
         ModelRequest(parts=[UserPromptPart(content="q" * 60_000)]),
         ModelResponse(parts=[TextPart(content="a" * 60_000)]),
     ]
-    run_id = pass_run_id(segment_run_prefix(conversation, 0), 1, 1)
+    run_id = pass_run_id(unit_run_prefix(conversation, [("a.pdf", "x")], ["attention"]), 1, 1)
 
     async def _seed() -> None:
         await store.register_run(RunRecord(run_id=run_id, conversation_id=conversation))

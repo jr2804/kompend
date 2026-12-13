@@ -22,6 +22,7 @@ inside the same conversation (``generation_conversation``).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
@@ -63,10 +64,11 @@ class SegmentRecovery:
 def generation_conversation(deps: Mapping[str, str]) -> str:
     """The conversation id shared by every segment of one generation run.
 
-    Derived from the generation cache deps, so a re-run with unchanged
-    inputs (model, extractions, chunk sizes, pinned facts) lands in the
-    same conversation and can recover, while any input change starts a
-    fresh conversation exactly like the old cache-key change did.
+    The caller passes the *unit scope* (model, chunk sizes, pinned facts),
+    not the whole generation deps: the extraction set changes on almost
+    every run, and hashing it discarded every finished unit with it. Unit
+    identity inside the conversation is :func:`unit_run_prefix`, keyed by
+    the material the unit works on.
     """
     return f"gen-{make_cache_key(dict(deps))[:16]}"
 
@@ -101,8 +103,34 @@ def scan_prefix(store: StepStore, conversation: str, prefix: str) -> SegmentReco
     return SegmentRecovery(snapshot=None, interrupted=False, attempts=len(mine))
 
 
+def unit_run_prefix(conversation: str, segment: Sequence[tuple[str, str]], concept_names: Sequence[str]) -> str:
+    """Run-id prefix of one work unit, keyed by what it works on.
+
+    The unit's identity is its source text plus the concepts assigned to it,
+    never its position in the plan. A re-run that extracts a few new texts
+    elsewhere therefore keeps every unit whose own material did not change,
+    and that unit's finished transcript still replays (run bc53b419: three
+    restarts discarded 191 finished pages because the conversation, and with
+    it every segment key, was derived from the whole corpus).
+
+    A unit whose segment or concepts changed gets a new prefix, so a stale
+    transcript can never be replayed against material it was not written for.
+    """
+    segment_text = "\n\n".join(f"{label}\n{content}" for label, content in segment)
+    payload = {
+        "segment": hashlib.sha256(segment_text.encode("utf-8")).hexdigest(),
+        "concepts": hashlib.sha256("\n".join(sorted(concept_names)).encode("utf-8")).hexdigest(),
+    }
+    return f"{conversation}-u{make_cache_key(payload)[:16]}"
+
+
 def segment_run_prefix(conversation: str, seg_idx: int) -> str:
-    """Run-id prefix shared by every attempt of one segment."""
+    """Positional run-id prefix, kept for transcripts written by older runs.
+
+    The generation flow keys units by :func:`unit_run_prefix` now; this form
+    still identifies a segment of a conversation that was written before the
+    content-keyed scheme, so :func:`scan_segment` keeps reading it.
+    """
     return f"{conversation}-seg{seg_idx:03d}"
 
 

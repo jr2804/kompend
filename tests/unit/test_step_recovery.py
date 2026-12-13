@@ -25,6 +25,7 @@ from kompend.compilation.step_recovery import (
     pass_run_id,
     scan_segment,
     segment_run_prefix,
+    unit_run_prefix,
 )
 
 step_recovery = import_module("kompend.compilation.step_recovery")
@@ -159,6 +160,29 @@ class TestGenerationOutputExtraction:
         payload = output.model_dump_json()
         result = extract_final_output(_history(payload), GenerationOutput)
         assert result == output
+
+
+class TestUnitRunPrefix:
+    """A unit's transcript is keyed by its material, not its position."""
+
+    SEGMENT_A = [("a.pdf", "Source body about attention.")]
+    SEGMENT_B = [("b.pdf", "Other source about memory.")]
+
+    def test_the_key_survives_changes_elsewhere_in_the_corpus(self) -> None:
+        first = unit_run_prefix("gen-x", self.SEGMENT_A, ["Attention", "Focus"])
+        second = unit_run_prefix("gen-x", self.SEGMENT_A, ["Focus", "Attention"])
+        assert first == second, "concept order is not part of the identity"
+
+    def test_a_changed_segment_or_concept_set_gets_a_new_key(self) -> None:
+        base = unit_run_prefix("gen-x", self.SEGMENT_A, ["Attention"])
+        assert unit_run_prefix("gen-x", self.SEGMENT_A, ["Attention", "Memory"]) != base
+        assert unit_run_prefix("gen-x", self.SEGMENT_B, ["Attention"]) != base
+        assert unit_run_prefix("gen-y", self.SEGMENT_A, ["Attention"]) != base
+
+    def test_the_key_is_prefixed_by_the_conversation(self) -> None:
+        key = unit_run_prefix("gen-abc", self.SEGMENT_A, ["Attention"])
+        assert key.startswith("gen-abc-u")
+        assert key != segment_run_prefix("gen-abc", 0), "a positional key can never alias it"
 
 
 class TestSegmentRecovery:

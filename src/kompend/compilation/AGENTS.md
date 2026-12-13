@@ -78,9 +78,14 @@ merging and an optional iterative WiCER refinement loop.
 - **Segment transcripts live in the step store, not in a checkpoint file**
   (`step_recovery.py` + `flows/generation/`): the harness
   `StepPersistence` capability persists every run into
-  `SqliteStepStore(paths.step_db_file)`; the conversation id is the
-  generation deps key and each pass gets a deterministic
-  `...-segNNN-aNNpNN` run id. A complete snapshot whose final result
+  `SqliteStepStore(paths.step_db_file)`. The conversation is scoped to the
+  model, chunk sizes and pinned facts — never the extraction set — and each
+  unit's run prefix is `unit_run_prefix(conversation, segment, concept
+  names)`, a hash of the material it works on, so a re-run that re-extracts
+  elsewhere keeps every unchanged unit (`...-u<hash>-aNNpNN`). A unit whose
+  segment or concepts changed gets a new key and runs fresh; the old
+  positional `...-segNNN` form still scans for transcripts written before
+  that scheme. A complete snapshot whose final result
   validates as `GenerationOutput` skips the segment; an interrupted one
   resumes with its history; `compile.no_cache` ignores both. The store is a
   separate SQLite file because `kompend.db` is recreated clean-cut on
