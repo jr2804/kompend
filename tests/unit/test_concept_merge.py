@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import math
+from itertools import permutations
 from typing import Any
 
 import pytest
@@ -113,6 +114,119 @@ class TestCentroidLinkage:
         assert len(merged) == 1
         assert merged[0]["name"] == "Perceptual Evaluation of Speech Quality"
         assert sorted(merged[0]["sources"]) == ["s1", "s2"]
+
+
+class TestOrderIndependence:
+    """The merge is a function of the pool, not of the extraction order.
+
+    Centroid linkage seeds clusters in input order; without a canonical sort
+    the same pool merged to 663-760 concepts across four orders (and
+    99-710 at a loose budget) - measured offline, 2026-12-12.
+    """
+
+    def test_every_permutation_merges_identically(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The A-B-C chain groups the same way from any starting order.
+
+        Without the sort, C first seeds a cluster that B joins and A does
+        not, producing a different merge than A first.
+        """
+        vectors = {
+            "A": [1.0, 0.0],
+            "B": [0.9, 0.1],
+            "C": [0.8, 0.2],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        base = [_concept("A", "s1"), _concept("B", "s2"), _concept("C", "s3")]
+
+        def outcome(order: list[dict[str, Any]]) -> list[tuple[str, tuple[str, ...]]]:
+            merged = merge_similar_concepts(
+                [dict(c) for c in order],
+                "fake/model",
+                threshold=0.99,
+                string_threshold=0.7,
+                jaccard_min_token_len=1,
+            )
+            return [(c["name"], tuple(sorted(c["sources"]))) for c in merged]
+
+        expected = outcome(base)
+        for order in permutations(base):
+            assert outcome(list(order)) == expected
+
+    def test_the_string_fallback_is_order_independent_too(self) -> None:
+        concepts = [
+            _concept("Listening Effort", "s1"),
+            _concept("Listening Efforts", "s2"),
+            _concept("Packet Loss", "s1"),
+            _concept("Packet Losses", "s2"),
+        ]
+
+        def outcome(order: list[dict[str, Any]]) -> list[tuple[str, tuple[str, ...]]]:
+            merged = merge_similar_concepts(
+                [dict(c) for c in order],
+                "hash",
+                threshold=0.82,
+                string_threshold=0.7,
+                jaccard_min_token_len=1,
+            )
+            return sorted((c["name"], tuple(sorted(c["sources"]))) for c in merged)
+
+        expected = outcome(concepts)
+        for order in permutations(concepts):
+            assert outcome(list(order)) == expected
+
+
+class TestDominantClusterWarning:
+    """A cluster holding most of the pool means the threshold is mis-calibrated."""
+
+    def test_a_dominant_cluster_warns(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        vectors = {f"C{i}": [1.0, 0.0] for i in range(10)}
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(f"C{i}", f"s{i}") for i in range(10)]
+
+        with caplog.at_level(logging.WARNING, logger="kompend.compilation.flows.assembly"):
+            merge_similar_concepts(
+                concepts,
+                "fake/model",
+                threshold=0.9,
+                string_threshold=0.7,
+                jaccard_min_token_len=1,
+                max_reduction=0.5,
+            )
+
+        assert "largest cluster holds 10 of 10 concepts (100%)" in caplog.text
+        assert "concept_merge_threshold" in caplog.text
+
+    def test_balanced_clusters_stay_quiet(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        vectors = {
+            "A": [1.0, 0.0],
+            "B": [0.99, 0.01],
+            "C": [0.0, 1.0],
+            "D": [0.01, 0.99],
+            "E": [0.0, -1.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s{i}") for i, name in enumerate(("A", "B", "C", "D", "E"))]
+
+        with caplog.at_level(logging.WARNING, logger="kompend.compilation.flows.assembly"):
+            merged = merge_similar_concepts(
+                concepts,
+                "fake/model",
+                threshold=0.9,
+                string_threshold=0.7,
+                jaccard_min_token_len=1,
+            )
+
+        assert merged
+        assert "largest cluster holds" not in caplog.text
 
 
 class TestReductionGuard:

@@ -13,6 +13,7 @@ from typing import Any
 
 from kompend.compilation.asset_registry import AssetIdMap
 from kompend.compilation.asset_summarizer import summarize_asset
+from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.compilation.two_phase import ExtractionSet
 from kompend.core.models import ChunkTree, GraphEdge, ResolvedChunk, StructuredFigure, WikiNode
 from kompend.core.models.enums import EdgeType, MetadataField
@@ -68,6 +69,12 @@ def merge_similar_concepts(
     """
     if len(concepts) < 2:
         return concepts
+
+    # Canonical order first: centroid linkage seeds clusters in input order, so
+    # the same pool merged 663-760 concepts (and 99-710 at a loose budget)
+    # depending on the order extraction happened to hand them over. Sorting by
+    # normalized key makes the merge a function of the pool, not of the run.
+    concepts = sorted(concepts, key=_merge_sort_key)
 
     embed_texts = [_concept_embed_text(c) for c in concepts]
     vecs: list[list[float]] | None = None
@@ -132,8 +139,24 @@ def merge_similar_concepts(
     return result
 
 
-# ── Concept name-embedding merge (Option C) ─────────────────────────────
-# All thresholds/limits live in BudgetConfig — the single source of truth.
+def _merge_sort_key(concept: dict[str, Any]) -> tuple[str, str, str, tuple[str, ...], tuple[str, ...]]:
+    """Permutation-invariant order for the merge: normalized key, then content.
+
+    The tie-breakers make the order total over the fields the merge reads, so
+    two runs over the same pool in different input orders sort identically.
+    """
+    sources = concept.get("sources") or []
+    definitions = concept.get("definitions") or []
+    return (
+        normalize_concept_key(str(concept.get("name", ""))),
+        str(concept.get("name", "")),
+        _concept_embed_text(concept),
+        tuple(sorted(str(source) for source in sources)),
+        tuple(str(definition) for definition in definitions),
+    )
+
+
+# ── Concept name-embedding merge (Option C) ─────────────────────────────# All thresholds/limits live in BudgetConfig — the single source of truth.
 # Callers must pass them explicitly; no defaults are assumed here.
 
 
@@ -167,6 +190,8 @@ def _centroid_groups(n: int, vecs: list[list[float]], threshold: float) -> dict[
 
     The first concept seeds the first cluster; every later concept either
     joins the closest centroid within *threshold* or seeds a new cluster.
+    Order matters for which centroid a borderline concept meets first, which
+    is why the caller sorts the pool into canonical order before grouping.
     """
     members: list[list[int]] = []
     for index in range(n):
@@ -221,6 +246,7 @@ def _merge_groups(
     budget = max_reduction * total if max_reduction < 1.0 else math.inf
     entries = [(key, members) for key, members in groups.items() if len(members) > 1]
     clusters = [members for _, members in entries]
+    _warn_on_dominant_cluster(clusters, total)
 
     whole: list[tuple[int, list[int]]] = []
     oversized: list[tuple[int, list[int]]] = []
@@ -294,6 +320,29 @@ def _merge_groups(
             else:
                 result.append(_merged_concept(concepts, part))
     return result
+
+
+def _warn_on_dominant_cluster(clusters: list[list[int]], total: int) -> None:
+    """Name a threshold that matched a domain instead of a concept.
+
+    When one cluster holds most of the pool, the reduction guard - not the
+    similarity threshold - is deciding what merges, and the threshold is
+    mis-calibrated for the embedding model in use (measured: 894 of 982
+    concepts in one cluster at threshold 0.82). The guard still bounds the
+    damage; this warning is the calibration signal.
+    """
+    if not clusters or total == 0:
+        return
+    largest = max(len(members) for members in clusters)
+    if largest * 2 <= total:
+        return
+    logger.warning(
+        "Concept merge: largest cluster holds %d of %d concepts (%.0f%%) - the similarity threshold is matching a domain "
+        "rather than a concept; consider raising concept_merge_threshold",
+        largest,
+        total,
+        100.0 * largest / total,
+    )
 
 
 def _breaks_guard(
