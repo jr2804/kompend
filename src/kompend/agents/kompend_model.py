@@ -224,16 +224,16 @@ class KompendModel(Model):
                     # ``ValueError: async generator already executing`` inside
                     # an unraisable finalizer (run 47ecb878).
                     await self._cancel_stream(streamed)
-                    return
-                pipeline = default_pipeline(
-                    schema_resolver=self._schema_resolver_for(model_request_parameters),
-                    agent=self._agent,
-                    model_name=self.model_name,
-                    usage_tracker=self._usage_tracker if streamed.usage.has_values() else None,
-                    messages=messages,
-                    elapsed_s=monotonic() - started,
-                )
-                pipeline(response)
+                else:
+                    pipeline = default_pipeline(
+                        schema_resolver=self._schema_resolver_for(model_request_parameters),
+                        agent=self._agent,
+                        model_name=self.model_name,
+                        usage_tracker=self._usage_tracker if streamed.usage.has_values() else None,
+                        messages=messages,
+                        elapsed_s=monotonic() - started,
+                    )
+                    pipeline(response)
 
     def _schema_resolver_for(self, request_parameters: ModelRequestParameters) -> Callable[[], type[BaseModel] | None]:
         """The output schema of the request being answered, not the parent agent's.
