@@ -26,7 +26,7 @@ from kompend.lint.base import RemediationStatus
 from kompend.lint.details import details_for_storage
 from kompend.lint.flow import CHECK_STEP_RULES, LintStep, _make_lint_agent, persist_lint_fixes, run_full_lint_flow
 from kompend.lint.flow import _run_pass as _run_rules_pass
-from kompend.lint.gap_analysis import analyze_gaps, gaps_to_text
+from kompend.lint.gap_analysis import analyze_gaps, budget_exhausted_from_cached_wiki, gaps_to_text, unjudged_from_cached_wiki
 from kompend.lint.history import (
     LintLlmMeta,
     history_to_json,
@@ -227,7 +227,12 @@ def lint_gaps(
 
     report_payload = entries[-1].report
     report = report_from_dict(report_payload)
-    recs = analyze_gaps(report, display=cfg.kompend.display)
+    recs = analyze_gaps(
+        report,
+        display=cfg.kompend.display,
+        unjudged_segments=unjudged_from_cached_wiki(vp.base_dir),
+        budget_exhausted_segments=budget_exhausted_from_cached_wiki(vp.base_dir),
+    )
 
     if json_output:
         return {

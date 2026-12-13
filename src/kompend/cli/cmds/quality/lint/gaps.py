@@ -14,7 +14,7 @@ from kompend.core.config import ResolvedConfig, resolve_config
 from kompend.core.models import load_cached_wiki
 from kompend.core.paths import LINT_HISTORY_FILE, VaultPaths
 from kompend.lint.base import LintReport, RemediationStatus
-from kompend.lint.gap_analysis import analyze_gaps, gaps_to_text, load_degree_map
+from kompend.lint.gap_analysis import analyze_gaps, budget_exhausted_from_cached_wiki, gaps_to_text, load_degree_map, unjudged_from_cached_wiki
 from kompend.lint.history import load_lint_history, report_from_dict
 from kompend.lint.remediation import remediate, remediation_to_text
 from kompend.lint.semantic_gaps import TopicCoverage, verify_topics
@@ -85,7 +85,13 @@ def lint_gaps(
 
     # Coverage weighting: node degree from the cached wiki graph.
     degree_map = load_degree_map(vp.base_dir)
-    recs = analyze_gaps(report, degree_map, cfg.kompend.display)
+    recs = analyze_gaps(
+        report,
+        degree_map,
+        cfg.kompend.display,
+        unjudged_segments=unjudged_from_cached_wiki(vp.base_dir),
+        budget_exhausted_segments=budget_exhausted_from_cached_wiki(vp.base_dir),
+    )
 
     # Semantic source-coverage verification for missing topics.
     embed_model = cfg.kompend.compile.embedding.model

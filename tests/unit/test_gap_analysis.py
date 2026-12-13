@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
+from kompend.lint import gap_analysis
 from kompend.lint.base import LintDetails, LintReport, LintResult, LintRuleOutcome
 from kompend.lint.gap_analysis import (
     GapPriority,
     _analyze_broken_wikilinks,
     analyze_gaps,
+    budget_exhausted_from_cached_wiki,
     gaps_to_text,
 )
 
@@ -146,3 +150,40 @@ def test_no_unjudged_segments_no_recommendation() -> None:
     report = LintReport(results=[])
     assert analyze_gaps(report) == []
     assert analyze_gaps(report, unjudged_segments=[]) == []
+
+
+def test_budget_exhausted_segments_are_named_not_just_counted() -> None:
+    """A unit that spent its session budget without a page is a named hole."""
+    report = LintReport(results=[])
+    recs = analyze_gaps(report, budget_exhausted_segments=["segment 7/64", "segment 3/64"])
+
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec.priority == GapPriority.HIGH
+    assert rec.category == "Budget-exhausted segment"
+    assert "segment 3/64" in rec.finding
+    assert "segment 7/64" in rec.finding
+    assert "concepts_per_segment" in rec.action
+    assert rec.resolution == "missing"
+
+
+def test_both_hole_kinds_are_reported_side_by_side() -> None:
+    report = LintReport(results=[])
+    recs = analyze_gaps(report, unjudged_segments=["segment 1/64"], budget_exhausted_segments=["segment 2/64"])
+
+    assert [rec.category for rec in recs] == ["Unjudged segment", "Budget-exhausted segment"]
+
+
+def test_no_budget_exhausted_segments_no_recommendation() -> None:
+    report = LintReport(results=[])
+    assert analyze_gaps(report, budget_exhausted_segments=[]) == []
+
+
+def test_budget_exhausted_segments_come_from_the_cached_wiki() -> None:
+    wiki = {"metadata": {"budget_exhausted_segments": ["segment 7/64", "segment 3/64", "segment 7/64"]}}
+
+    with patch.object(gap_analysis, "load_cached_wiki", return_value=wiki):
+        assert budget_exhausted_from_cached_wiki(gap_analysis.Path(".")) == ["segment 3/64", "segment 7/64"]
+
+    with patch.object(gap_analysis, "load_cached_wiki", return_value=None):
+        assert budget_exhausted_from_cached_wiki(gap_analysis.Path(".")) == []

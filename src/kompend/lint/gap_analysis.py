@@ -89,6 +89,7 @@ def analyze_gaps(
     degree_map: dict[str, int] | None = None,
     display: DisplayConfig | None = None,
     unjudged_segments: list[str] | None = None,
+    budget_exhausted_segments: list[str] | None = None,
 ) -> list[GapRecommendation]:
     """Extract knowledge-gap recommendations from a typed lint report.
 
@@ -99,7 +100,11 @@ def analyze_gaps(
     *unjudged_segments* names compiled segments that spent their pass budget
     without a decision-model judgment (from the wiki's
     ``decision_unjudged_segments`` metadata via :func:`unjudged_from_cached_wiki`);
-    each is a hole the operator must see, not a lint finding.
+    *budget_exhausted_segments* names units whose batch could not be halved
+    further and still spent the session's request budget without a page (from
+    `budget_exhausted_segments` metadata via
+    :func:`budget_exhausted_from_cached_wiki`). Each is a hole the operator
+    must see, not a lint finding.
     """
     results: list[LintResult] = report.results
     recs: list[GapRecommendation] = []
@@ -111,6 +116,7 @@ def analyze_gaps(
     recs.extend(_analyze_orphans(results))
     recs.extend(_analyze_contradictions(results))
     recs.extend(_analyze_unjudged_segments(unjudged_segments))
+    recs.extend(_analyze_budget_exhausted_segments(budget_exhausted_segments))
 
     priority_order = {GapPriority.HIGH: 0, GapPriority.MEDIUM: 1, GapPriority.LOW: 2}
     recs.sort(key=lambda r: priority_order.get(r.priority, 3))
@@ -148,13 +154,28 @@ def unjudged_from_cached_wiki(base_dir: Path) -> list[str]:
     unjudged. Callers with a vault pass this into :func:`analyze_gaps` so
     the gap report names the holes instead of just counting them.
     """
+    return _segments_from_cached_wiki(base_dir, "decision_unjudged_segments")
+
+
+def budget_exhausted_from_cached_wiki(base_dir: Path) -> list[str]:
+    """Unit labels whose halved batch still spent the session request budget.
+
+    Reads the ``budget_exhausted_segments`` wiki metadata from the last
+    compiled-wiki snapshot; empty when no wiki exists or no unit was holed
+    that way. Callers with a vault pass this into :func:`analyze_gaps`.
+    """
+    return _segments_from_cached_wiki(base_dir, "budget_exhausted_segments")
+
+
+def _segments_from_cached_wiki(base_dir: Path, metadata_key: str) -> list[str]:
+    """Sorted segment labels stored under *metadata_key* in the cached wiki."""
     wiki = load_cached_wiki(base_dir)
     if wiki is None:
         return []
     metadata = wiki.get("metadata") if isinstance(wiki, dict) else getattr(wiki, "metadata", None)
     if not isinstance(metadata, dict):
         return []
-    holes = metadata.get("decision_unjudged_segments", [])
+    holes = metadata.get(metadata_key, [])
     return sorted({str(label) for label in holes}) if isinstance(holes, list) else []
 
 
@@ -175,6 +196,30 @@ def _analyze_unjudged_segments(unjudged: list[str] | None) -> list[GapRecommenda
             category="Unjudged segment",
             finding=f"{count} segment(s) spent their pass budget without a decision-model judgment: {names}.",
             action="Make the decision model reachable and re-run — the step store kept the transcripts, so only the unjudged segments resume.",
+            resolution="missing",
+        )
+    ]
+
+
+def _analyze_budget_exhausted_segments(exhausted: list[str] | None) -> list[GapRecommendation]:
+    """Name the units that spent their session budget without a page.
+
+    Unlike an unjudged segment, the request did not die: the session ran out
+    of turns on a batch that could not be halved further. One HIGH
+    recommendation names them all so the operator sees the holes and the
+    knob that caused them.
+    """
+    if not exhausted:
+        return []
+    names = ", ".join(sorted(set(exhausted)))
+    count = len(set(exhausted))
+    return [
+        GapRecommendation(
+            priority=GapPriority.HIGH,
+            category="Budget-exhausted segment",
+            finding=f"{count} segment(s) spent their session request budget without a page: {names}.",
+            action="Re-run the compile — the step store kept the transcripts, so only unfinished segments resume. "
+            "If it recurs, lower compile.budget.concepts_per_segment or raise compile.budget.generation_research_share.",
             resolution="missing",
         )
     ]
