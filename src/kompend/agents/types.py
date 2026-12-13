@@ -62,6 +62,53 @@ class BaseGenerationDeps:
 
 
 @dataclass
+class ResearchBudget:
+    """Corpus-wide research one generation pass may spend, counted in turns.
+
+    A *turn* is one model response, however many ``search_sources`` /
+    ``read_source_window`` calls it makes: parallel reads in one turn cost
+    one, so the bound measures what actually spends the request budget. A
+    pass is identified by its position in the conversation (how many model
+    responses precede the call), so a compaction that shortens the history
+    reads as a new turn and is charged, never refunded. The generation flow
+    arms a fresh budget per pass from the pass's request budget times
+    ``compile.budget.generation_research_share``.
+    """
+
+    limit: int
+    _charged: int = field(default=0, repr=False)
+    _refused: int = field(default=0, repr=False)
+    _turn: int | None = field(default=None, repr=False)
+    _allowed: bool = field(default=True, repr=False)
+
+    def charge(self, turn: int) -> bool:
+        """Charge *turn*; ``False`` once the allowance is spent.
+
+        Every call of one turn gets the same answer, so the second research
+        call of a refused turn is refused too instead of slipping through
+        because its turn was already seen.
+        """
+        if turn != self._turn:
+            self._turn = turn
+            self._allowed = self._charged < self.limit
+            if self._allowed:
+                self._charged += 1
+            else:
+                self._refused += 1
+        return self._allowed
+
+    @property
+    def spent(self) -> int:
+        """Turns charged so far."""
+        return self._charged
+
+    @property
+    def refused_turns(self) -> int:
+        """Turns that asked for research after the allowance was spent."""
+        return self._refused
+
+
+@dataclass
 class ToolGenerationDeps(BaseGenerationDeps):
     """Runtime context for the agentic generation stage.
 
@@ -90,6 +137,10 @@ class ToolGenerationDeps(BaseGenerationDeps):
     concept_broker: ConceptBrokerProtocol | None = None
     known_titles_page_chars: int = 0
     source_index: SourceSearchProtocol | None = None
+    #: Corpus-wide research this pass may still do (``None``: unbounded).
+    #: ``search_sources()`` and ``read_source_window()`` charge it and answer
+    #: with a redirect once it is spent; ``read_segment()`` never does.
+    research_budget: ResearchBudget | None = None
 
 
 @dataclass
@@ -478,7 +529,7 @@ class SourceSearchProtocol(Protocol):
 
     def search(self, query: str, k: int = 6) -> Sequence[SourceHitProtocol]: ...
 
-    def read_window(self, stem: str, offset: int = 0) -> tuple[str, int]: ...
+    def read_window(self, stem: str, offset: int = 0, *, limit: int | None = None) -> tuple[str, int]: ...
 
     def stems(self) -> list[str]: ...
 

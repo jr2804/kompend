@@ -23,11 +23,12 @@ from unittest.mock import patch
 import pytest
 from pydantic import BaseModel, Field
 from pydantic_ai import RunContext, _output
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import decision as decision_grammar
 
-from kompend.agents.types import ToolGenerationDeps
+from kompend.agents.types import ResearchBudget, ToolGenerationDeps
 from kompend.compilation import source_search
-from kompend.compilation.gen_tools import read_source_window, search_sources
+from kompend.compilation.gen_tools import read_segment, read_source_window, search_sources
 from kompend.compilation.source_search import (
     CandidateVerdict,
     SourceIndex,
@@ -69,10 +70,11 @@ class _BrokenEmbedder:
 
 
 class _DepsCtx:
-    """Minimal stand-in for ``RunContext`` (the tools only read ``deps``)."""
+    """Minimal stand-in for ``RunContext`` (the tools read ``deps`` and ``messages``)."""
 
-    def __init__(self, deps: ToolGenerationDeps) -> None:
+    def __init__(self, deps: ToolGenerationDeps, messages: Any = None) -> None:
         self.deps = deps
+        self.messages = [] if messages is None else messages
 
 
 class TestLexicalTier:
@@ -257,6 +259,60 @@ class TestSearchSourcesTool:
         assert "2 source(s) match" in _call(search_sources, deps, "transcoder", 99)
 
 
+class TestResearchBudget:
+    """Corpus-wide research is bounded per pass, in turns, by a share of the request budget.
+
+    Run bc53b419: every pass that researched past three quarters of its
+    request budget wrote nothing (15 passes, 61 requests each), and none that
+    wrote pages needed more than two thirds.
+    """
+
+    def test_a_turn_is_charged_once_however_many_calls_it_makes(self) -> None:
+        budget = ResearchBudget(limit=2)
+        assert budget.charge(3) is True
+        assert budget.charge(3) is True
+        assert budget.charge(4) is True
+        assert budget.charge(4) is True
+        assert budget.charge(5) is False
+        assert budget.charge(5) is False, "a refused turn stays refused"
+        assert budget.charge(6) is False
+        assert budget.spent == 2
+        assert budget.refused_turns == 2, "each refused turn counts once, however many calls it makes"
+
+    def test_a_shortened_history_is_a_new_turn(self) -> None:
+        """Compaction shrinks the history; the position repeats, the turn does not."""
+        budget = ResearchBudget(limit=1)
+        assert budget.charge(9) is True
+        assert budget.charge(4) is False
+
+    def test_the_tools_research_freely_without_a_budget(self) -> None:
+        deps = ToolGenerationDeps(source_id="seg", source_index=_index(("beta.md", _BETA)))
+        assert "beta.md" in _call(search_sources, deps, "POLQA")
+        assert _BETA in _call(read_source_window, deps, "beta.md", 0)
+
+    def test_research_stops_at_the_share_and_says_so(self) -> None:
+        deps = ToolGenerationDeps(source_id="seg", source_index=_index(("beta.md", _BETA)), research_budget=ResearchBudget(limit=1))
+        first_turn = _history(responses=1)
+        assert "beta.md" in _call(search_sources, deps, "POLQA", messages=first_turn)
+        assert _BETA in _call(read_source_window, deps, "beta.md", 0, messages=first_turn), "a second call of the same turn is still allowed"
+
+        next_turn = _history(responses=2)
+        reply = _call(search_sources, deps, "POLQA", messages=next_turn)
+
+        assert "Research budget spent" in reply
+        assert "its 1 research turn(s)" in reply
+        assert "beta.md" not in reply
+        assert "Research budget spent" in _call(read_source_window, deps, "beta.md", 0, messages=next_turn)
+
+    def test_reading_the_own_segment_never_costs_research(self) -> None:
+        """``read_segment`` serves the pass's own segment; it is not research."""
+        budget = ResearchBudget(limit=0)
+        deps = ToolGenerationDeps(source_id="seg", source_content=_ALPHA, research_budget=budget)
+        assert budget.charge(0) is False
+
+        assert _ALPHA in _call(read_segment, deps, 0, messages=_history(responses=1))
+
+
 class TestReadSourceWindowTool:
     def test_a_window_names_the_next_offset(self) -> None:
         deps = ToolGenerationDeps(source_id="seg", source_index=_index(("alpha.md", _ALPHA)))
@@ -269,6 +325,20 @@ class TestReadSourceWindowTool:
         reply = _call(read_source_window, deps, "long.md", 0)
         assert f"of {len(long_source)} characters read" in reply
         assert "offset=6000" in reply
+
+    def test_a_window_of_another_source_is_the_pass_window(self) -> None:
+        """No fixed character count decides how many calls a long source takes.
+
+        The flow sizes one segment window from the request budget; a window
+        of another source is the same size, so a 2.8M-character specification
+        is read in a third of the calls a fixed 6,000-character window needs.
+        """
+        long_source = "frame " * 4000
+        deps = ToolGenerationDeps(source_id="seg", source_index=_index(("long.md", long_source)), source_window_chars=12_000)
+
+        reply = _call(read_source_window, deps, "long.md", 0)
+
+        assert "offset=12000" in reply
 
     def test_the_end_of_a_source_carries_no_hint(self) -> None:
         deps = ToolGenerationDeps(source_id="seg", source_index=_index(("alpha.md", _ALPHA)))
@@ -615,6 +685,15 @@ def _index(*sources: tuple[str, str], embedding_model: str = "") -> SourceIndex:
     return SourceIndex(sources, embedding_model=embedding_model)
 
 
-def _call(tool: Any, deps: ToolGenerationDeps, *args: Any) -> str:
+def _history(*, responses: int) -> list[Any]:
+    """A conversation that has seen *responses* model responses so far."""
+    history: list[Any] = [ModelRequest(parts=[UserPromptPart(content="the task")])]
+    for index in range(responses):
+        history.append(ModelResponse(parts=[ToolCallPart(tool_name="search_sources", args={"query": "x"}, tool_call_id=f"call-{index}")]))
+        history.append(ModelRequest(parts=[ToolReturnPart(tool_name="search_sources", content="found", tool_call_id=f"call-{index}")]))
+    return history
+
+
+def _call(tool: Any, deps: ToolGenerationDeps, *args: Any, messages: Any = None) -> str:
     """Run one gen tool against *deps* the way the agent framework would."""
-    return asyncio.run(tool(cast("RunContext[ToolGenerationDeps]", _DepsCtx(deps)), *args))
+    return asyncio.run(tool(cast("RunContext[ToolGenerationDeps]", _DepsCtx(deps, messages)), *args))

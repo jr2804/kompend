@@ -69,9 +69,13 @@ from kompend.logging import get_logger
 from kompend.rag.embedding_base import EmbeddingProvider
 from kompend.rag.embedding_pydantic import make_provider
 
-#: Characters of a source served per ``read_source_window()`` call. The reply
-#: names the offset of the next window, so the size of one window shortens a
-#: reply, never the source.
+#: Default characters of a source served per ``read_source_window()`` call,
+#: for a caller that has no request budget to size a window from. During a
+#: compile the generation tool passes the pass's segment window instead (the
+#: flow derives it from the request budget), so this figure never decides
+#: how many calls a long source takes there. The reply names the offset of
+#: the next window, so the size of one window shortens a reply, never the
+#: source.
 SOURCE_WINDOW_CHARS: Final[int] = 6000
 
 #: Characters of context shown around a match in a search reply. The reply
@@ -254,15 +258,23 @@ class SourceIndex:
         scores.sort(key=lambda item: (-item[0], item[1]))
         return [self._hit(stem, score, terms) for score, stem in scores[:k]]
 
-    def read_window(self, stem: str, offset: int = 0, *, limit: int = SOURCE_WINDOW_CHARS) -> tuple[str, int]:
+    def read_window(self, stem: str, offset: int = 0, *, limit: int | None = None) -> tuple[str, int]:
         """Return ``(window, next_offset)`` of the source named *stem*.
 
-        *next_offset* equals the length of the source when the window reaches
-        its end; otherwise it is the offset the next call starts from.
+        *limit* is the window size in characters. ``None`` keeps
+        :data:`SOURCE_WINDOW_CHARS`, the default for a caller that has no
+        request budget to size a window from; the generation tool passes the
+        pass's own segment window instead, which the flow derives from the
+        request budget, so no fixed character count decides how many calls a
+        long source takes. *next_offset* equals the length of the source when
+        the window reaches its end; otherwise it is the offset the next call
+        starts from.
         """
         text = self._texts.get(stem)
         if text is None:
             return "", 0
+        if limit is None:
+            limit = SOURCE_WINDOW_CHARS
         if limit <= 0 or (offset <= 0 and len(text) <= limit):
             return text, len(text)
         if offset >= len(text):

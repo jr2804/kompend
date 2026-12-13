@@ -80,6 +80,16 @@ class BudgetConfig(_KompendBaseModel):
     #: it used to. Each split strictly reduces the unit, so the loop
     #: terminates by construction.
     segment_shrink_attempts: int = Field(default=2, ge=0, validation_alias=EnvVar.BUDGET_SEGMENT_SHRINK_ATTEMPTS)
+    #: Share of one generation pass's request budget that its corpus-wide
+    #: research may spend. Research is a model turn that calls
+    #: ``search_sources`` or ``read_source_window``; reading the segment's
+    #: own windows is not research. Once the share is spent those two tools
+    #: answer with a redirect, and the pass writes from what it has instead
+    #: of dying on its request budget with no page. The default leaves every
+    #: measured productive pass untouched: none researched for more than two
+    #: thirds of its budget, and every pass that reached three quarters wrote
+    #: nothing (run bc53b419). ``0`` leaves research unbounded.
+    generation_research_share: float = Field(default=0.7, ge=0.0, le=1.0, validation_alias=EnvVar.BUDGET_GENERATION_RESEARCH_SHARE)
     summary_session_batch_size: int = Field(default=20, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_BATCH_SIZE)
     summary_session_stall_retries: int = Field(default=1, ge=0, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_STALL_RETRIES)
     #: Consecutive successful sessions that restore one step of a batch

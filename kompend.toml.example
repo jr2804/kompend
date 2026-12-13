@@ -410,6 +410,12 @@ concepts_per_segment = 12
 # halved and re-queued (Loop-1 deterministic shrink) before it fails loudly.
 # 0 disables the shrink — an oversized segment fails like it used to.
 segment_shrink_attempts = 2
+# Share of one generation pass's request budget that its corpus-wide research
+# (search_sources + read_source_window, one turn per model response) may
+# spend. Once spent, those tools answer with a redirect and the pass writes
+# from its segment and the concept definitions instead of dying on its
+# request budget with no page. 0 leaves research unbounded.
+generation_research_share = 0.7
 summary_session_batch_size = 20
 summary_session_stall_retries = 1
 # Consecutive successful sessions that restore one step of a batch limit a

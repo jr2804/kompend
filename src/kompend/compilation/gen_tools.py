@@ -21,19 +21,29 @@ no closure-captured state is needed.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from typing import Any, Final
 
 from pydantic_ai import RunContext, Tool
+from pydantic_ai.messages import ModelMessage, ModelResponse
 
 from kompend.agents.types import ToolGenerationDeps
 from kompend.core.config._configs import LlmDataFormat
+from kompend.core.templates import get_template_loader
 from kompend.llm.format import encode_for_llm
+from kompend.logging import get_logger
 
 #: Search hits one ``search_sources()`` reply carries. A hit is a preview plus
 #: an offset, so the cap bounds the reply, not the reachable text.
 MAX_SEARCH_HITS: int = 20
 #: Stems named in an "unknown source" reply before the count replaces the list.
 _LISTED_STEMS: Final[int] = 20
+
+#: What a research tool answers once the pass's research budget is spent.
+_RESEARCH_SPENT_TEMPLATE: Final[str] = "compilation/generation_research_spent.md.j2"
+
+_loader = get_template_loader()
+logger = get_logger(__name__)
 
 
 def build_gen_tools() -> list[Tool[ToolGenerationDeps]]:
@@ -103,8 +113,13 @@ async def search_sources(
     preview itself. Read on from there with **read_source_window(stem,
     offset)** — the preview is a window into the match, not the whole of it.
     Use this when a concept's page needs material from a source outside your
-    segment; the segment content stays the primary source of truth.
+    segment; the segment content stays the primary source of truth. Research
+    is bounded: once this pass has spent its research budget, the tool says
+    so instead of searching.
     """
+    redirect = _charge_research(ctx)
+    if redirect is not None:
+        return redirect
     index = ctx.deps.source_index
     if index is None:
         return "Source search is not available in this run — work from the segment content."
@@ -134,14 +149,21 @@ async def read_source_window(
         offset: Character offset to start from (the reply names the next one).
 
     A source is longer than one call may carry, so it is served in windows
-    of ``SOURCE_WINDOW_CHARS`` characters and the reply names the offset of
-    the next window — read it to get the rest. Nothing is dropped: the size
-    of a window shortens one reply, never the source.
+    of one segment window — the size the flow derives from the request
+    budget for ``read_segment``, not a fixed character count — and the reply
+    names the offset of the next window; read it to get the rest. Nothing is
+    dropped: the size of a window shortens one reply, never the source.
+    Reading another source is research, bounded per pass like
+    ``search_sources()``.
     """
+    redirect = _charge_research(ctx)
+    if redirect is not None:
+        return redirect
     index = ctx.deps.source_index
     if index is None:
         return "Source reading is not available in this run — work from the segment content."
-    window, next_offset = index.read_window(stem, max(0, offset))
+    window_chars = ctx.deps.source_window_chars or None
+    window, next_offset = index.read_window(stem, max(0, offset), limit=window_chars)
     if not window:
         known = index.stems()
         listing = ", ".join(known) if len(known) <= _LISTED_STEMS else f"{len(known)} sources — call search_sources(query) to find one"
@@ -150,6 +172,39 @@ async def read_source_window(
     if next_offset >= total:
         return window
     return f'{window}\n\n[end of window — {next_offset} of {total} characters read; call read_source_window(stem="{stem}", offset={next_offset}) for the rest]'
+
+
+def _charge_research(ctx: RunContext[ToolGenerationDeps]) -> str | None:
+    """Charge this turn's corpus-wide research; the redirect once it is spent.
+
+    Research is how a page finds material outside its segment, and also how a
+    pass dies with no page: a model that keeps searching spends its whole
+    request budget on it (run bc53b419 — every pass that researched past
+    three quarters of its budget wrote nothing, and the 15 such passes cost
+    61 requests each). The pass's budget is a share of its request budget
+    (``compile.budget.generation_research_share``), armed by the flow, and a
+    turn is charged once however many research calls it makes. Once it is
+    spent the tool answers with the redirect instead of searching, so the
+    requests that remain go into the pages.
+    """
+    budget = ctx.deps.research_budget
+    if budget is None:
+        return None
+    if budget.charge(_turn_index(ctx.messages)):
+        return None
+    # Once per pass at INFO - it is the line an operator tunes the share by -
+    # and at DEBUG for a model that keeps asking afterwards.
+    log = logger.info if budget.refused_turns == 1 else logger.debug
+    log(
+        "Generation research budget spent after %d turn(s) - search_sources and read_source_window now redirect to writing",
+        budget.limit,
+    )
+    return _loader.render(_RESEARCH_SPENT_TEMPLATE, limit=budget.limit)
+
+
+def _turn_index(messages: Sequence[ModelMessage]) -> int:
+    """How many model responses the conversation holds: the turn a call belongs to."""
+    return sum(1 for message in messages if isinstance(message, ModelResponse))
 
 
 async def list_known_titles(

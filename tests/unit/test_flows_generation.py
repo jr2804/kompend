@@ -28,6 +28,7 @@ from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord,
 
 from kompend.agents.context import ContextCause, ContextOverflow, ContextSizes
 from kompend.agents.failure import EmptyAnswerError
+from kompend.agents.types import ResearchBudget, ToolGenerationDeps
 from kompend.compilation import GraphCompiler
 from kompend.compilation.flows.extraction.prompt import _estimate_history_tokens
 from kompend.compilation.flows.generation import flow as gen_flow
@@ -153,6 +154,35 @@ class TestAgenticPassLoop:
         assert "spent its session request budget without a page" in caplog.text
         assert wiki.metadata["budget_exhausted_segments"] == ["segment 2/2"]
 
+    def test_each_pass_gets_a_fresh_research_budget(self) -> None:
+        """One pass is one agent run: its research share starts whole every time.
+
+        Run bc53b419: a pass that researched past three quarters of its
+        request budget never wrote a page, so the flow arms the share from the
+        agent's own plan - 70 % of a 63-request budget here.
+        """
+        compiler = _compiler()
+        agent = MagicMock()
+        agent.request_budget_for.return_value = 63
+        armed: list[ResearchBudget | None] = []
+
+        def _run(deps: ToolGenerationDeps, **kwargs: object) -> GenerationOutput:
+            armed.append(deps.research_budget)
+            return _page_output()
+
+        agent.run.side_effect = _run
+
+        with (
+            patch.object(compiler, "extract", return_value=_extraction_set()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+        ):
+            compiler.compile(_chunks())
+
+        assert len(armed) == 2, "the one-concept segment runs its two passes"
+        assert all(isinstance(budget, ResearchBudget) and budget.limit == 44 for budget in armed)
+        assert all(budget is not None and budget.spent == 0 for budget in armed), "a new pass does not inherit the last pass's research"
+        assert armed[0] is not armed[1]
+
     def test_empty_answer_is_recorded_with_its_kind(self, caplog: pytest.LogCaptureFixture) -> None:
         """The failure log names the unit and the classified kind."""
         compiler = _compiler()
@@ -201,6 +231,46 @@ class TestAgenticPassLoop:
             compiler.compile(_chunks())
 
         assert agent.run.call_count == 2
+
+
+class TestResearchAllowance:
+    """The research bound is a share of the pass's plan, never a number of its own."""
+
+    def test_the_allowance_is_a_share_of_the_pass_plan(self) -> None:
+        compiler = MagicMock()
+        compiler._config.budget.generation_research_share = 0.7
+        agent = MagicMock()
+        agent.request_budget_for.return_value = 63
+
+        budget = gen_flow._research_budget(compiler, agent, MagicMock())
+
+        assert budget is not None
+        assert budget.limit == 44
+
+    def test_a_small_batch_keeps_at_least_one_research_turn(self) -> None:
+        compiler = MagicMock()
+        compiler._config.budget.generation_research_share = 0.1
+        agent = MagicMock()
+        agent.request_budget_for.return_value = 4
+
+        budget = gen_flow._research_budget(compiler, agent, MagicMock())
+
+        assert budget is not None
+        assert budget.limit == 1
+
+    def test_no_share_or_no_plan_leaves_research_unbounded(self) -> None:
+        compiler = MagicMock()
+        compiler._config.budget.generation_research_share = 0.7
+        planned = MagicMock()
+        planned.request_budget_for.return_value = 63
+        unplanned = MagicMock()
+        unplanned.request_budget_for.return_value = None
+
+        compiler._config.budget.generation_research_share = 0
+        assert gen_flow._research_budget(compiler, planned, MagicMock()) is None
+        compiler._config.budget.generation_research_share = 0.7
+        assert gen_flow._research_budget(compiler, unplanned, MagicMock()) is None
+        assert gen_flow._research_budget(compiler, MagicMock(name="no plan method"), MagicMock()) is None
 
 
 class TestHistoryResetTail:

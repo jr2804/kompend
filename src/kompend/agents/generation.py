@@ -94,6 +94,16 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
     #: working the first concepts; counting four per concept leaves that room.
     requests_per_concept: ClassVar[int] = 4
 
+    def request_budget_for(self, deps: ToolGenerationDeps) -> int | None:
+        """The request budget of one pass for *deps*, or ``None`` when unbounded.
+
+        The generation flow takes the pass's research share from this figure,
+        so the allowance is a fraction of the plan the agent itself priced -
+        never a second number that could drift from it.
+        """
+        request_limit = getattr(self._usage_limits_for(deps), "request_limit", None)
+        return request_limit if isinstance(request_limit, int) else None
+
     def _usage_limits_for(self, deps: ToolGenerationDeps) -> UsageLimits | None:
         """Budget the one session that generates a segment's concepts.
 

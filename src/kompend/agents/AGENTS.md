@@ -148,7 +148,10 @@ The base class provides:
   cap). Session agents override `_session_limits(units=…, per_unit=…)`: planned
   turns + a fixed 2-request cost + `_retry_requests()`, scaled by
   `headroom_frac` (units/per-unit cost from `budget.*`, the rest class
-  constants). A session counts progress only for ids in its own payload;
+  constants). The generation agent also exposes that plan as
+  `request_budget_for(deps)`, the figure its per-pass research share is taken
+  from (`compilation/AGENTS.md`). A session counts progress only for ids in
+  its own payload;
   `summarize_node` rejects unknown ids with `ModelRetry`, and `NodeSummarizer`
   re-requests unsummarized nodes per `SummarizerSessionPolicy`.
 - **Reasoning effort** — config string mapped to provider thinking controls

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import deque
 from typing import Any, Final
 
@@ -15,8 +16,8 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai_harness.step_persistence import SqliteStepStore, StepStore
 
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure, record_unit_failure
-from kompend.agents.generation import make_agentic_generation_agent
-from kompend.agents.types import ToolGenerationDeps
+from kompend.agents.generation import AgenticGenerationAgent, make_agentic_generation_agent
+from kompend.agents.types import ResearchBudget, ToolGenerationDeps
 from kompend.compilation.adaptation import ShrinkOutcome
 from kompend.compilation.concept_broker import ConceptBroker
 from kompend.compilation.concept_keys import normalize_concept_key
@@ -770,6 +771,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             # was unavailable). Reset every pass; the tail turns a spent
             # unjudged budget into a recorded hole instead of failing.
             unjudged = False
+            # A fresh research allowance per pass: one pass is one agent run, so
+            # the share of its request budget starts whole every time.
+            deps.research_budget = _research_budget(compiler, agent, deps)
             try:
                 gen_output = agent.run(
                     deps,
@@ -1170,6 +1174,26 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             budget_spent=tuple(budget_spent_segments),
         ),
     )
+
+
+def _research_budget(compiler: TwoPhaseRuntime, agent: AgenticGenerationAgent, deps: ToolGenerationDeps) -> ResearchBudget | None:
+    """A fresh research allowance for one pass: a share of the pass's request budget.
+
+    Corpus-wide research (``search_sources``, ``read_source_window``) is how
+    a page finds material outside its segment — and how a pass dies with no
+    page: of 34 passes in run bc53b419, every one that researched past three
+    quarters of its request budget wrote nothing, and none that wrote pages
+    needed more than two thirds. The share is
+    ``compile.budget.generation_research_share`` and the budget it is taken
+    from is the agent's own plan for the pass, so the allowance scales with
+    the batch instead of being a number of its own. ``None`` leaves research
+    unbounded: the share is ``0``, or the pass has no request budget.
+    """
+    share = compiler._config.budget.generation_research_share
+    request_limit = agent.request_budget_for(deps)
+    if share <= 0 or not isinstance(request_limit, int):
+        return None
+    return ResearchBudget(limit=max(1, math.floor(request_limit * share)))
 
 
 def _priced_request_tokens(

@@ -76,6 +76,24 @@ class TestGenerationProtectsItsWorkingSet:
         assert clear.exclude_tools == frozenset({"fetch_concepts", "read_segment"})
 
 
+class TestGenerationResearchPlan:
+    def test_the_research_share_is_taken_from_the_pass_plan(self) -> None:
+        """One figure prices a pass: the request budget the agent planned itself."""
+        agent = make_agentic_generation_agent(model_string="ollama/gpt-oss:20b")
+        broker = MagicMock()
+        broker.remaining.return_value = 13
+        deps = ToolGenerationDeps(source_id="seg", concept_broker=broker)
+
+        limits = agent._usage_limits_for(deps)  # noqa: SLF001
+        assert limits is not None
+        assert agent.request_budget_for(deps) == limits.request_limit
+
+    def test_an_unbounded_pass_has_no_figure_to_share(self) -> None:
+        agent = make_agentic_generation_agent(model_string="ollama/gpt-oss:20b")
+
+        assert agent.request_budget_for(ToolGenerationDeps(source_id="seg")) is None
+
+
 class TestGenerationUsageLimits:
     def test_request_limit_scales_with_segment_concepts(self) -> None:
         """A 12-concept pass must not die on pydantic-ai's implicit 50 requests."""
