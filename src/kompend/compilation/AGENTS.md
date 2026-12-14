@@ -54,7 +54,12 @@ merging and an optional iterative WiCER refinement loop.
   a re-run pays nothing and an edited prompt misses. No decision model means
   no references extracted, a WARNING, and no regex fallback; an unjudged piece
   (no verdict at all) extracts nothing from that source - unjudged and negative
-  are different answers.
+  are different answers. Pieces are independent, so `locate_regions` judges
+  them with a bounded pool (8 workers, mirroring `source_search`) and
+  reassembles verdicts in document order, never completion order;
+  `DecisionModelJudge` keeps one agent per worker thread because an agent
+  carries per-run state. The first unjudged piece stops new submissions, lets
+  the in-flight calls finish, and discards the source's regions.
 - **A breaker refusal stops the stage.** `flows/references.py`,
   `flows/extraction/units.py`, `flows/generation/flow.py` and `wicer.py`
   re-raise `BreakerOpenError` instead of recording it as a unit failure: a

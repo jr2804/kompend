@@ -25,12 +25,19 @@ The contract:
 from __future__ import annotations
 
 import hashlib
+import threading
 from collections.abc import Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
-from kompend.agents.decision import decide_citation_presence, decide_reference_list
+from kompend.agents.base import KompendAgentBase
+from kompend.agents.decision import (
+    ReferenceNavigationDeps,
+    decide_citation_presence,
+    decide_reference_list,
+)
 from kompend.core.cache.store import CacheStore
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.models import ResolvedChunk
@@ -59,6 +66,12 @@ _NAVIGATION_TEMPLATES: Final[tuple[str, ...]] = (
     "decision/reference_navigation_citation.md.j2",
     "decision/reference_navigation_citation_system.md.j2",
 )
+
+#: How many pieces of one source the judge may price at once. The decision
+#: endpoint is the real cap (~0.9 s warm, and it rate-limits under load), so
+#: this matches the source-search judge pool instead of being configurable
+#: before a measurement asks for it.
+_NAVIGATION_CONCURRENCY: Final[int] = 8
 
 #: Separator between heading segments and between concatenated chunk texts.
 _HEADING_SEPARATOR: Final[str] = " / "
@@ -107,13 +120,49 @@ class DecisionModelJudge:
     def __init__(self, config: DecisionConfig, *, fallback_models: Sequence[str] | None = None) -> None:
         self._config = config
         self._fallback_models = list(fallback_models or [])
+        #: One built agent per (agent class, model) per worker thread. The base
+        #: agent keeps per-run state and builds its inner pydantic-ai agent
+        #: lazily, so an instance must not serve two threads; within a thread
+        #: it is reused across pieces instead of rebuilt for every call.
+        self._agents = threading.local()
 
     def judge(self, question: NavigationQuestion, *, heading_path: str, material: str) -> bool | None:
         if question is NavigationQuestion.CITATION:
-            outcome = decide_citation_presence(self._config, material=material, heading_path=heading_path, fallback_models=self._fallback_models)
+            outcome = decide_citation_presence(
+                self._config,
+                material=material,
+                heading_path=heading_path,
+                fallback_models=self._fallback_models,
+                agent_factory=self._agent_for,
+            )
         else:
-            outcome = decide_reference_list(self._config, material=material, heading_path=heading_path, fallback_models=self._fallback_models)
+            outcome = decide_reference_list(
+                self._config,
+                material=material,
+                heading_path=heading_path,
+                fallback_models=self._fallback_models,
+                agent_factory=self._agent_for,
+            )
         return outcome.verdict
+
+    def _agent_for(
+        self,
+        agent_cls: type[KompendAgentBase[Any, ReferenceNavigationDeps]],
+        model_string: str,
+    ) -> KompendAgentBase[Any, ReferenceNavigationDeps]:
+        """The agent for this class and model, built once per worker thread."""
+        agents: dict[tuple[type[KompendAgentBase[Any, ReferenceNavigationDeps]], str], KompendAgentBase[Any, ReferenceNavigationDeps]] | None = getattr(
+            self._agents, "agents", None
+        )
+        if agents is None:
+            agents = {}
+            self._agents.agents = agents
+        key = (agent_cls, model_string)
+        agent = agents.get(key)
+        if agent is None:
+            agent = agent_cls(model_string=model_string, timeout=self._config.timeout, retries=0)
+            agents[key] = agent
+        return agent
 
 
 def locate_regions(
@@ -128,9 +177,10 @@ def locate_regions(
     """Locate the pieces of *chunks* that the judge answers yes for.
 
     Consecutive chunks sharing a heading path form one section; a section is
-    judged as a whole when it fits *material_budget*, and split in half
-    otherwise. The positive pieces come back in document order, ready to be
-    parsed by the extraction agent.
+    split in half until each piece fits *material_budget*. The pieces are
+    independent, so they are judged concurrently (bounded by
+    ``_NAVIGATION_CONCURRENCY``) and reassembled in document order - never
+    completion order - ready to be parsed by the extraction agent.
 
     When any piece goes unjudged the source yields **no** region: a partial
     navigation would silently drop the references it never asked about, so
@@ -140,23 +190,17 @@ def locate_regions(
     if not pieces:
         return []
     identity = dict(cache_identity or {})
-    regions: list[NavigationUnit] = []
-    unjudged = 0
+    leaves: list[tuple[str, str]] = []
     for section in _sections(pieces):
-        found, missed = _navigate(section, judge=judge, material_budget=material_budget, cache=cache, identity=identity, question=question)
-        regions.extend(found)
-        unjudged += missed
-        if missed:
-            # One unjudged piece already means this source yields nothing;
-            # asking the remaining sections would only repeat a failing call.
-            break
-    if unjudged:
+        leaves.extend(_leaves(section, material_budget=material_budget))
+    verdicts, unjudged = _judge_leaves(leaves, judge=judge, cache=cache, identity=identity, question=question)
+    if verdicts is None:
         logger.warning(
             "Reference navigation left %d piece(s) unjudged (no decision model answered) - no references extracted from this source",
             unjudged,
         )
         return []
-    return regions
+    return [NavigationUnit(heading_path=heading, text=text) for (heading, text), keep in zip(leaves, verdicts, strict=True) if keep]
 
 
 def _sections(pieces: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
@@ -170,38 +214,80 @@ def _sections(pieces: list[tuple[str, str]]) -> list[list[tuple[str, str]]]:
     return sections
 
 
-def _navigate(
-    pieces: list[tuple[str, str]],
+def _leaves(pieces: list[tuple[str, str]], *, material_budget: int) -> list[tuple[str, str]]:
+    """Split a section until every leaf fits the budget, in document order.
+
+    A leaf is what one judge call sees: the section itself when it fits, or
+    its halves after as many splits as the budget needs. Nothing is cut - an
+    indivisible piece larger than the budget is judged as it is, and the
+    caller's budget is the thing to raise.
+    """
+    text = _PIECE_SEPARATOR.join(piece_text for _, piece_text in pieces)
+    if not text.strip():
+        return []
+    heading = _common_heading_path([heading for heading, _ in pieces])
+    if len(text) <= material_budget:
+        return [(heading, text)]
+    left, right = _halve(pieces)
+    if not left or not right:
+        return [(heading, text)]
+    return _leaves(left, material_budget=material_budget) + _leaves(right, material_budget=material_budget)
+
+
+def _judge_leaves(
+    leaves: list[tuple[str, str]],
     *,
     judge: ReferenceJudge,
-    material_budget: int,
     cache: CacheStore | None,
     identity: dict[str, str],
     question: NavigationQuestion,
-) -> tuple[list[NavigationUnit], int]:
-    """Judge one piece, or split it until every part fits. Returns (regions, unjudged)."""
-    text = _PIECE_SEPARATOR.join(piece_text for _, piece_text in pieces)
-    if not text.strip():
+) -> tuple[list[bool] | None, int]:
+    """Judge the leaves concurrently, in document order. Returns (verdicts, unjudged).
+
+    Every leaf is independent, so up to ``_NAVIGATION_CONCURRENCY`` calls run
+    at once and a finished piece makes room for the next. On the first
+    unjudged piece the pool stops submitting, lets the in-flight calls finish
+    and reports the count; the caller then discards the source's regions.
+    ``None`` means this source must yield nothing.
+    """
+    if not leaves:
         return [], 0
-    heading = _common_heading_path([heading for heading, _ in pieces])
-    if len(text) <= material_budget:
+    if len(leaves) == 1:
+        heading, text = leaves[0]
         verdict = _verdict(question, heading, text, judge=judge, cache=cache, identity=identity)
-        if verdict is None:
-            return [], 1
-        return ([NavigationUnit(heading_path=heading, text=text)] if verdict else []), 0
-    left, right = _halve(pieces)
-    if not left or not right:
-        # One indivisible piece larger than the budget: it is judged as it is
-        # rather than cut, and the caller's budget is the thing to raise.
-        verdict = _verdict(question, heading, text, judge=judge, cache=cache, identity=identity)
-        if verdict is None:
-            return [], 1
-        return ([NavigationUnit(heading_path=heading, text=text)] if verdict else []), 0
-    left_regions, left_unjudged = _navigate(left, judge=judge, material_budget=material_budget, cache=cache, identity=identity, question=question)
-    if left_unjudged:
-        return left_regions, left_unjudged
-    right_regions, right_unjudged = _navigate(right, judge=judge, material_budget=material_budget, cache=cache, identity=identity, question=question)
-    return left_regions + right_regions, left_unjudged + right_unjudged
+        return (None, 1) if verdict is None else ([verdict], 0)
+
+    results: list[bool | None] = [None] * len(leaves)
+    failed = False
+    workers = min(_NAVIGATION_CONCURRENCY, len(leaves))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="reference-navigation") as pool:
+        in_flight: dict[Future[bool | None], int] = {}
+        next_index = 0
+
+        def submit_next() -> None:
+            nonlocal next_index
+            heading, text = leaves[next_index]
+            future = pool.submit(_verdict, question, heading, text, judge=judge, cache=cache, identity=identity)
+            in_flight[future] = next_index
+            next_index += 1
+
+        for _ in range(workers):
+            submit_next()
+        while in_flight and not failed:
+            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done:
+                verdict = future.result()
+                if verdict is None:
+                    failed = True
+                    break
+                results[in_flight.pop(future)] = verdict
+            # A refusal is run-wide state: no new piece is submitted after it,
+            # only the calls already in flight are allowed to finish.
+            while not failed and len(in_flight) < workers and next_index < len(leaves):
+                submit_next()
+    if failed:
+        return None, sum(1 for verdict in results if verdict is None)
+    return [bool(verdict) for verdict in results], 0
 
 
 def _halve(pieces: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:

@@ -15,7 +15,7 @@ Usage::
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
@@ -172,6 +172,15 @@ class ReferenceNavigationDeps:
     heading_path: str = ""
     timeout: float = 30.0
     source_id: str = "reference-navigation"
+
+
+#: Builds (or reuses) the agent for one navigation question. A caller that
+#: judges many pieces supplies a per-thread cache here; the default builds a
+#: fresh agent per call.
+type NavigationAgentFactory = Callable[
+    [type[KompendAgentBase[Any, ReferenceNavigationDeps]], str],
+    KompendAgentBase[Any, ReferenceNavigationDeps],
+]
 
 
 class QueryIntentAgent(KompendAgentBase[QueryIntentDecision, QueryIntentDeps]):
@@ -363,6 +372,7 @@ def decide_reference_list(
     material: str,
     heading_path: str = "",
     fallback_models: Sequence[str] | None = None,
+    agent_factory: NavigationAgentFactory | None = None,
 ) -> NavigationOutcome:
     """Ask the decision model whether *material* holds bibliographic entries.
 
@@ -371,7 +381,15 @@ def decide_reference_list(
     was configured but none answered. A caller must treat the last two as
     "unjudged", never as a negative answer.
     """
-    return _decide_navigation(ReferenceListAgent, config, material=material, heading_path=heading_path, fallback_models=fallback_models, field="has_list")
+    return _decide_navigation(
+        ReferenceListAgent,
+        config,
+        material=material,
+        heading_path=heading_path,
+        fallback_models=fallback_models,
+        field="has_list",
+        agent_factory=agent_factory,
+    )
 
 
 def decide_citation_presence(
@@ -380,12 +398,21 @@ def decide_citation_presence(
     material: str,
     heading_path: str = "",
     fallback_models: Sequence[str] | None = None,
+    agent_factory: NavigationAgentFactory | None = None,
 ) -> NavigationOutcome:
     """Ask the decision model whether *material* cites other works.
 
     Same three states as :func:`decide_reference_list`.
     """
-    return _decide_navigation(CitationPresenceAgent, config, material=material, heading_path=heading_path, fallback_models=fallback_models, field="cites")
+    return _decide_navigation(
+        CitationPresenceAgent,
+        config,
+        material=material,
+        heading_path=heading_path,
+        fallback_models=fallback_models,
+        field="cites",
+        agent_factory=agent_factory,
+    )
 
 
 def _decide_navigation(
@@ -396,6 +423,7 @@ def _decide_navigation(
     heading_path: str,
     fallback_models: Sequence[str] | None,
     field: str,
+    agent_factory: NavigationAgentFactory | None = None,
 ) -> NavigationOutcome:
     """Run one navigation question on the decision model, with the failover chain.
 
@@ -408,7 +436,7 @@ def _decide_navigation(
     models = [model_string, *_failover_candidates(model_string, fallback_models)]
     last_exc: Exception | None = None
     for position, candidate in enumerate(models):
-        agent = agent_cls(model_string=candidate, timeout=config.timeout, retries=0)
+        agent = agent_factory(agent_cls, candidate) if agent_factory is not None else agent_cls(model_string=candidate, timeout=config.timeout, retries=0)
         try:
             verdict = agent.run(ReferenceNavigationDeps(material=material, heading_path=heading_path, timeout=config.timeout))
         except Exception as exc:  # ponytail: a sidecar failure must never break the pipeline
