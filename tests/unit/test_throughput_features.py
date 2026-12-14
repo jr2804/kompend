@@ -901,9 +901,14 @@ class TestAgenticSegmentSizing:
         # rendered content + reserved + output budget fits the window.
         # (We only assert the sizing math here — the guard itself is
         # exercised end-to-end in the overflow test above.)
-        rendered = sum(len(f"### {label}\n{content}") for seg in segments for label, content in seg)
-        rendered_tokens = rendered / compiler._config.llm.default_chars_per_token
-        assert rendered_tokens + budget.reserved_total + 4096 <= 16384
+        # The guard measures one request, so the invariant is per segment:
+        # summing the whole source would fail as soon as a source needs more
+        # than one segment, which is exactly what "never crop" requires (the
+        # remainder becomes a second request, not lost text).
+        rendered_tokens = [sum(len(f"### {label}\n{content}") for label, content in seg) / compiler._config.llm.default_chars_per_token for seg in segments]
+        assert all(tokens + budget.reserved_total + 4096 <= 16384 for tokens in rendered_tokens)
+        # Nothing was dropped to make the sizing work.
+        assert sum(len(content) for seg in segments for _, content in seg) >= len(chunks[0].chunk.text)
 
     def test_known_titles_under_the_window_are_untouched(self) -> None:
         """A short titles list is inlined whole, with no paging needed."""
