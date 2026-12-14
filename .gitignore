@@ -13,6 +13,9 @@ wheels/
 uv.lock
 
 # Dev tools/MCP server data/dirs
+# Spike scratch (vaults, caches, transcripts): the harness and its README are
+# tracked, the runs it produces are not.
+/tools/*/work*/
 /.config/chunkhound/db
 .sisyphus
 .config/memorygraph/memory.db
