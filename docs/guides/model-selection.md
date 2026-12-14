@@ -74,6 +74,8 @@ Source: [Local LLM Advisor's 8 GB table](https://localllmadvisor.com/vram/8gb.ht
 | **Gemma 4 E4B** | 4.5 B effective / 8 B with embeddings, 128 K, Gemma licence | Q5_K_M, 5.8 GB | τ² Retail **57.5 %**; E2B only 29.4 % ([card](https://gemma.ai/models/gemma-4/model-card/)) | Strongest sub-6 GB agentic result; take E4B, not E2B |
 | **LFM2.5-8B-A1B** | **MoE 8.3 B total / 1.5 B active**, 128 K, hybrid conv + GQA | Q5_K_M, ~5.5 GB (est.) | BFCLv3 64.4, BFCLv4 48.5, τ² Telecom **88.1**, IFEval 91.8 ([card](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B)) | MoE speed and 128 K with full residency — the small-total/small-active case |
 | **Spark-X2.6-4B** | dense 4 B, on-device-agent focus, three thinking levels, Apache-2.0 | Q6_K / Q8_0 | Vendor: best-in-class under 5 B, matches some 9 B ([card](https://huggingface.co/XHToken/Spark-X2.6-4B)) | Explicitly built for structured extraction on a short subagent budget; thinking can be **off** |
+| **Nanbeige4.3-3B** | dense 3 B, Looped Transformer, **512 K context**, Apache-2.0 | Q6_K, 3.47 GB (QAT; Q4_K_M 2.60 GB) | Vendor: Toolathlon 64.8, Claw-Eval 72.0, SkillsBench 50.7, Terminal-Bench 2.1 68.6; no BFCL/τ² ([card](https://huggingface.co/Nanbeige/Nanbeige4.3-3B)) | Agentic model distilled from its 33 B sibling, with a non-thinking mode; QAT quants mean Q4/Q6 are trained under quantized KV, not just compressed. Verify your runtime parses its XML tool template |
+| **Dory1.0-4B** | 4 B looped (latent-recurrent) nGPT, SWA + full attention, **256 K**, English, OpenMDW-1.1 | Q5_K_M, 3.42 GB | τ³ Banking 11.6 / 12.9 / 14.7 at 1 / 2 / 4 loops; SWE-bench 50.3 / 59.5 / 61.8; IFBench 79 ([card](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF)) | Elastic loops (1/2/4) trade compute for accuracy at fixed weights; last-loop KV keeps context memory flat; tool calls documented for llama.cpp (`--jinja`). Needs the Dory llama.cpp fork (PR #30306) until merged |
 | **MiniCPM5-2B** | dense 2 B, 131 K, tool/agent training, Apache-2.0 | Q8_0, ~2.2 GB | Vendor: 2 B-class SOTA, beats several larger models in its own table ([card](https://huggingface.co/openbmb/MiniCPM5-2B)) | Cheapest credible option; good side-task or distillation base |
 | **Qwen3.5-4B** | dense 4 B, same hybrid family | Q8_0, 5.1 GB | BFCL-V4 50.3, τ² 79.9 ([card](https://huggingface.co/Qwen/Qwen3.5-4B)) | Middle ground; clearly weaker than the 9 B at tool selection |
 | **Nemotron 3 Nano 4B** | dense 4 B, NVIDIA agent focus | Q8_0, 4.6 GB | Few public tool numbers | One harness run, no more |
@@ -105,6 +107,32 @@ Sources: [Local LLM Advisor](https://localllmadvisor.com/vram/8gb.html) and
 estimates; RAM bandwidth decides your real decode rate. This is the same
 pattern as running a 30–35 B-A3B today, and it is a legitimate way to get
 9–14 B-class quality on an 8 GB card — at the cost of RAM and latency.
+
+## Loop transformers
+
+Two 2026 families share one idea: reuse a block of layers instead of adding
+parameters. The weights stay small and the compute per token grows with the
+loop count — a different way to spend an 8 GB budget than a bigger quant.
+
+**NVIDIA Dory1.0-4B** (Q5_K_M 3.42 GB, 256 K, English, OpenMDW-1.1) is the
+practical one for this card: 1 loop for cheap work (extraction, lint,
+classification), 2 as the documented default, 4 when a generation pass needs
+the accuracy. *Last-loop* KV caching keeps the cache flat across loops;
+per-loop caching grows it, so enable the former on 8 GB. Tool calling is
+documented (llama.cpp `--jinja`, or vLLM's `qwen3_coder` parser), and the GGUF
+is official. The caveat is runtime: llama.cpp support lives in PR #30306 at
+the time of writing, so it is not an Ollama-mainline model — kompend can
+point its OpenAI-compatible endpoint at that llama-server instead.
+
+**SenseNova-Loop-9B** (Q4_K_M 5.4 GB, 512 K training context, Apache-2.0,
+multimodal) turns 32 physical layers into 56 executions and reports agentic
+scores near Qwen3.8-27B (NL2Repo 41.4 vs 44.6; AIDABench 65.3 vs 65.0). It is
+not a first choice on 8 GB: the card puts 4-bit weights + 8-bit KV at 256 K
+context at roughly 15 GiB, so this card can only run short contexts
+(text-only, roughly 32–64 K with `q8_0` KV), and its GGUF requires the
+`sensenova_loop` llama.cpp build (PR #32588), was quantized without an
+importance matrix, and its long-context accuracy is untested. There is no
+smaller Loop variant; the 8 B "MoT" models are a different architecture.
 
 ## Not suitable
 
@@ -218,6 +246,9 @@ Data collected **2026-12-14** from:
   [LFM2.5-8B-A1B](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B),
   [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B),
   [Spark-X2.6-4B](https://huggingface.co/XHToken/Spark-X2.6-4B),
+  [Nanbeige4.3-3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B),
+  [Dory1.0-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-GGUF),
+  [SenseNova-Loop-9B](https://huggingface.co/sensenova/SenseNova-Loop-9B-GGUF),
   [MiniCPM5-2B](https://huggingface.co/openbmb/MiniCPM5-2B),
   [gpt-oss-20B](https://huggingface.co/openai/gpt-oss-20b).
 - Hardware: [Local LLM Advisor, 8 GB](https://localllmadvisor.com/vram/8gb.html),
