@@ -1277,6 +1277,45 @@ class TestCoverageGapRemediation:
         assert "title: Active Noise Control" in text
         assert "type: Concept" in text
 
+    def test_remediation_keeps_figure_links_portable(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Rewriting the wiki must not undo the output writer's figure portability.
+
+        The gap-remediation writer runs over every node; constructed without the
+        vault root it cannot copy a figure into ``attachments/``, so the page
+        keeps the cache path and the markdown-only invariant is broken by a
+        lint pass.
+        """
+        monkeypatch.setattr(
+            gaps_module,
+            "load_all_extractions",
+            lambda b, s: {"doc1": Extraction(source="doc1", concepts=[Concept(name="Active Noise Control", definition="Noise reduction technique")])},
+        )
+        image = tmp_path / KOMP_DIR / "cache" / "images" / "doc1__abc123.png"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"png:doc1")
+        node = _make_node(
+            "polqa",
+            "POLQA",
+            "Speech quality metric.",
+            metadata={
+                "provenance": ["sources/doc1.pdf"],
+                "images": [{"path": str(image), "source_file": "sources/doc1.pdf"}],
+            },
+        )
+        output_dir = tmp_path / "wiki"
+
+        remediate(
+            _make_wiki([node]),
+            LintReport(results=[_gap_result("Active Noise Control")]),
+            base_dir=tmp_path,
+            output_dir=output_dir,
+            agent=_mock_remediate_llm(),
+        )
+
+        page = next(output_dir.rglob("polqa.md")).read_text(encoding="utf-8")
+        assert KOMP_DIR not in page
+        assert (tmp_path / ATTACHMENTS_DIR_NAME / "doc1" / image.name).is_file()
+
     def test_remediate_updates_index(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """index.md links the generated concept page after remediation."""
         monkeypatch.setattr(

@@ -147,7 +147,11 @@ def remediate_coverage_gaps(
         )
 
     if output_dir is not None and deps.pages:
-        MarkdownWriter(vault_mode=True).write(wiki, output_dir)
+        # The writer needs the vault root: without it a figure keeps its cache
+        # path (`portablize_images` cannot copy or relativize it), so this pass
+        # would undo the output writer's portability and leave pages linking
+        # into `.kompend/` - the markdown-only invariant.
+        MarkdownWriter(vault_mode=True, base_dir=base_dir).write(wiki, output_dir)
 
     return actions
 
