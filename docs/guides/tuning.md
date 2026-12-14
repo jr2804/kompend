@@ -155,7 +155,7 @@ not a merge setting.
 |---|---|---|---|
 | `compile.budget.concepts_per_segment` | `12` | concepts one segment owns; sizes the pass request budget | `12` for strong tool models; `6` when passes keep dying on their request budget — each pass then costs half the research |
 | `compile.budget.segment_shrink_attempts` | `2` | how often an overflowing unit halves (text or batch) before failing | `2`; `0` restores the old loud failure |
-| `compile.budget.generation_research_share` | `0.7` | share of a pass's request budget that corpus-wide research may spend | see below |
+| `compile.budget.generation_research_share` | `0.7` | share of a pass's request budget that corpus-wide research may spend (0.0–1.0; `0` unbounded) | leave `0.7`; lower to `0.3`–`0.5` when passes die on their request budget, raise only for a strong tool model — see [Research share](#research-share) |
 | `compile.llm.context_manager` | `default` | compaction preset: `default`, `aggressive`, `sliding`, `false` | `default` everywhere; `sliding` only for models whose summarizer calls fail repeatedly |
 | `compile.llm.compaction.judge` | unset (from `[decision]`) | relevance tier inside compaction | leave unset — it inherits the decision model |
 | `compile.llm.compaction.keep_tokens` | `8000` | recent tail the judge tier may never touch | raise for agents that thread long histories |
@@ -174,8 +174,22 @@ the segment itself (`read_segment`) is not research and is never charged.
 Measured on a 34-pass run: passes that wrote 10+ pages researched for a
 median of 11 turns (max 41, never more than two thirds of their budget);
 every pass that researched past three quarters wrote nothing. Hence `0.7`.
-Set `0` to leave research unbounded — useful with a strong tool model on a
-corpus where cross-source synthesis is the point.
+
+The value is validated to **0.0–1.0**. `0` disables the bound (research may
+spend the whole pass); `1` is the same ceiling written as a fraction. Tune in
+this direction:
+
+| Direction | What it buys | What it risks | Signals that call for it |
+|---|---|---|---|
+| lower, `0.3`–`0.5` | more turns left for writing; fewer passes dying on their request budget | pages drawn only from the segment and the concept definitions; cross-source material missed | repeated `request_budget` deaths, `re-queued as 2 sub-units`, many `Source search judge … 0 of N candidates relevant` lines |
+| `0.7` (default) | every measured productive pass kept its research | — | — |
+| higher, or `0` | cross-source synthesis and multi-document concepts | a pass can spend the budget searching and write nothing | a strong tool model on a corpus where synthesis is the point |
+
+The share is **not** part of the generation cache key (the conversation is
+model, chunk sizes and pinned facts), so changing it between two runs of the
+same vault resumes every finished unit — only the pass in flight repeats.
+Changing `concepts_per_segment` does not have that property: it re-plans the
+units and invalidates generation.
 
 A turn's tool results arrive as **one message**, so a model that batches
 three windows in one turn creates a ~25k-token message that compaction
@@ -260,7 +274,12 @@ merging belongs to duplicates.
 
 - **Requests per concept** (`4`, internal): the per-pass request budget is
   derived from it — `concepts_per_segment × 4 + overhead + retries`, scaled
-  by headroom. Tune it only indirectly, through `concepts_per_segment`.
+  by headroom. Measured over 14 finished units at `topic` granularity, the
+  write-and-read work is 1.0–1.4 requests per page; the spread up to ~5 is
+  research, which `generation_research_share` bounds. A longer page costs
+  output tokens, not turns, so the value is shape-independent — do not raise
+  it for topic pages, or the extra turns become research. Tune it only
+  indirectly, through `concepts_per_segment`.
 - **Window size for `read_source_window`**: the pass's segment window,
   derived from the request budget. A fixed character count would decide how
   many calls a long source takes; it must not.

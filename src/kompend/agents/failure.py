@@ -128,7 +128,7 @@ class UnitFailure:
 
     def describe(self) -> str:
         """One-line human description for a log message or SKIP result."""
-        return f"{self.unit}: {self.kind.value} after {self.attempts} request(s) - {self.error}"
+        return f"{self.unit}: {self.kind.value} after {self.attempts} failed attempt(s) - {self.error}"
 
 
 class EmptyAnswerError(LLMOutputError):

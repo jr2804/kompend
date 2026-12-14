@@ -92,6 +92,14 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
     #: reads, the title pages it consults, and the page write. The windowed
     #: source and paged titles are per segment, but a model spends them while
     #: working the first concepts; counting four per concept leaves that room.
+    #:
+    #: Measured at ``topic`` granularity (14 finished units of the pyvas run):
+    #: the write-and-read work is 1.0-1.4 requests per page. The spread up to
+    #: ~5 requests per page is corpus research, which the pass bounds on its
+    #: own (``generation_research_share``). A concept's page length does not
+    #: scale its turn count - a longer answer costs output tokens, not more
+    #: requests - so this value is deliberately shape-independent and must not
+    #: be raised per aspect: the extra turns would go to research.
     requests_per_concept: ClassVar[int] = 4
 
     def request_budget_for(self, deps: ToolGenerationDeps) -> int | None:

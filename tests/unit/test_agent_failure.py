@@ -211,12 +211,12 @@ class TestRecordUnitFailure:
 
         assert failure.kind is AgentFailureKind.TRANSIENT
         assert failure.attempts == 1
-        assert "clarity-score: page-1: transient after 1 request(s) - slow" in caplog.text
+        assert "clarity-score: page-1: transient after 1 failed attempt(s) - slow" in caplog.text
 
     def test_describe_names_unit_kind_and_cause(self) -> None:
         failure = record_unit_failure(stage="s", unit="page-7", exc=EmptyAnswerError("nothing"), attempts=3)
 
-        assert failure.describe() == "page-7: empty_answer after 3 request(s) - nothing"
+        assert failure.describe() == "page-7: empty_answer after 3 failed attempt(s) - nothing"
 
 
 class TestUnitFailureLog:

@@ -188,6 +188,31 @@ flowchart LR
 
 See [WiCER Loop](wicer-loop.md) for a detailed walkthrough.
 
+### Where a run's work lives
+
+Tier 4 assembles the `CompiledWiki` in memory, but the work is durable before
+the wiki is written:
+
+- **Per unit, every turn** — the step store (`.kompend/steps.db`) persists
+  each pass's conversation, including the validated `final_result` that
+  carries the pages. A finished unit replays from that transcript **without an
+  LLM call**; an interrupted one resumes its own conversation. This is the
+  resume contract (unit key = segment text + concept names).
+- **After compile** — the assembled graph is written as the `compiled`
+  snapshot in `.kompend/kompend.db` (`save_compiled_wiki`), then the output
+  tier loads it and writes files. Post-compile lint may rewrite pages.
+- **Why pages are not written as they are produced** — a wikilink resolves
+  against the complete title set, citation markers and `sources[]` resolve
+  against the reference store, and `index.md`/the TOC are built from the whole
+  graph. The writer also clears stale compile output before writing. A page
+  written at minute 30 would carry dangling links and be rewritten at the end
+  anyway; one atomic output pass is what keeps the catalog consistent.
+
+The consequence is deliberate: a crash during generation loses the assembled
+graph, not the work. A restart replays finished units from the step store
+(seconds to minutes of I/O, no model calls) and continues with the
+unfinished ones.
+
 ## Tier 5: Output
 
 **Input:** `CompiledWiki`  

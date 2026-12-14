@@ -16,7 +16,7 @@ from pydantic_ai_harness.compaction import ClearToolResults, FallbackCompaction
 
 from kompend.agents.base.context import resolve_context_capability
 from kompend.agents.context_manager import GrowthGatedCompaction
-from kompend.agents.generation import make_agentic_generation_agent
+from kompend.agents.generation import AgenticGenerationAgent, make_agentic_generation_agent
 from kompend.agents.types import ToolGenerationDeps
 from kompend.compilation.flows.generation import _allowed_kind, _categories_block, _resolve_page_kind
 from kompend.compilation.gen_tools import read_segment
@@ -95,6 +95,18 @@ class TestGenerationResearchPlan:
 
 
 class TestGenerationUsageLimits:
+    def test_the_concept_turn_cost_is_not_granularity_dependent(self) -> None:
+        """A longer topic page costs output tokens, not turns.
+
+        Measured over 14 finished units at ``topic`` granularity: write-and-read
+        work is 1.0-1.4 requests per page; the spread up to ~5 per page is
+        corpus research, which ``generation_research_share`` bounds separately.
+        Raising this figure for topic pages would hand the extra turns to
+        research instead of the page, so the policy is pinned here on purpose:
+        change it only with a new measurement.
+        """
+        assert AgenticGenerationAgent.requests_per_concept == 4
+
     def test_request_limit_scales_with_segment_concepts(self) -> None:
         """A 12-concept pass must not die on pydantic-ai's implicit 50 requests."""
         agent = make_agentic_generation_agent(model_string="ollama/gpt-oss:20b")
