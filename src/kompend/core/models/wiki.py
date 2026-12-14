@@ -59,6 +59,11 @@ _SKIP_PAGES: Final[frozenset[str]] = frozenset({INDEX_FILE, LOG_FILE, REFERENCES
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\.md\)")
 _WIKILINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]")
 
+#: A line that is only a markdown image: a figure, not prose. The description is
+#: the first sentence of text, so an embed is skipped rather than published as
+#: the page's summary (an image-first page used to describe itself by its path).
+_IMAGE_ONLY_LINE_RE = re.compile(r"^!\[[^\]]*\]\([^)]*\)\s*$")
+
 
 @dataclass
 class CrossReferenceIssue:
@@ -144,8 +149,9 @@ class WikiNode:
         retrieval and the written index summarise a page identically. Leading
         markdown headings are skipped (generated pages open with ``##``
         subheadings, so the description must be the first sentence of prose and
-        not a heading fragment) and ``[[wikilinks]]`` are reduced to their
-        display text.
+        not a heading fragment), media-only lines are skipped (a figure is not
+        prose, and its path is not a summary), and ``[[wikilinks]]`` are reduced
+        to their display text.
 
         The description is *not* length-capped here: the cap is a rendering
         decision (``display.description_max_chars``) and belongs to the
@@ -156,7 +162,7 @@ class WikiNode:
             return ""
         for line in content.split("\n"):
             stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            if not stripped or stripped.startswith("#") or _IMAGE_ONLY_LINE_RE.match(stripped):
                 continue
             first_line = stripped
             break
