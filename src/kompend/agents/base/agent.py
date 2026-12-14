@@ -298,6 +298,11 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         meta = self._template_loader.get_meta(template_file)
         declared = meta.declared_variable_names()
         vars_dict = self._deps_to_template_vars(deps)
+        # A declared config-derived variable (the extraction and generation
+        # prompts branch on the concept granularity) is supplied the same way
+        # for the user prompt as for the system prompt; Jinja never reads
+        # config, and a template that declares nothing renders unchanged.
+        vars_dict = {**self._prompt_vars(deps), **vars_dict}
         filtered = {k: v for k, v in vars_dict.items() if k in declared}
         if self.rlm and self.rlm_context_field in filtered:
             filtered[self.rlm_context_field] = RLM_CONTEXT_PLACEHOLDER
@@ -306,8 +311,9 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     def render_system_prompt(self, deps: DepsT) -> str:
         """Render the system-prompt template, appending any skill instructions.
 
-        System templates are static instructions — deps variables are not passed
-        since no system template uses them. Returns an empty string when
+        System templates take no deps fields, but a template may declare a
+        config-derived variable (``_prompt_vars``), and only the names it
+        declares are passed. Returns an empty string when
         ``system_template_name`` is not set.
         """
         if not self.system_template_name:

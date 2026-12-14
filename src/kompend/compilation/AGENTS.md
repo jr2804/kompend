@@ -293,7 +293,15 @@ merging and an optional iterative WiCER refinement loop.
   section — the wiki reads per topic while no aspect is lost. The granularity
   is part of the extraction cache key (`CacheDeps.CONCEPT_GRANULARITY`), so a
   switch re-extracts on purpose: an aspect-era entry has no aspects and must
-  never replay into a topic run. The extraction system template declares
+  never replay into a topic run. Measured on one 130 KB specification
+  (`tools/spike_granularity_batch`): 75–80 % of topic concepts carried aspects
+  and every aspect became a section. The page budget scales with the aspect
+  count (an overview plus one 150–400-word section per aspect), so a seven-aspect
+  topic measured 8,016 characters at ~190 words per section — depth is kept at
+  ~1.5 requests and ~2.6× the wall time of the compressed version. One run still
+  produced a catch-all topic whose aspects spanned unrelated subjects: the shape
+  is a breadth/depth trade, and a page whose aspects do not belong together is a
+  wrong page, not a broad one. The extraction system template declares
   `concept_granularity` and carries both branches; the agent supplies the
   configured value through `_prompt_vars` (no prompt text in code). Do not
   emulate topic pages with `concept_merge_threshold`: that merges neighbouring

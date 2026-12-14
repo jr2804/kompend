@@ -8,6 +8,8 @@ variables:
     required: false
   - name: known_titles_prompt
     required: false
+  - name: concept_granularity
+    required: false
 role: compile.generate
 response_format: json_object
 ---
@@ -38,7 +40,11 @@ The following facts were dropped by a prior compilation pass and MUST appear, ve
 Return a JSON object with exactly one key "pages", whose value is a list of objects each with:
   - "title": concept name (title-case noun phrase)
   - "slug": lowercase hyphenated identifier (e.g. "listening-effort")
+{% if concept_granularity | default('aspect') == "topic" %}
+  - "content": the full wiki page markdown — a short overview, then one `##` section for each aspect the concept carries (150–400 words per section), with provenance
+{% else %}
   - "content": the full wiki page markdown (150–400 words, with ## subheadings and provenance)
+{% endif %}
   - "provenance": list of source filenames cited
   - "related": list of other concept titles this page links to
   - "kind": the category from the list below (e.g. "concept", "entity", "comparison"; default "concept"). If the concept entry itself carries a "kind" field, you MUST copy it verbatim — do not re-categorize.

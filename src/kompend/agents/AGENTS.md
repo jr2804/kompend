@@ -174,9 +174,11 @@ false); an explicitly passed value always wins.
 There is no `max_tokens`/`budget` kwarg: an answer is bounded by the window
 minus its prompt; Anthropic is the one protocol exception (`llm/AGENTS.md`).
   A template that branches on a configuration value declares the variable in its
-  frontmatter and the agent supplies it through `_prompt_vars` (the extraction
-  prompt's `concept_granularity` is the one case): Jinja never reads config, and
-  a template that declares nothing renders exactly as before.
+  frontmatter and the agent supplies it through `_prompt_vars`; both renderers
+  pass only declared names, so a template that declares nothing renders exactly
+  as before. The extraction and generation prompts branch on
+  `concept_granularity` (`compile.llm.extraction_granularity`) this way, and the
+  generation page budget scales with a concept's aspect count.
 
 `agent.data_format` is the resolved `llm.data_format`, read off the agent
 rather than passed (`llm/AGENTS.md`).

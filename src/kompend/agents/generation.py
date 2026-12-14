@@ -16,7 +16,7 @@ validation + auto-retry on mismatch internally.
 
 from __future__ import annotations
 
-from typing import ClassVar, Final
+from typing import ClassVar, Final, override
 
 from pydantic_ai import ModelRetry, RunContext, UsageLimits
 from pydantic_ai_harness.step_persistence import StepStore
@@ -103,6 +103,18 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
         """
         request_limit = getattr(self._usage_limits_for(deps), "request_limit", None)
         return request_limit if isinstance(request_limit, int) else None
+
+    @override
+    def _prompt_vars(self, deps: ToolGenerationDeps) -> dict[str, object]:
+        """The concept granularity the generation prompt branches on.
+
+        At ``aspect`` granularity each aspect is already its own concept, so an
+        ``aspects`` list the extractor filled anyway must not become extra
+        sections: the template's topic instruction is gated on this value.
+        """
+        del deps
+        granularity = self.llm.extraction_granularity if self.llm is not None else "aspect"
+        return {"concept_granularity": str(granularity)}
 
     def _usage_limits_for(self, deps: ToolGenerationDeps) -> UsageLimits | None:
         """Budget the one session that generates a segment's concepts.

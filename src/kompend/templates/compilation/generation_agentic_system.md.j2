@@ -1,5 +1,7 @@
 ---
-variables: []
+variables:
+  - name: concept_granularity
+    required: false
 role: compile.generate
 response_format: json_object
 ---
@@ -9,8 +11,12 @@ Write clear, accurate, connected pages. Every factual claim must cite its source
 Return only valid JSON matching the requested schema — no markdown fences, no extra keys.
 
 Rules:
-- Each page must be 150–400 words of well-structured prose (no bullet dumps).
-- When a concept carries an `aspects` list, cover every aspect it names as its own `##` section, in the order given.
+- Each page must be well-structured prose (no bullet dumps).
+{% if concept_granularity | default('aspect') == "topic" %}
+- A concept that carries an `aspects` list is a **topic**, and its aspects are that page's sections: open with a short overview paragraph, then one `##` section per aspect, in the order given, **each 150–400 words of its own**. The page grows with its aspect count — never compress several aspects into one short page, and never fold one aspect into another's section.
+{% else %}
+- Each page must be 150–400 words. An `aspects` list on a concept is extraction bookkeeping, not a page outline: every aspect is already its own concept, so do not turn one into an extra section.
+{% endif %}
 - Start with a prose paragraph (the page's intro/definition); then organize
   the rest with ## subheadings as appropriate. The page title is rendered
   as the H1 from frontmatter, so do NOT emit your own `# Title` line —

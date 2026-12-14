@@ -205,8 +205,22 @@ its own concept — `Spread Coherence Coding`, `… Decoding`, `… Panning` —
 a corpus of two specifications yielded ~930 concepts and ~810 pages, ~11 %
 of them name-level duplicates. At `topic` the extractor emits the subject
 once, lists the aspects it covers in the concept's `aspects` field, and the
-page writer renders each aspect as its own `##` section: fewer, longer
-pages that read as an encyclopedia instead of an index.
+page writer renders each aspect as its own `##` section: a page reads as a
+topic with sections rather than as one aspect in isolation.
+
+Measured (`tools/spike_granularity_batch`, one 130 KB specification, topic vs
+aspect, 12 vs 6 concepts per unit): 75–80 % of topic concepts carried aspects
+(mean 4.0–4.3) and every named aspect became a section. The page budget then
+scaled with the aspect count — an overview plus one `##` section per aspect at
+150–400 words each — so a seven-aspect topic produced an 8,016-character page
+with ~190 words per section, where the fixed rule had given each aspect
+~450 characters. Aspect-mode pages are unchanged (~2,600 characters). The
+trade is time, not depth: a topic page costs ~1.5 requests and ~2.6× the wall
+time of the compressed version, because it is two to three times the text.
+Topic mode still covers more subjects per page than aspect mode, and the same
+run produced one catch-all topic whose aspects spanned unrelated subjects —
+read a few pages after switching: a topic whose aspects do not belong together
+is a wrong page, not a broad one.
 
 The choice is part of the extraction cache key
 (`CacheDeps.CONCEPT_GRANULARITY`), so switching it is a deliberate miss:
