@@ -92,6 +92,7 @@ kompend query "what is the main result?"
 - [LLM Configuration](guides/llm-config.md) — Provider setup, role routing, failover chains
 - [PydanticAI Agents & Skills](reference/pydantic-ai-agents.md) — Agent architecture, per-role models, skill configuration
 - [Model Context Adaptation](guides/model-context.md) — Context window discovery, adaptive sizing
+- [Model Selection](guides/model-selection.md) — Local models that fit an 8 GB card, quantization, and a fast evaluation protocol
 
 ### Linting & Quality
 

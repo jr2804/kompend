@@ -86,6 +86,7 @@ nav:
     - Lint: guides/lint.md
     - LLM Configuration: guides/llm-config.md
     - Model Context Adaptation: guides/model-context.md
+    - Model Selection: guides/model-selection.md
     - Observability: guides/observability.md
     - Output: guides/output.md
     - Attachments: guides/attachments.md

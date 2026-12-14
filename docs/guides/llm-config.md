@@ -368,6 +368,9 @@ consequence of switching.
 
 ### Local models: match the window to the server, not the metadata
 
+Which local models fit an 8 GB card, and how to evaluate one before a corpus
+run, is [Model Selection](model-selection.md).
+
 kompend sizes every request from the _discovered_ window, but an Ollama server
 serves whatever context it was launched with (`OLLAMA_CONTEXT_LENGTH`). When
 the two disagree, oversized sections fail per request with

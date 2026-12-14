@@ -43,7 +43,8 @@ transcripts (`.kompend/steps.db`) and in the progress line.
 ## Model and context window
 
 The window decides everything downstream: segment size, batch size, how much
-history compaction must fold.
+history compaction must fold. Which local model to point it at — and what
+fits an 8 GB card — is [Model Selection](model-selection.md).
 
 | Parameter | Default | Effect | Recommendation |
 |---|---|---|---|
