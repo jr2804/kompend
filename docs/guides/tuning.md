@@ -81,7 +81,7 @@ Extraction decides what concepts exist. Everything after it only pages them.
 | Parameter | Default | Effect | Recommendation |
 |---|---|---|---|
 | `compile.llm.extraction_strategy` | `incremental` | `incremental` threads a digest between batches; `agentic` gives each section an agent with memory | `incremental` for large repetitive documents (cheaper, cache-stable); `agentic` when sections need cross-references |
-| `compile.llm.extraction_granularity` | `aspect` | what one concept is: `aspect` emits one concept per aspect of a topic (each gets a page); `topic` emits the topic with its aspects listed, and the page renders each aspect as a `##` section | `topic` for specification corpora, where aspect pages read as a term index; `aspect` when the wiki is a lookup reference |
+| `compile.llm.extraction_granularity` | `aspect` | what one page is: `aspect` gives every aspect its own page; `topic` gives the subject one page with an aspect per `##` section | `topic` for spec corpora read by subject (fewer, longer pages, 2.6–6× slower per page); `aspect` for depth per facet and cheaper runs — see [the decision section](#extraction-granularity-one-page-per-aspect-or-one-page-per-topic) |
 | `compile.budget.chunk_size_min` | `2048` | smallest chunk; also extraction's shrink floor | raise only when tiny chunks fragment tables; it is part of every cache key |
 | `compile.budget.chunk_size_max` | `131072` | largest chunk; the planner clamps it to the window anyway | leave at default — the window, not this number, sizes requests |
 | `compile.budget.summary_window_chars` | `0` | payload window for one summarize call; `0` derives it from the window | `0` unless the model handles long prompts poorly |
@@ -197,36 +197,58 @@ to watch: if it fires on most passes, the share is too low or the model is
 searching because its segment does not hold the material — which is an
 assignment problem, not a budget problem.
 
-### Extraction granularity: aspect pages or topic pages
+### Extraction granularity: one page per aspect, or one page per topic
 
-`compile.llm.extraction_granularity` decides what one page *is*. At
-`aspect` (the default) the extractor emits every aspect of a mechanism as
-its own concept — `Spread Coherence Coding`, `… Decoding`, `… Panning` — so
-a corpus of two specifications yielded ~930 concepts and ~810 pages, ~11 %
-of them name-level duplicates. At `topic` the extractor emits the subject
-once, lists the aspects it covers in the concept's `aspects` field, and the
-page writer renders each aspect as its own `##` section: a page reads as a
-topic with sections rather than as one aspect in isolation.
+`compile.llm.extraction_granularity` decides what one extracted concept *is*,
+and therefore what one wiki page is. Both values run the same pipeline — this
+is a shape decision, not a correctness one.
 
-Measured (`tools/spike_granularity_batch`, one 130 KB specification, topic vs
-aspect, 12 vs 6 concepts per unit): 75–80 % of topic concepts carried aspects
-(mean 4.0–4.3) and every named aspect became a section. The page budget then
-scaled with the aspect count — an overview plus one `##` section per aspect at
-150–400 words each — so a seven-aspect topic produced an 8,016-character page
-with ~190 words per section, where the fixed rule had given each aspect
-~450 characters. Aspect-mode pages are unchanged (~2,600 characters). The
-trade is time, not depth: a topic page costs ~1.5 requests and ~2.6× the wall
-time of the compressed version, because it is two to three times the text.
-Topic mode still covers more subjects per page than aspect mode, and the same
-run produced one catch-all topic whose aspects spanned unrelated subjects —
-read a few pages after switching: a topic whose aspects do not belong together
-is a wrong page, not a broad one.
+| | `aspect` (default) | `topic` |
+|---|---|---|
+| Extraction | one concept per aspect — `Spread Coherence Coding`, `… Decoding`, `… Panning` | the subject once, with the aspects it covers in the concept's `aspects` field |
+| Page | one focused 150–400-word page per aspect | a topic page: short overview, then one `##` section per aspect at 150–400 words each |
+| Measured shape (one 130 KB spec) | 8 pages × 2.6–3.1k characters | 4 pages × 3.1–3.6k characters (one at 8.0k) |
+| Measured cost | 19–32 s/page, 0.38 requests/page | 41–122 s/page, 0.5–1.5 requests/page |
+| Strength | depth per subject: its own page, its own sections and links | breadth per page: one subject with all its aspects; the wiki reads as an encyclopedia |
+| Weakness | an index-like wiki; ~11 % name-level duplicates on the pyvas corpus; a subject spread over several pages | each aspect gets a section, not a page; a pass can emit a catch-all topic whose aspects belong to different subjects |
+
+**Choose `topic`** for specification or standards corpora that a reader
+consults by subject ("how does the renderer work"), where one-page-per-aspect
+reads as a term index and the page count is itself the noise. Accept two
+costs: generation takes roughly 2.6–6× longer per page, because the page is
+two to three times the text, and each aspect is treated at section depth
+(~190 words measured) rather than page depth.
+
+**Choose `aspect`** when per-subject depth matters, when a run has to stay
+fast and cheap, or when the wiki is a lookup reference for individual
+mechanisms: pages are cheaper, requests smaller, and the output-limit path is
+far less exposed. The pyvas corpus compiled at ~810 pages and ~52 pages per
+hour in this mode.
+
+Measured basis (`tools/spike_granularity_batch`, one 130 KB specification, four
+runs): 75–80 % of topic concepts carried aspects (mean 4.0–4.3) and every
+named aspect became a section; a seven-aspect page came out at 8,016 characters
+with ~190 words per section, where the compressed rule had given each aspect
+~450 characters. Aspect-mode pages stayed at ~2,600 characters. The same run
+also produced one catch-all topic, and topic mode covered two subjects that
+the aspect run missed — extraction variance at one-document scale, so read a
+handful of pages after switching.
+
+Watch these in a topic run:
+
+| Signal | Meaning | Action |
+|---|---|---|
+| `N concept(s) ready for generation` right after extraction | the concept pool the switch produced | compare with the aspect baseline (~930 concepts, ~745 queued for the two pyvas specifications); a collapse to a few dozen is under-extraction, not consolidation |
+| `re-queued as 2 sub-units` | a pass hit the provider's output limit | a long topic page is the cause; a single oversized concept cannot be halved, so it becomes a recorded hole |
+| page length on disk | aspects were rendered as sections | multi-aspect topics land at 5–10k characters; pages far shorter than that mean the aspect list was ignored |
 
 The choice is part of the extraction cache key
 (`CacheDeps.CONCEPT_GRANULARITY`), so switching it is a deliberate miss:
 an aspect-era extraction carries no aspects, and replaying it into a topic
 run would silently produce aspect pages. Expect one full re-extraction per
-switch — budget it like a new corpus, not like a config tweak.
+switch — budget it like a new corpus, not like a config tweak. The generation
+conversation is keyed on the extracted concepts too, so a switch also starts
+generation fresh; the writer clears the stale pages.
 
 Do not reach for the merge threshold to fake topics: at `0.90` the merge
 groups neighbouring tools (`VBAP`/`SPAR`/`AllRAD`) into one page, which is a

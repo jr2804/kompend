@@ -351,6 +351,21 @@ source that fits in one chunk is extracted the same way under all three.
   there, or raise the window (a 64 K window fits the same document with room
   to spare).
 
+### One page per aspect, or one page per topic
+
+`compile.llm.extraction_granularity` (`aspect` by default, or `topic`) is a
+separate decision from the strategy above — either strategy can emit either
+shape. It decides what one concept _is_: at `aspect` every aspect of a
+mechanism gets its own concept and page; at `topic` the subject is one concept,
+the aspects it covers are listed on it, and the page renders each as a `##`
+section.
+
+Pick `topic` for specification or standards corpora that a reader consults by
+subject, and `aspect` when per-subject depth or run time matters more than
+consolidation. [Tuning Compilation](tuning.md#extraction-granularity-one-page-per-aspect-or-one-page-per-topic)
+carries the measured cost, the failure mode to watch and the cache
+consequence of switching.
+
 ### Local models: match the window to the server, not the metadata
 
 kompend sizes every request from the _discovered_ window, but an Ollama server

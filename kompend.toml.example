@@ -661,8 +661,11 @@ extraction_strategy = "incremental"  # reduce, agentic
 # aspect of a topic (Spread Coherence Coding / Decoding / Panning), so every
 # aspect gets its own page. "topic" emits the topic once with its aspects
 # listed inside it, and the page renders each aspect as its own ## section.
+# "aspect" gives depth per facet and cheaper pages; "topic" gives fewer,
+# longer pages that read as an encyclopedia, at 2.6-6x generation time per page.
 # The choice changes the page count and the extraction cache key (switching
 # re-extracts on purpose).
+# See docs/guides/tuning.md, "Extraction granularity".
 extraction_granularity = "aspect"  # topic
 
 # Context-window management for multi-turn / multi-batch agents
