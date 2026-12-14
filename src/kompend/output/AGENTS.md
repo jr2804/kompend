@@ -20,7 +20,7 @@ builds the wiki index page and serves wiki page previews.
 | ``base.py`` | ``BaseOutputWriter`` ABC with plugin registry (``register`` / ``get``) |
 | ``renderer.py`` | ``DocumentRenderer`` — canonical Markdown rendering (wenmode AST, deterministic output); ``format_output`` — explicit ``kompend lint format`` helper |
 | ``markdown.py`` | ``MarkdownWriter`` — the single markdown writer (OKF v0.2-compliant bundle, portable relative links, §5.1 footnote attribution) |
-| ``vault.py`` | ``VaultWriter`` — the vault-wide algorithm: stale-clearing, related-edge resolution, per-page write loop, index/log orchestration, copy-on-embed image portability (destination directory from the image's own source, or its ``attachment_owner`` for a split child's figure) |
+| ``vault.py`` | ``VaultWriter`` — the vault-wide algorithm: stale-clearing, related-edge resolution, per-page write loop, index/log orchestration, copy-on-embed image portability (destination directory from the image's own source, or its ``attachment_owner`` for a split child's figure), and ``portablize_body_images`` — a figure cache path a page copied from its source text is copied into ``attachments/`` and rewritten relative, or dropped when no provenance entry names it |
 | ``page.py`` | ``OkfPageMixin`` (canonical OKF v0.2 frontmatter, description cap, node quality) + body conversion (wikilinks, inline citations → footnotes, source/asset footnote definitions, provenance → ``sources``) |
 | ``page_paths.py`` | Page layout vocabulary: ``PageLayoutMixin`` (``_KIND_FOLDERS`` / ``_folder_for_kind`` / ``_folder_for_doc``), ``is_asset_stub`` (attachment stubs quarantine into ``assets/``), ``bundle_path``, ``page_stem`` |
 | ``surfaces.py`` | ``GeneratedSurfaceMixin`` — per-source summary pages (``summaries/``), ``references.md``, ``quality.md`` |
@@ -102,6 +102,7 @@ User-facing guide: `docs/concepts/open-knowledge-format.md`.
 - OKF is a **compliance spec**, not an output format: there is exactly one
   markdown writer, and it is OKF v0.2-compliant. Never add a second
   markdown variant for flavor/link-syntax reasons.
+- **A page never references ``.kompend/``** — the cache is derived state and may be absent. Structured figures are copied on embed, and a figure reference the body itself carries (the source text names figures by their cache path, and a model copies that line) is rewritten by ``portablize_body_images`` into ``attachments/``; an unattributable one is dropped with a warning. The ``kompend-reference`` lint rule enforces the invariant.
 - Links are portable, folder-relative markdown paths — resolved
   ``[[wikilinks]]`` become ``[title](path.md)`` (alias-aware: acronym,
   bare-prefix, and substring matches count as resolved). Unresolvable

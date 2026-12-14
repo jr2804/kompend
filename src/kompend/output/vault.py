@@ -26,10 +26,11 @@ Subclasses fill in the rendering hooks that differ by format:
 
 from __future__ import annotations
 
+import re
 import shutil
 from abc import abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from kompend.core.config._configs import DisplayConfig, OutputConfig
 from kompend.core.models import CompiledWiki, GraphEdge, ImageRef, MetadataField, image_source_key
@@ -54,6 +55,16 @@ from kompend.output.surfaces import GeneratedSurfaceMixin
 
 # OKF spec version every vault writer targets.
 __all__ = ["OKF_VERSION"]
+
+#: A markdown image whose target may name a cached figure: ``![alt](target)``
+#: or ``![alt](<target>)``, with an optional title carried through. The anchor
+#: is the cache path *shape* (a figure file name is machine-generated and holds
+#: no spaces or parentheses), never "any markdown link": a general pattern is
+#: what made the attachment reader mis-resolve titles, angle brackets and
+#: balanced parentheses, so link resolution parses (`lint/AGENTS.md`). A target
+#: is rewritten only when it resolves into ``.kompend/``; everything else is
+#: returned verbatim.
+_CACHED_IMAGE_REF: Final[re.Pattern[str]] = re.compile(r"!\[(?P<alt>[^\]]*)\]\(\s*(?P<target><[^>]*>|[^)\s]+)(?P<rest>[^)]*)\)")
 
 logger = get_logger(__name__)
 
@@ -179,6 +190,49 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
             new_img["path"] = link
             out.append(new_img)
         return out
+
+    def portablize_body_images(self, body: str, provenance: list[str], folder: str) -> str:
+        """Rewrite ``.kompend/`` image references written into a page body.
+
+        A parsed document names its figures by their cache path, and the source
+        text a generation pass reads carries that line; a model that copies it
+        into a page leaves a link into derived state, which the markdown-only
+        invariant forbids and which breaks the moment the cache is rebuilt or
+        the vault is shared. A cache reference found in the body is copied into
+        ``attachments/<source-slug>/`` and rewritten relative to the page's
+        folder, exactly as a structured figure is (:meth:`portablize_images`).
+
+        A reference whose file matches no provenance entry is dropped rather
+        than left pointing into ``.kompend/``; anything outside the cache passes
+        through unchanged. Requires ``base_dir``; without it nothing is
+        rewritten.
+        """
+        if self._base_dir is None or KOMP_DIR not in body:
+            return body
+        base_dir = self._base_dir
+
+        def rewrite(match: re.Match[str]) -> str:
+            raw = match.group("target")
+            target = raw[1:-1] if raw.startswith("<") and raw.endswith(">") else raw
+            rel = self._kompend_relative(target)
+            if rel is None:
+                return match.group(0)
+            src_file = base_dir / rel
+            if not src_file.is_file():
+                return match.group(0)
+            slug = self._attachments_slug_for(src_file, provenance)
+            if not slug:
+                logger.warning("Dropping page image with no provenance match: %s", rel)
+                return ""
+            dest = base_dir / ATTACHMENTS_DIR_NAME / slug / src_file.name
+            if not dest.exists() or dest.read_bytes() != src_file.read_bytes():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dest)
+            page_dir = Path(self._output_dir_name) / folder if folder else Path(self._output_dir_name)
+            link = dest.relative_to(base_dir).relative_to(page_dir, walk_up=True).as_posix()
+            return f"![{match.group('alt')}]({link}{match.group('rest')})"
+
+        return _CACHED_IMAGE_REF.sub(rewrite, body)
 
     def _write_vault(self, docs: list[Document], wiki: CompiledWiki, output_dir: Path) -> Path:
         """Write each document as a separate ``.md`` file, plus index/log pages."""
@@ -328,6 +382,29 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         refs = [ref for key in keys for ref in store.get_source(key)]
         result = rewrite_citation_links(body, refs, allow_numeric=len(keys) == 1)
         return result.text, store.record_in_text_keys(result.keys_by_id())
+
+    @staticmethod
+    def _attachments_slug_for(image_file: Path, provenance: list[str]) -> str:
+        """The ``attachments/`` directory a cached figure belongs to, or ``""``.
+
+        The figure store names a file ``<safe source stem>__<digest><suffix>``,
+        so the stem before ``__`` identifies the source the figure came from,
+        while a page's provenance entries name its sources by path or bare
+        stem. A split child (``packet#p005-009``) inherits its parent's figures,
+        so the page-range suffix is stripped before matching - the owner rule
+        :meth:`portablize_images` reads from ``attachment_owner``.
+        """
+        prefix = attachment_slug(image_file.stem.split("__", 1)[0])
+        for entry in provenance:
+            if not entry:
+                continue
+            path = Path(entry)
+            bare = path.name if path.is_absolute() else entry
+            bare = bare.removeprefix(f"{DEFAULT_SOURCES_DIR_NAME}/").split("#", 1)[0]
+            slug = attachment_slug(bare)
+            if slug == prefix:
+                return slug
+        return ""
 
     @staticmethod
     def _attachment_owner_rel(img: ImageRef, base_dir: Path) -> str | None:

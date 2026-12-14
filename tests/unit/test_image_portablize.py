@@ -15,7 +15,7 @@ from pathlib import Path
 
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
-from kompend.core.paths import VaultPaths, attachment_slug, attachment_slugs_for_source
+from kompend.core.paths import KOMP_DIR, VaultPaths, attachment_slug, attachment_slugs_for_source
 from kompend.core.pipeline.state import SourceState, TierState, TierStateStore
 from kompend.lint.base import LintRuleOutcome
 from kompend.lint.structural import OrphanAttachmentsRule
@@ -220,6 +220,89 @@ def test_unattributable_image_is_dropped_not_linked(tmp_path: Path) -> None:
     assert not (tmp_path / "attachments").exists()
 
 
+def test_a_body_image_reference_is_copied_out_of_the_cache(tmp_path: Path) -> None:
+    """The source text names a figure by its cache path; a page must not.
+
+    A model that copies that line into a page would leave a link into derived
+    state: it breaks when the cache is rebuilt or the vault is shared, and the
+    markdown-only invariant forbids it.
+    """
+    fig = _seed_image(tmp_path, "ECMA-418-2_4th_edition_june_2025__abc123.png")
+    body = f"Loaded here.\n\n![image]({fig})\n\nProse after the figure.\n"
+    wiki = _wiki(_node("page", [_SOURCE_A], [], content=body))
+
+    MarkdownWriter(vault_mode=True, base_dir=tmp_path).write(wiki, tmp_path / "wiki")
+
+    page = (tmp_path / "wiki" / "concepts" / "page.md").read_text(encoding="utf-8")
+    copy = tmp_path / "attachments" / "ecma-418-2_4th_edition_june_2025" / "ECMA-418-2_4th_edition_june_2025__abc123.png"
+    assert KOMP_DIR not in page
+    assert f"![image](../../attachments/ecma-418-2_4th_edition_june_2025/{copy.name})" in page
+    assert copy.is_file()
+    assert "Prose after the figure." in page
+
+
+def test_an_absolute_body_reference_is_rewritten(tmp_path: Path) -> None:
+    """The pipeline stamps the real cache path, which is absolute on this host."""
+    fig = _seed_image(tmp_path, "ECMA-418-2_4th_edition_june_2025__abc123.png")
+    body = f"![image]({tmp_path / fig})\n"
+    wiki = _wiki(_node("page", [_SOURCE_A], [], content=body))
+
+    MarkdownWriter(vault_mode=True, base_dir=tmp_path).write(wiki, tmp_path / "wiki")
+
+    page = (tmp_path / "wiki" / "concepts" / "page.md").read_text(encoding="utf-8")
+    assert KOMP_DIR not in page
+    assert "../../attachments/ecma-418-2_4th_edition_june_2025/ECMA-418-2_4th_edition_june_2025__abc123.png" in page
+
+
+def test_a_body_reference_keeps_its_title_and_angle_brackets(tmp_path: Path) -> None:
+    fig = _seed_image(tmp_path, "ECMA-418-2_4th_edition_june_2025__abc123.png")
+    body = f'![image](<{fig}> "Figure 1")\n'
+    wiki = _wiki(_node("page", [_SOURCE_A], [], content=body))
+
+    MarkdownWriter(vault_mode=True, base_dir=tmp_path).write(wiki, tmp_path / "wiki")
+
+    page = (tmp_path / "wiki" / "concepts" / "page.md").read_text(encoding="utf-8")
+    assert KOMP_DIR not in page
+    assert '"Figure 1")' in page
+
+
+def test_a_body_reference_without_provenance_is_dropped(tmp_path: Path) -> None:
+    """An unattributable figure is dropped, never left pointing into the cache."""
+    fig = _seed_image(tmp_path, "someone_elses_source__deadbeef.png")
+    body = f"Kept prose.\n\n![image]({fig})\n"
+    wiki = _wiki(_node("page", [_SOURCE_A], [], content=body))
+
+    MarkdownWriter(vault_mode=True, base_dir=tmp_path).write(wiki, tmp_path / "wiki")
+
+    page = (tmp_path / "wiki" / "concepts" / "page.md").read_text(encoding="utf-8")
+    assert KOMP_DIR not in page
+    assert "![" not in page
+    assert "Kept prose." in page
+
+
+def test_a_split_childs_body_reference_lands_in_the_parents_directory(tmp_path: Path) -> None:
+    """A child inherits the parent's figures; the page-range suffix is not provenance."""
+    fig = _seed_image(tmp_path, "packet__fig7.png")
+    body = f"![image]({fig})\n"
+    wiki = _wiki(_node("page", ["packet#p005-009.pdf"], [], content=body))
+
+    MarkdownWriter(vault_mode=True, base_dir=tmp_path).write(wiki, tmp_path / "wiki")
+
+    page = (tmp_path / "wiki" / "concepts" / "page.md").read_text(encoding="utf-8")
+    assert KOMP_DIR not in page
+    assert "../../attachments/packet/packet__fig7.png" in page
+
+
+def test_an_external_body_image_is_untouched(tmp_path: Path) -> None:
+    body = "![image](https://example.com/figure.png)\n"
+    wiki = _wiki(_node("page", [_SOURCE_A], [], content=body))
+
+    MarkdownWriter(vault_mode=True, base_dir=tmp_path).write(wiki, tmp_path / "wiki")
+
+    page = (tmp_path / "wiki" / "concepts" / "page.md").read_text(encoding="utf-8")
+    assert "![image](https://example.com/figure.png)" in page
+
+
 def _seed_image(base_dir: Path, name: str) -> str:
     """Write a fake extracted figure where the parser would put it."""
     images = base_dir / ".kompend" / "cache" / "images"
@@ -233,11 +316,11 @@ def _wiki(*nodes: WikiNode) -> CompiledWiki:
     return CompiledWiki(nodes=list(nodes), edges=[], toc=[], metadata={"title": "T"})
 
 
-def _node(node_id: str, provenance: list[str], images: list[dict[str, str]]) -> WikiNode:
+def _node(node_id: str, provenance: list[str], images: list[dict[str, str]], content: str | None = None) -> WikiNode:
     return WikiNode(
         id=node_id,
         title=node_id.title(),
-        content=f"Body of {node_id}.",
+        content=content if content is not None else f"Body of {node_id}.",
         node_type=NodeType.CONCEPT,
         metadata={"provenance": provenance, "images": images},
     )

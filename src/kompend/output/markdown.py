@@ -168,14 +168,16 @@ class MarkdownWriter(VaultWriter):
                     frontmatter["quality_score"] = quality["quality_score"]  # nocheck: OKF frontmatter key, not wiki metadata
 
             body = node.content or ""
+            folder = ASSET_FOLDER if is_asset_stub(node) else self._folder_for_kind(node.node_type, str(node.metadata.get(MetadataField.ENTITY_TYPE) or ""))
+            provenance = meta_str_list(node.metadata.get(MetadataField.PROVENANCE))
+            # The source text names a figure by its cache path; a page that
+            # copied that line would link into derived state. Rewrite before
+            # the structured figures are appended, so no page references
+            # .kompend/ - the markdown-only invariant.
+            body = self.portablize_body_images(body, provenance, folder)
             images = node.metadata.get(MetadataField.IMAGES, [])
             if images:
-                folder = ASSET_FOLDER if is_asset_stub(node) else self._folder_for_kind(node.node_type, str(node.metadata.get(MetadataField.ENTITY_TYPE) or ""))
-                images = self.portablize_images(
-                    images,
-                    meta_str_list(node.metadata.get(MetadataField.PROVENANCE)),
-                    folder,
-                )
+                images = self.portablize_images(images, provenance, folder)
                 body = self._embed_images(body, images)
 
             docs.append(
