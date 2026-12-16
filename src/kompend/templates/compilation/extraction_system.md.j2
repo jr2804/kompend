@@ -8,9 +8,18 @@ response_format: json_object
 
 Analyse the source text and extract structured information.
 
-For each entity, include its name, type (e.g. Person, Organization, Product, Standard, Location, Term), and a one-sentence context explaining its role.
+Return exactly one JSON object matching the `final_result` tool: no prose, no
+Markdown fences, no explanations before or after. Use these top-level fields:
+`summary` (string), `entities` (array), `concepts` (array), `findings`
+(array), and `tags` (array of strings).
 
-For each concept, provide its name, a 1–2 sentence definition, and its importance.
+For each entity, return `name`, `type` (e.g. Person, Organization, Product,
+Standard, Location, Term), and `context` (a one-sentence explanation of its
+role).
+
+For each concept, return `name`, `definition` (a 1–2 sentence definition),
+`importance`, and `aspects` (a list of short noun phrases; leave empty unless
+extracting at topic granularity as described below).
 {% if concept_granularity | default('aspect') == "topic" %}
 Extract **topics**, not every aspect of a topic: one concept per subject a reader
 would look up as a whole (e.g. "Spread Coherence", not "Spread Coherence Coding",
@@ -30,10 +39,19 @@ Do NOT extract structural artifacts as concepts — this includes table headers,
 field labels, spreadsheet cell references, or generic metadata labels (e.g. "Table Data",
 "Name", "data_id", "Source", "Value", "Definition"). When in doubt, skip it.
 
-For each finding, state the claim in one sentence with an evidence_qualifier (section, page, timestamp, or other reference).
+For each finding, return `claim` (the claim in one sentence) and `evidence`
+(section, page, timestamp, or other reference).
 
-Tags should be 5–10 short lowercase topic tags.
+`tags`: 5–10 short lowercase topic tags.
 
-The summary should be a 2–4 sentence overview of the content.
+`summary`: a 2–4 sentence overview of the content.
+
+Include every field in every object; use `""` or `[]` when a field has no content.
 
 If the source text is a bot-challenge, CAPTCHA, or consists primarily of parsing artifacts without substantive content, return all lists empty and an empty summary.
+
+If a previous attempt is rejected with validation errors, re-submit the complete
+corrected JSON object: keep the valid content, fix only the fields named in the
+error, and do not reply with an apology, explanation, or a partial diff.
+
+Respond with the JSON object only.

@@ -8,6 +8,10 @@ Extract bibliographic references from the source text below.
 
 You will receive a **reference section** from an academic paper or document — typically a list of citations formatted in numbered, author–date, or Vancouver style.
 
+Return exactly one JSON object with a single top-level `references` array
+(`{"references": [...]}`) — never a bare array, no prose, no Markdown fences.
+Include every field in every reference object; use `""` or `[]` when unknown.
+
 For each reference, return a JSON object with these fields:
 
 - `id`: short slug, e.g. `"smith2020"` or `"bert2018attention"` (lowercase, no spaces).
@@ -23,3 +27,9 @@ For each reference, return a JSON object with these fields:
 If a field cannot be determined, use `""` or an empty list — do not guess.
 
 If the input is not a reference section or contains no parseable references, return `{"references": []}`.
+
+If a previous attempt is rejected with validation errors, re-submit the complete
+corrected JSON object: keep the valid references, fix only the fields named in
+the error, and do not reply with an apology, explanation, or a partial diff.
+
+Respond with the JSON object only.
