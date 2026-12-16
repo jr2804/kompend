@@ -323,10 +323,10 @@ class TestServedWindow:
             patch("kompend.llm.context_window._query_served_num_ctx", return_value=4096),
             pytest.raises(LLMConfigurationError) as excinfo,
         ):
-            discover_context_window("served/tiel")
+            discover_context_window("served/demo")
 
         message = str(excinfo.value)
-        assert "serves tiel with a 4096-token context window" in message
+        assert "serves demo with a 4096-token context window" in message
         assert "but [providers.served].context_window is 64000" in message
         assert "Decrease [providers.served].context_window to 4096 or less" in message
         assert "restart the server with a larger slot" in message
@@ -334,7 +334,7 @@ class TestServedWindow:
     def test_a_served_window_is_adopted_when_none_is_configured(self) -> None:
         set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1"}})
         with patch("kompend.llm.context_window._query_served_num_ctx", return_value=4096):
-            cw = discover_context_window("served/tiel")
+            cw = discover_context_window("served/demo")
 
         assert (cw.max_input, cw.max_output) == (4096, 4096)
         assert cw.source == ContextSource.SERVER
@@ -342,7 +342,7 @@ class TestServedWindow:
     def test_a_larger_served_window_never_raises_the_configured_one(self) -> None:
         set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1", "context_window": 64000}})
         with patch("kompend.llm.context_window._query_served_num_ctx", return_value=131072):
-            cw = discover_context_window("served/tiel")
+            cw = discover_context_window("served/demo")
 
         assert cw.max_input == 64000
         assert cw.source == ContextSource.USER_PROVIDER
@@ -350,15 +350,15 @@ class TestServedWindow:
     def test_an_unreachable_server_keeps_the_configured_window(self) -> None:
         set_user_providers({"served": {"base_url": "http://127.0.0.1:9/v1", "context_window": 64000}})
         with patch("kompend.llm.context_window._query_served_num_ctx", return_value=None):
-            cw = discover_context_window("served/tiel")
+            cw = discover_context_window("served/demo")
 
         assert cw.max_input == 64000
         assert cw.source == ContextSource.USER_PROVIDER
 
     def test_the_probe_reads_n_ctx_not_the_training_window(self) -> None:
         response = MagicMock()
-        response.json.return_value = {"data": [{"id": "tiel", "meta": {"n_ctx": 4096, "n_ctx_train": 262144}}]}
+        response.json.return_value = {"data": [{"id": "demo", "meta": {"n_ctx": 4096, "n_ctx_train": 262144}}]}
         with patch("kompend.llm.context_window.httpx.get", return_value=response):
-            served = _query_served_num_ctx("http://probe-n-ctx/v1", "tiel", None)
+            served = _query_served_num_ctx("http://probe-n-ctx/v1", "demo", None)
 
         assert served == 4096

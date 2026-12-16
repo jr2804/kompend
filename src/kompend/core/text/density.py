@@ -13,7 +13,7 @@ This module owns the number every job uses. The value is pessimistic on
 purpose: a request that fits by this count fits at every density the corpus
 shows, and the cost of the margin is a smaller batch — never a cropped one.
 
-Measured on the p863 corpus (733 request tails: the context growth between
+Measured on a reference corpus (733 request tails: the context growth between
 two responses that each reported usage, minus the later response's output),
 reproducible with a throwaway probe in the OS temp dir:
 p01 2.65, p05 2.95, p10 3.18, median 3.86 chars per token. Tool returns —

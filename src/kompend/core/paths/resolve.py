@@ -167,7 +167,7 @@ def safe_stem(path: Path | str) -> str:
 
     Single source of truth for every provenance / label / slug extraction
     (memory #44). Replaces ad-hoc ``Path(...).stem`` calls — those silently
-    corrupted ``source_files`` and ``sources[].id`` on the p863 wiki.
+    corrupted ``source_files`` and ``sources[].id`` on a compiled wiki.
     """
     if not path:
         return ""

@@ -4,11 +4,11 @@
 
 ## Context
 
-Pyvas run `594a0c4d` (2026-11-22) ended `status=error duration=18929.55s` with
+A run `594a0c4d` (2026-11-22) ended `status=error duration=18929.55s` with
 no new pages. Three agents died the same way on the local model
 `ollama/hf.co/unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF:UD-Q4_K_XL`: a long
 structured answer that failed validation 2 to 4 times. The run log
-(`D:\SVN\...run-594a0c4d.log`) is **not reachable from this machine** — it was
+(the run log `run-594a0c4d.log`) is **not reachable from this machine** — it was
 never read here. Every number below says where it came from: either a line
 quoted in the bead (marked **quoted**), or the code path that produces it
 (marked **code**). No count was invented.

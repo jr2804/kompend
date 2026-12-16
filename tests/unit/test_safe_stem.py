@@ -5,7 +5,7 @@ extension), :func:`kompend.core.paths.safe_stem` only strips extensions from a
 known safe set, preserving multi-dot ITU filenames like
 ``T-REC-P.10-201906-I!Amd1!PDF-E`` intact when no real extension follows.
 
-Regression: the p863 wiki lint roundup (2026-09-10) revealed that
+Regression: a wiki lint roundup (2026-09-10) revealed that
 ``Path("T-REC-P.10-201906-I!Amd1!PDF-E").stem == "T-REC-P"`` corrupted
 ``source_files`` and ``sources[].id`` for every ITU document.
 """

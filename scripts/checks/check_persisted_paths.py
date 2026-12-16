@@ -10,7 +10,7 @@ This scanner walks ``.kompend/`` after a compile and reads every scannable
 artifact, flagging any string value that looks like an absolute path:
 
 - POSIX absolute: ``/home/user/...``
-- Windows drive: ``C:\\Users\\...`` / ``D:/svn/...``
+- Windows drive: ``C:\\Users\\...`` / ``D:/work/...``
 - Windows UNC: ``\\\\server\\share\\...``
 
 Both artifact layers are scanned, because the rule is about what the vault

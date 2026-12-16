@@ -137,7 +137,7 @@ merging and an optional iterative WiCER refinement loop.
   whose centroid it is closest to, and the centroid is the mean of that
   cluster's members — NOT transitive closure: two concepts that are each
   close to a third are not thereby close to each other, and a chain of such
-  pairs cannot absorb the corpus through a pairwise rule (the p863 corpus
+  pairs cannot absorb the corpus through a pairwise rule (a corpus
   lost 340 candidates to 31 pages that way, one chain holding 98 sources).
   `compile.budget.concept_merge_max_reduction` caps the fraction of the pool
   one merge may remove and `compile.budget.concept_merge_max_sources` caps

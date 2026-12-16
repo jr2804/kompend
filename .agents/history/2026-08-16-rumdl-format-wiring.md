@@ -3,7 +3,7 @@
 Created: 2026-08-15
 Status: **implemented** (2026-08-15). All phases done; 1689 unit tests pass, ruff at baseline, mkdocs strict clean.
 
-Driven by the p863 wiki lint run (2026-08-15T03:21): 30.2% health, 405/406
+Driven by a wiki lint run (2026-08-15T03:21): 30.2% health, 405/406
 failures are rumdl style violations on **generated** output. Root causes
 verified in code:
 
@@ -69,7 +69,7 @@ Changes:
 
 1. `OutputFormat` enum: remove `OKF` member; `MARKDOWN` becomes the default.
    Existing configs that explicitly set `format = "okf"` fail validation
-   with a clear message listing valid formats (p863 wiki doesn't set it —
+   with a clear message listing valid formats (the reference wiki doesn't set it -
    defaults are unaffected; no deprecation shim per "delete over explain").
 2. Merge `OkfWriter` into `MarkdownWriter`: the OKF-compliant bundle **is**
    the markdown output. `okf_writer.py` deleted; its behavior (OKF

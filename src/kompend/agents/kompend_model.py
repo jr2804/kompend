@@ -188,7 +188,7 @@ class KompendModel(Model):
         method (``_ensure_model_supports_streaming``), and the usage gauge is
         exactly such a listener — so before this method existed, every
         usage-tracked agent failed with ``KompendModel does not support
-        streamed requests`` (pyvas run 5861db13: 526 reference-extraction
+        streamed requests`` (a recorded run 5861db13: 526 reference-extraction
         failures).
 
         Accepted gap, the same one pydantic-ai's ``FallbackModel`` documents

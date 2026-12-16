@@ -984,7 +984,7 @@ class TestOkfDescription:
         assert len(description) - len("description: ") <= 40
 
     def test_skips_leading_heading_lines(self) -> None:
-        """Regression: p863 wiki pages started with '## Definition', so the
+        """Regression: wiki pages started with '## Definition', so the
         index description was a heading fragment. Must skip heading lines.
         """
         node = WikiNode(

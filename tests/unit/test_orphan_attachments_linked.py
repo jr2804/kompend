@@ -7,7 +7,7 @@ and the parent source is alive — only the directory name is history.
 
 The rule used to flag every file in such a directory as an orphan, and
 ``--fix-destructive` deleted them: 371 files and 1391 broken image links in
-the p863 wiki (2026-11-11). A file a page links to is now kept and reported
+a wiki (2026-11-11). A file a page links to is now kept and reported
 as one PASS summary; only files no page links to stay in the FAIL set.
 """
 

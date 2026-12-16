@@ -211,7 +211,7 @@ def probe_tool_use(model: str, *, timeout: float, retries: int) -> CapabilityPro
     this — a model without it can only run single-request tasks.
 
     The question is capability, not luck: a model that can call tools still
-    skips one now and then (Tiel-Coder: two of three samples), so an answer
+    skips one now and then (the reference model: two of three samples), so an answer
     from memory is repeated before the check fails. Every attempt is a fresh
     agent — a conversation already holding the tool result would let the model
     answer without calling anything.
@@ -227,7 +227,7 @@ def probe_tool_use(model: str, *, timeout: float, retries: int) -> CapabilityPro
         # one under test.
         #
         # The schema stays zero-argument: a permissive ``**_ignored`` made
-        # Tiel-Coder emit a malformed <tool_call> block as plain text in one
+        # the reference model emit a malformed <tool_call> block as plain text in one
         # sample out of five, while the empty schema called the tool every
         # time.
         calls.append("ping")

@@ -225,7 +225,7 @@ is a shape decision, not a correctness one.
 | Measured shape (one 130 KB spec) | 8 pages × 2.6–3.1k characters | 4 pages × 3.1–3.6k characters (one at 8.0k) |
 | Measured cost | 19–32 s/page, 0.38 requests/page | 41–122 s/page, 0.5–1.5 requests/page |
 | Strength | depth per subject: its own page, its own sections and links | breadth per page: one subject with all its aspects; the wiki reads as an encyclopedia |
-| Weakness | an index-like wiki; ~11 % name-level duplicates on the pyvas corpus; a subject spread over several pages | each aspect gets a section, not a page; a pass can emit a catch-all topic whose aspects belong to different subjects |
+| Weakness | an index-like wiki; ~11 % name-level duplicates on the reference corpus; a subject spread over several pages | each aspect gets a section, not a page; a pass can emit a catch-all topic whose aspects belong to different subjects |
 
 **Choose `topic`** for specification or standards corpora that a reader
 consults by subject ("how does the renderer work"), where one-page-per-aspect
@@ -237,7 +237,7 @@ two to three times the text, and each aspect is treated at section depth
 **Choose `aspect`** when per-subject depth matters, when a run has to stay
 fast and cheap, or when the wiki is a lookup reference for individual
 mechanisms: pages are cheaper, requests smaller, and the output-limit path is
-far less exposed. The pyvas corpus compiled at ~810 pages and ~52 pages per
+far less exposed. The reference corpus compiled at ~810 pages and ~52 pages per
 hour in this mode.
 
 Measured basis (`tools/spike_granularity_batch`, one 130 KB specification, four
@@ -253,7 +253,7 @@ Watch these in a topic run:
 
 | Signal | Meaning | Action |
 |---|---|---|
-| `N concept(s) ready for generation` right after extraction | the concept pool the switch produced | compare with the aspect baseline (~930 concepts, ~745 queued for the two pyvas specifications); a collapse to a few dozen is under-extraction, not consolidation |
+| `N concept(s) ready for generation` right after extraction | the concept pool the switch produced | compare with the aspect baseline (~930 concepts, ~745 queued for the two reference specifications); a collapse to a few dozen is under-extraction, not consolidation |
 | `re-queued as 2 sub-units` | a pass hit the provider's output limit | a long topic page is the cause; a single oversized concept cannot be halved, so it becomes a recorded hole |
 | page length on disk | aspects were rendered as sections | multi-aspect topics land at 5–10k characters; pages far shorter than that mean the aspect list was ignored |
 

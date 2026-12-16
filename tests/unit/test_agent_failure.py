@@ -361,7 +361,7 @@ class TestBoundaryLogging:
             return None
 
     class _Deps:
-        source_id = "26253-j30_root"
+        source_id = "sample_root"
 
     def test_a_spent_budget_is_not_logged_as_a_failure(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level("INFO"):
@@ -369,13 +369,13 @@ class TestBoundaryLogging:
             _retries.failure(self._Host(), exc, self._Deps())
 
         assert "failed on" not in caplog.text
-        assert "spent its request budget on '26253-j30_root'" in caplog.text
+        assert "spent its request budget on 'sample_root'" in caplog.text
 
     def test_a_real_failure_is_still_logged_as_one(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level("INFO"):
             _retries.failure(self._Host(), LLMTransientError("timed out"), self._Deps())
 
-        assert "failed on '26253-j30_root'" in caplog.text
+        assert "failed on 'sample_root'" in caplog.text
         assert "spent its request budget" not in caplog.text
 
     def test_a_size_verdict_is_not_logged_as_a_failure(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -384,7 +384,7 @@ class TestBoundaryLogging:
             _retries.failure(self._Host(), LLMContextOverflowError("prompt does not fit", stated_limit=64_000), self._Deps())
 
         assert "failed on" not in caplog.text
-        assert "needs a smaller payload on '26253-j30_root'" in caplog.text
+        assert "needs a smaller payload on 'sample_root'" in caplog.text
 
     def _budget_error(self) -> LLMOutputError:
         """The exact chain the boundary produces: LLMOutputError <- UsageLimitExceeded."""

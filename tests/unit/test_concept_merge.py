@@ -1,6 +1,6 @@
 """Tests for the concept-merge guard and the centroid linkage it replaced.
 
-Regression: the p863-rev-eng wiki roundup (2026-11-06) compiled 413
+Regression: a reference wiki roundup (2026-11-06) compiled 413
 concept candidates down to 31 pages. One transitive union-find chain
 absorbed 98 sources under the canonical name "Appendix III - Prediction
 of acoustically recorded narrowband speech", swallowing POLQA, MOS,
@@ -527,7 +527,7 @@ class TestTwoWholeClusters:
         The merge plan is keyed by the cluster's key in the groups map; a
         plan keyed by anything else raises a KeyError on the second
         cluster, so a corpus where two topics each have duplicates - the
-        common case, not just pyvas - crashed the compile.
+        common case, not just one corpus - crashed the compile.
         """
         vectors = _two_clusters()
         monkeypatch.setattr(

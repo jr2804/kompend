@@ -93,7 +93,7 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
     #: source and paged titles are per segment, but a model spends them while
     #: working the first concepts; counting four per concept leaves that room.
     #:
-    #: Measured at ``topic`` granularity (14 finished units of the pyvas run):
+    #: Measured at ``topic`` granularity (14 finished units of a reference run):
     #: the write-and-read work is 1.0-1.4 requests per page. The spread up to
     #: ~5 requests per page is corpus research, which the pass bounds on its
     #: own (``generation_research_share``). A concept's page length does not

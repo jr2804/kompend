@@ -1,6 +1,6 @@
 """Tests for ``OrphanAttachmentsRule.fix()`` — destructive auto-clean.
 
-Regression: p863 wiki roundup (2026-09-10) revealed 992 orphan-attachment
+Regression: a wiki roundup (2026-09-10) revealed 992 orphan-attachment
 findings that the linter only *reported*; ``kompend compile --lint --fix`` did
 nothing. ``fix()`` deletes the file on disk + tombstones the manifest entry.
 """

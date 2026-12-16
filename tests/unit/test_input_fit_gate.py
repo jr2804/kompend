@@ -46,7 +46,7 @@ from tests.conftest import make_tmp_vault
 WINDOW_TOKENS = 1000
 
 
-_DEPS = SimpleNamespace(source_id="26253-j30.docx:38")
+_DEPS = SimpleNamespace(source_id="sample.docx:38")
 
 
 sent: list[str] = []

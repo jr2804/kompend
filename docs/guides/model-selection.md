@@ -222,7 +222,7 @@ harness on one document:
 
 ```powershell
 uv run python tools/spike_granularity_batch/run_spike.py `
-  --source D:/SVN/Projects/Tech/pyvas/wiki/sources/26254-j10.docx `
+  --source <path/to/document.docx> `
   --model <provider/model> --runs topic:12 --reasoning low
 ```
 

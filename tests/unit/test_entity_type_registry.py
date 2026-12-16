@@ -1,6 +1,6 @@
 """Tests for ``EntityTypeRegistry`` — stable per-concept entity-kind registry.
 
-Regression: p863 wiki roundup (2026-09-10) showed entity folder assignments
+Regression: a wiki roundup (2026-09-10) showed entity folder assignments
 flickered between runs because the model returned different ``type`` values
 for the same concept on different compilations. The registry persists the
 first-seen kind and uses it on every subsequent compile.

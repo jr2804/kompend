@@ -9,7 +9,7 @@ to express it.
 
 The mapping degrades downward only: a rung above the backend's ladder takes
 the nearest lower setting, so asking for ``low`` never spends more thinking
-than ``low``. A server that honours only the gate (rusting-strata ignores
+than ``low``. A server that honours only the gate (some servers ignore
 ``reasoning_effort`` entirely) is still fully served by rung 0 plus the
 thinking budget a caller may derive from the rung — an honest "off, or this
 much" rather than a fiction of five levels.

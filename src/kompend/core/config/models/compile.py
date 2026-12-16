@@ -130,7 +130,7 @@ class BudgetConfig(_KompendBaseModel):
     #: swallow most of the corpus in one go. ``1.0`` disables the guard.
     concept_merge_max_reduction: float = Field(default=0.5, gt=0.0, le=1.0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_MAX_REDUCTION)
     #: Largest number of sources one merged concept may hold. A cluster that
-    #: spans more sources than this is refused - the p863 corpus absorbed 98
+    #: spans more sources than this is refused - one corpus absorbed 98
     #: sources under one canonical name. ``0`` disables the guard.
     concept_merge_max_sources: int = Field(default=24, ge=0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_MAX_SOURCES)
     #: Relative margin for a merge inside an oversized cluster. A pair is

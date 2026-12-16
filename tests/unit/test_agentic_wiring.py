@@ -271,9 +271,9 @@ class TestSummarizerAgentUsageLimits:
     """Regression: pydantic-ai's implicit default caps a run at 50 requests.
     A tree session spends ~2 requests per eligible node (next_node +
     summarize_node) plus a fixed closing cost, so trees with >24 nodes died
-    with "request_limit of 50" instead of summarizing (p863 P863E_root), and
+    with "request_limit of 50" instead of summarizing , and
     a one-node payload was budgeted at exactly 3 — the closing turn fell off
-    the end ("request_limit of 3", p863 T-REC-P.10-201906). The configured
+    the end ("request_limit of 3"). The configured
     retry budgets are added on top: a session that may retry four times but
     only budgets its planned turns still dies on the first retry.
     """
@@ -301,7 +301,7 @@ class TestSummarizerAgentUsageLimits:
         """``budget.summary_requests_per_node`` reaches the derived limit.
 
         Small local models burn prose turns and id retries before every tool
-        call; the 2-request/node default starves them mid-batch (p863:
+        call; the 2-request/node default starves them mid-batch (one
         request_limit of 47 hit four times in a row on one 20-node window).
         """
         agent = make_summarizer_agent(model_string="ollama/gpt-oss:20b", requests_per_node=4)
@@ -333,10 +333,10 @@ class TestDistillAgentUsageLimits:
     A multi-group distill session spends ~3 requests per group
     (get_group + save_page + slack) plus a fixed closing cost, so runs with
     >16 groups died with "request_limit of 50" instead of distilling
-    (p863: 32 tag groups). A one-group session was then budgeted at exactly
+    (32 tag groups in one run). A one-group session was then budgeted at exactly
     its own cost — and once the retry budgets were configured (four output
     retries) the closing turn plus the first retry fell off the end again
-    ("request_limit of 6", p863 distill with one group). Retry capacity is
+    ("request_limit of 6", a distill session with one group). Retry capacity is
     therefore added to the plan, never hidden in the headroom fraction.
     """
 
@@ -375,7 +375,7 @@ class TestDistillAgentUsageLimits:
     def test_retry_budgets_are_added_to_the_plan(self) -> None:
         """A session with retries configured must be able to spend them.
 
-        p863: one tag group, ``agentic_output_retries = 4`` — the session
+        one run: one tag group, ``agentic_output_retries = 4`` — the session
         aborted with "request_limit of 6" after its first rejected output.
         """
         llm = LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm", tool_retries=3, agentic_output_retries=4)
@@ -422,10 +422,10 @@ class TestQueryAgentWiring:
 
 class TestQueryToolsReturnRealContent:
     async def test_search_wiki_returns_retrieved_hits(self) -> None:
-        deps = QueryAgentDeps(question="q", sub_questions=[], retriever=_FakeRetriever({"p863": "P.863 body text"}))
-        out = await search_wiki(_ctx(deps), "P.863", top_k=5)
-        assert "P.863 body text" in out
-        assert "p863" in out
+        deps = QueryAgentDeps(question="q", sub_questions=[], retriever=_FakeRetriever({"target": "Target body text"}))
+        out = await search_wiki(_ctx(deps), "Target", top_k=5)
+        assert "Target body text" in out
+        assert "target" in out
 
     async def test_search_wiki_empty_result_is_explicit(self) -> None:
         deps = QueryAgentDeps(question="q", sub_questions=[], retriever=_FakeRetriever({}))

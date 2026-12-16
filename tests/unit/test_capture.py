@@ -479,7 +479,7 @@ class TestConsolidate:
 class TestDistilledPathCollision:
     """`_distilled_path` must not hand the same file to two groups in one run.
 
-    Regression guard: two `probe-audit` tag groups in one p863 distill run
+    Regression guard: two `probe-audit` tag groups in one distill run
     both resolved to `distilled-…-probe-audit.md`; the second write
     overwrote the first page and its group text was silently lost.
     """

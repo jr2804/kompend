@@ -2,7 +2,7 @@
 
 TASK-4 deliverable. All producer/consumer citations verified against code
 (`src/knox/**`, file:line at time of writing). On-disk sizes cross-checked
-against the live vault `C:\Projects\Tech\p863-rev-eng\wiki\.knox\`.
+against the live vault `<vault>/.knox/`.
 
 **Status: implemented (archived).** The design below was accepted in full:
 engine = single SQLite store (`A1`), migration = clean cut with no migration code
@@ -46,7 +46,7 @@ Every path below is defined in `src/knox/core/paths.py`. Layout reference:
 | 9 | `memory.db` | `MEMORY_DB_FILE` (paths.py:87) | **NOT SQLite** despite the paths.py docstring ("SQLite memory store database", paths.py:340) — a **zvec directory** (`memory/store.py:188–227`) | `MemoryStore._ensure_collection` (`memory/store.py:174–227`) | semantic recall of past queries (`memory/store.py:132`) | **derived** | re-embed from `memory.jsonl` |
 | 10 | `references.json` | `REFERENCES_FILE` (paths.py:115) | `{source_path: [Reference{id, type, title, author[], issued, container_title, …, citing_source, in_text_keys[]}]}` (`core/pipeline/references.py:41–52`; model `core/models/references.py`) | `ReferenceStore` — `compilation/two_phase.py:169`, `stages/_factory.py:128`, `cli/cmds/knowledge/references.py:126,159` | `cli/cmds/knowledge/references.py:126,159`, `lint/structural.py:791`, `mcp/tools/references.py:26,65,102` | **semi-durable** | regenerable only via LLM extraction; loss ⇒ re-extraction cost |
 | 11 | `assets.json` | `ASSETS_FILE` (paths.py:113) | `{asset_id: AssetRecord{id, kind, source, data, summary, ref_count:int}}` (`core/pipeline/assets.py:35–47`) | `AssetStore` — `compilation/two_phase.py:189`, `core/pipeline/export.py:386`, `stages/_factory.py:129` | `output/vault.py:449` | **semi-durable** | regenerable; cumulative `ref_count` |
-| 12 | `entity_types.json` | `ENTITY_TYPES_FILE` (paths.py:118) | flat `{concept_key: folder_name}` (`core/pipeline/entity_types.py:8–16`) | `EntityTypeRegistry` — `compilation/flows/generation.py:629,1109` | same, at generation; `output/vault.py` writes `entities/<type>/<id>.md` | **semi-durable** | regenerable, but loss ⇒ entity page folder **flicker** across runs (motivating bug, p863 roundup 2026-09-10) |
+| 12 | `entity_types.json` | `ENTITY_TYPES_FILE` (paths.py:118) | flat `{concept_key: folder_name}` (`core/pipeline/entity_types.py:8–16`) | `EntityTypeRegistry` — `compilation/flows/generation.py:629,1109` | same, at generation; `output/vault.py` writes `entities/<type>/<id>.md` | **semi-durable** | regenerable, but loss ⇒ entity page folder **flicker** across runs (motivating bug, a roundup on 2026-09-10) |
 | 13 | `verification.json` | `VERIFICATION_FILE` (paths.py:95) | `{total:int, verified:int, unsupported:int, average_confidence:float, claims:[{node_id, claim, citation, verdict, confidence:float, reason}]}` (`verification.py:33–45,79–82`) | `verify_wiki` (`verification.py:79`) | `output/vault.py:571` (renders `wiki/quality.md`) | **derived** | re-run `knox verify` |
 | 14 | `private.json` | `PRIVATE_FILE` (paths.py:101) | `{saved_at, pages:[{id, title}]}` (`trust.py:166–173`) | `mark_wiki_private` (`trust.py:169`) | privacy index | **derived** | recompile with privacy filter |
 | 15 | `downloaded.json` | `DOWNLOADED_FILE` (paths.py:84) — **inside `cache/`** (`cache/downloaded.json`) | flat `{url: sha256hex}` (`preprocessing/downloaders/duplicate_detector.py:18–60`) | `DuplicateDetector.mark_downloaded` (`_sources_io.py:111`) | duplicate-URL check before download | **derived** | recreated as URLs re-download |
@@ -247,7 +247,7 @@ clean-break `attachments.jsonl`, `lint_history.jsonl`, `runs.jsonl`,
 ### 4.3 Existing per-vault inconsistency (already present, must be handled)
 
 Artifacts are created **lazily**, so vaults differ. Measured on the live vault
-`C:\Projects\Tech\p863-rev-eng\wiki\.knox\` (11 loose files + 3 dirs):
+`<vault>/.knox/` (11 loose files + 3 dirs):
 
 - **Present:** `assets.json` (2.0 MB, 632 records), `attachments.jsonl` (56 KB),
   `compile_state.json` (16 KB, 20 entries), `config.toml`, `rumdl.toml`,
@@ -291,7 +291,7 @@ Artifacts are created **lazily**, so vaults differ. Measured on the live vault
 - Every producer/consumer claim is a live `grep`/read against `src/knox/**`
   with the cited file:line; no claim inferred from a summary.
 - On-disk inventory came from `find`/`ls` on
-  `C:\Projects\Tech\p863-rev-eng\wiki\.knox\`, not from reading vault content;
+  `<vault>/.knox/`, not from reading vault content;
   JSON shapes were sampled via `json.load` (UTF-8) on `assets.json`,
   `compile_state.json`, `vectors.manifest.json`, `memory.json`, `config.toml`.
 - No `.py` file, other doc, or vault was modified. This file is the only write.

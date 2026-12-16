@@ -93,7 +93,7 @@ class TestStructuredOutputProbes:
     def test_tool_use_probe_retries_a_sample_that_skips_the_tool(self, queued: list[object]) -> None:
         """Capability, not luck: one sample that answers from memory is repeated.
 
-        Tiel-Coder calls a tool in most samples but not all; a single-sample
+        The reference model calls a tool in most samples but not all; a single-sample
         probe reported "model answered without calling the tool" for a model
         that can call tools.
         """

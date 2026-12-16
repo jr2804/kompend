@@ -414,7 +414,7 @@ failing the run — and instead of cropping anything the model still needs.
 
 The `"sliding"` preset trims rather than folds, so its trigger is a *token*
 fraction with the message count as a coarser second bound. A message count
-alone cannot protect a token budget: the p863 vault ran this preset and the
+alone cannot protect a token budget: a reference vault ran this preset and the
 provider rejected one request at 90 154 actual tokens against a 65 536-token
 window. The fraction fires with a fifth of the window to spare, which also
 absorbs a server that enforces a smaller window than kompend was configured
@@ -436,7 +436,7 @@ Every compaction strategy kompend builds gets the same callable, so a
 trigger, its reclaim accounting and its logged figures cannot disagree
 about the size of the context.
 
-Why 2.5: measured on the p863 corpus, over 733 request tails (the growth
+Why 2.5: measured on a reference corpus, over 733 request tails (the growth
 between two responses that each reported usage, minus the later response's
 own output):
 
@@ -455,8 +455,8 @@ upstream work. The price: a `keep_tokens` tail is counted in these
 conservative units, so a named 8 000-token tail retains roughly 5 200 real
 tokens of the same text (it held ~8 300 at 4 chars/token).
 
-What the estimate cannot save is a request dominated by one part. In the
-p863 failure the retained tail held a single 380 538-character
+What the estimate cannot save is a request dominated by one part. In that
+failure the retained tail held a single 380 538-character
 `RetryFeedbackPart` — an echo of a response that had already reported
 84 325 output tokens — so no amount of dropping older messages could bring
 the request under the window. Trims therefore also **drop** a retained

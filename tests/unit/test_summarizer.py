@@ -395,7 +395,7 @@ class TestSummarizerProgress:
 
 
 class TestSummarizerAgenticResume:
-    """Regression (p863 ``ITU-T_P_863__03_2018__root``): one agentic session
+    """Regression (``ITU-T_P_863__03_2018__root``): one agentic session
     that ran out of its request budget abandoned the rest of the tree.  A
     session that exhausts its budget must be resumed for the nodes it left
     unsummarized, and must stop instead of spinning when a round makes no

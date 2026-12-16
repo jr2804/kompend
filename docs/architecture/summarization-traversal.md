@@ -28,7 +28,7 @@ planned branches only. It is off by default; the off path is byte-identical.
 
 ## Cost model
 
-The reference measurement is `sources/26253-j30.docx`: 26,886 tree nodes,
+The reference measurement is a specification document: 26,886 tree nodes,
 942 of them summary-eligible, 28.8 M characters of payload.
 
 - **Off path:** one worker summary per eligible node — ~942 worker calls for

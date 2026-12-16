@@ -11,7 +11,7 @@ The two-phase compile produces **only `concept` pages**. Verified:
 - `src/knox/compilation/schema.py:88` — `GenerationPage` has `{title, slug, content, provenance, related}`; **no kind/type field** — the LLM is never asked for one.
 - `src/knox/templates/compilation/generation_prompt.md.j2` asks for "one comprehensive wiki page per concept".
 - `src/knox/compilation/graph.py:173` has an `_infer_page_kind` heuristic (overview/comparison/entity) but it's only reachable in the single-phase flow; `graph.py:410` hardcodes `"concept"` in the other path.
-- Evidence: p863 `last_wiki.json` — 64/64 nodes `node_type == "concept"`; index shows a single `## Concept` group.
+- Evidence: a reference run's `last_wiki.json` — 64/64 nodes `node_type == "concept"`; index shows a single `## Concept` group.
 
 Karpathy: the wiki index is "organized by category (entities, concepts, sources, etc.)"; OKF §4.1 requires a non-empty `type` but leaves the taxonomy producer-defined. Both expect multiple page kinds; KNOX emits one.
 
@@ -45,7 +45,7 @@ procedure = "Step-by-step how-to pages: prerequisites, numbered steps, verificat
 
 ### Why these four
 
-- **concept/entity/summary/comparison** cover Karpathy's "entities, concepts, sources" plus the comparative pages the p863 corpus clearly wants (dozens of "X vs Y" pages exist, all mis-typed as `concept`).
+- **concept/entity/summary/comparison** cover Karpathy's "entities, concepts, sources" plus the comparative pages the reference corpus clearly wants (dozens of "X vs Y" pages exist, all mis-typed as `concept`).
 - `summary` pages give the index a source-anchored category (Karpathy: ingest "writes a summary page in the wiki").
 - `comparison` already has a heuristic in `graph.py` — evidence the taxonomy was intended.
 

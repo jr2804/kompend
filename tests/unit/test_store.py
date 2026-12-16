@@ -112,17 +112,17 @@ def test_tier_state_is_rekeyed_from_stem_to_identity(tmp_path: Path) -> None:
         )
         conn.execute(
             f"INSERT INTO {TIER_STATE_TABLE}(stem, source_file, content_hash, current_tier, search_hits, ingested_by) "
-            f"VALUES ('P863E', 'sources/p863-v2.0/P863E.pdf', 'cedd4aee99', 2, 7, 'Jan.Reimes')"
+            f"VALUES ('DOC1', 'sources/doc-v2.0/DOC1.pdf', 'cedd4aee99', 2, 7, 'tester')"
         )
 
     with open_store(db) as conn:
         row = conn.execute(f"SELECT key, stem, current_tier, search_hits, ingested_by FROM {TIER_STATE_TABLE}").fetchone()
     assert row is not None
-    assert row["key"] == "P863E-cedd4aee"
-    assert row["stem"] == "P863E"
+    assert row["key"] == "DOC1-cedd4aee"
+    assert row["stem"] == "DOC1"
     assert row["current_tier"] == 2
     assert row["search_hits"] == 7
-    assert row["ingested_by"] == "Jan.Reimes"
+    assert row["ingested_by"] == "tester"
 
 
 @pytest.mark.parametrize(("table", "insert_sql", "params"), _INSERT_CASES)

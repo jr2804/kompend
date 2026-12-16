@@ -318,8 +318,8 @@ class TestSplitSources:
         again and the small one paged its concepts from a heading.
         """
         block = "x" * 100_000
-        leftover = "### 26253-j30\n\nk_{at"
-        sources = [("26253-j30", block), ("26253-j30", leftover)]
+        leftover = "### sample-doc\n\nk_{at"
+        sources = [("sample-doc", block), ("sample-doc", leftover)]
 
         first, second = split_sources(sources)
 
@@ -328,7 +328,7 @@ class TestSplitSources:
         assert 45_000 <= first_chars <= 55_000
         assert 45_000 <= second_chars <= 55_000
         assert "".join(content for _, content in first + second) == block + leftover
-        assert {label for label, _ in first + second} == {"26253-j30"}
+        assert {label for label, _ in first + second} == {"sample-doc"}
 
     def test_pairs_stay_intact_when_a_boundary_leaves_a_quarter_each_side(self) -> None:
         sources = [("a", "x" * 80), ("b", "y" * 30)]

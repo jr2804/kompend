@@ -40,7 +40,7 @@ never raises.
   the contract, not a suppression, and it is never silent.
 - **A capability probe samples; it does not gamble** (`capabilities.py`): the
   tool-use probe repeats a sample that answered without calling the tool
-  (Tiel-Coder skips one in five) and names the two distinct failures - an
+  (the reference model skips one in five) and names the two distinct failures - an
   answer from memory, or a `<tool_call>` block that leaked as text because the
   chat template and the wire format disagree. One sample is not a capability
   measurement.

@@ -30,7 +30,7 @@ compared field by field before the runs) and the **same** budget: at most
 
 ## The corpus
 
-The pyvas vault's `sources/26253-j30.docx` (26,886 nodes, 942 eligible) is
+A reference vault's `sources/document.docx` (26,886 nodes, 942 eligible) is
 not reachable from the machine this spike ran on — the vault lives outside
 this repository and the document is not on the host. The bead allows "a
 synthetic 1,000-node subtree cut", so the corpus is synthetic, of the same
@@ -45,10 +45,10 @@ shape and with the same properties the traversal has to cope with:
 - 5 facts a reader would ask for, planted in named chapters, plus 12
   chapter headings the root summary may name.
 
-**What the synthetic corpus does not carry**: the pyvas document's real
+**What the synthetic corpus does not carry**: the reference document's real
 structure, its real boilerplate share, and a local model's behaviour. The
 numbers below are the shape's numbers on this corpus; they are not a
-prediction for `26253-j30.docx`.
+prediction for the reference document.
 
 ## The model
 
@@ -197,7 +197,7 @@ changing the shipped path on this measurement: the win is in requests, not
 in tokens (B's peak context is 2.4× A's — 87 k against 36 k — because the
 session threads its whole history, and that thread is what would break on
 the 26,886-node reference document), the corpus was synthetic, the model
-was a remote one rather than the pyvas local model, and arm B's prompt
+was a remote one rather than the local model, and arm B's prompt
 carries navigation strategy that arm A's shipped planner prompt does not.
 
 ## What the spike found in the shipped planner

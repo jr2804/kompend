@@ -32,7 +32,7 @@ capability built here: ``build_sliding_compaction`` returns the zero-cost
 window) and the message cap as a second bound, wrapped in
 ``GrowthGatedCompaction`` so the run's first user turn is pinned and an
 unchanged context is not re-trimmed; every trim it performs is logged.
-A message count alone cannot protect a token budget: a p863 vault set this
+A message count alone cannot protect a token budget: a vault set this
 preset and the provider rejected one request at 90 154 actual tokens
 against a 65 536-token window.
 
@@ -49,8 +49,8 @@ How the estimate is defended (``conservative_tokens``): the harness anchors
 ``estimate_context_tokens`` on the newest provider-reported usage, so most of
 any history is measured exactly and only the messages after that anchor are
 estimated. Those messages are the dense ones — tool returns, tables, retry
-echoes — and the harness charges them 4 characters per token. Measured on the
-p863 corpus (733 request tails) the true density is a median 3.86 chars per
+echoes — and the harness charges them 4 characters per token. Measured on a
+reference corpus (733 request tails) the true density is a median 3.86 chars per
 token with a p01 of 2.65, so kompend passes its own callable at 2.5 chars per
 token: 99.0% of measured tails come out at or above their real cost, and the
 seven that do not are off by at most 1.27x, inside the trigger's headroom.
@@ -126,7 +126,7 @@ _SLIDING_KEEP_MESSAGES: Final[int] = 50
 #: which the trim runs. The estimate itself is now conservative (see
 #: ``CONSERVATIVE_CHARS_PER_TOKEN``), so this headroom no longer carries the
 #: whole error budget: it also absorbs the drift between what a server
-#: advertises and what it enforces — one p863 server served 64 000 tokens,
+#: advertises and what it enforces — one server served 64 000 tokens,
 #: enforced 65 536, and the run was configured for 128 000.
 _SLIDING_COMPRESS_THRESHOLD: Final[float] = 0.8
 
@@ -471,7 +471,7 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
 
     ``SlidingWindowCompaction`` alone fires on a message count, which cannot
     protect a token budget: a long tool-call history reaches many times the
-    window in far fewer than 100 messages. The p863 vault ran this preset and
+    window in far fewer than 100 messages. A vault ran this preset and
     one request was rejected at 90 154 actual tokens against a 65 536-token
     window. This subclass adds the three halves of that fix:
 
@@ -483,7 +483,7 @@ class _GuardedSlidingCompaction(SlidingWindowCompaction):
       history keeps the run's task verbatim.
     * **A clamp.** A retained message that alone exceeds the trigger is
       dropped: it is an echo of a response the provider already counted, and
-      trimming around it can never bring the request under budget. The p863
+      trimming around it can never bring the request under budget. The
       tail held one 380 538-char retry-feedback part, so dropping every older
       message left the request at 90 154 actual tokens. The pinned task
       assignment and either half of a tool call/return pair are never dropped.
@@ -1431,7 +1431,7 @@ def _clamp_oversized(
     A message the provider already counted can be larger than the budget for
     the whole request. No amount of trimming around it makes the request fit,
     and re-sending it can only end in a provider 400 after minutes of upstream
-    work — the p863 run sent one 380 538-char retry-feedback part inside a
+    work — one run sent a 380 538-char retry-feedback part inside a
     65 536-token window and was refused. Such a message is an echo of a
     response whose cost is already in that response's usage, so it is dropped
     rather than split: a truncated echo would still be sent as prompt text.
@@ -1601,7 +1601,7 @@ def _drop_largest_to_target(
 
     The escalation the compaction tiers cannot do: they drop or summarise
     whole messages, so one message the summarizer cannot shrink leaves the
-    history above its target no matter how many tiers ran. The p863 run
+    history above its target no matter how many tiers ran. A run
     reached that state — every tier ran and the history stayed at an
     estimated 101 849 tokens against a 57 600-token target, because one
     message was 50 502 tokens.
@@ -1834,7 +1834,7 @@ def _reject_oversized_request(
     """Fail as a context overflow when the request itself cannot fit.
 
     The clamp protects the request being answered: dropping it answers a
-    different question, which is how the pyvas run turned an oversized batch
+    different question, which is how a real run turned an oversized batch
     into a framework history-shape error instead of a re-planned batch. The
     budget for the request is the request-fit trigger, not the tighter
     per-message cap — that cap governs retained history only. A pinned

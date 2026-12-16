@@ -125,8 +125,8 @@ class TestLooksAbsolute:
         assert _SCANNER._looks_absolute("/var/log/x")
 
     def test_windows_drive_caught(self) -> None:
-        assert _SCANNER._looks_absolute("C:\\Users\\jan\\file.pdf")
-        assert _SCANNER._looks_absolute("D:/svn/AI/kompend/sources/x.pdf")
+        assert _SCANNER._looks_absolute("C:\\Users\\user\\file.pdf")
+        assert _SCANNER._looks_absolute("D:/work/sources/x.pdf")
 
     def test_relative_path_spared(self) -> None:
         assert not _SCANNER._looks_absolute("sources/paper.pdf")

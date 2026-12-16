@@ -16,8 +16,8 @@ touched.
 
 Usage:
     uv run python tools/spike_granularity_batch/run_spike.py \
-        --source D:/SVN/Projects/Tech/pyvas/wiki/sources/26254-j10.docx \
-        --model rusting-strata/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS \
+        --source <path/to/document.docx> \
+        --model provider/model \
         [--workdir <scratch dir>] [--runs aspect:12,aspect:6,topic:12,topic:6]
 
 The script prints a table and writes ``result.json``, ``summary.md`` and the
@@ -98,7 +98,7 @@ def main() -> int:
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", required=True, help="one document to compile (copied into each scratch vault)")
-    parser.add_argument("--model", required=True, help="provider/model string, e.g. rusting-strata/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS")
+    parser.add_argument("--model", required=True, help="provider/model string, e.g. provider/model")
     parser.add_argument("--workdir", default="tools/spike_granularity_batch/work", help="scratch root for vaults and results")
     parser.add_argument(
         "--runs",

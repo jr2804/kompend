@@ -4,7 +4,7 @@ A request's wall-clock cost is two things with different slopes: the prompt is
 *prefilled* before the first token, and the answer is *decoded* one token at a
 time. One "tokens per second" number cannot size a request, because a 49,000-token
 prompt and a 400-token answer dominate opposite ends of the curve. Measured on
-pyvas (2026-11-18): requests of 49,212 prompt tokens were sent with a 120 s
+a reference run (2026-11-18): requests of 49,212 prompt tokens were sent with a 120 s
 ceiling to a model decoding at 1.4 tokens/s and failed 18 times out of 35 - the
 window allowed them, the clock did not.
 

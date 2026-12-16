@@ -44,7 +44,7 @@ class TestCommandLineBatches:
 
 class TestFormatOutputBatching:
     def test_vault_sweep_stays_under_windows_limit(self, tmp_path: Path, rumdl_ok: None, monkeypatch: pytest.MonkeyPatch) -> None:
-        """657 ~100-char paths reproduce the p863 WinError 206 failure."""
+        """657 ~100-char paths reproduce a WinError 206 failure."""
         for i in range(657):
             (tmp_path / f"{'p' * 90}-{i:04d}.md").write_text("# t\n")
         files = _md_files_under([tmp_path])

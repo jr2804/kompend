@@ -273,7 +273,7 @@ class TestProtectedWorkingSet:
 class TestCompactionEscalation:
     """A history the tiers cannot shrink must lose a turn, not only warn.
 
-    Regression: the p863 run ran every tier and stayed at an estimated
+    Regression: a run ran every tier and stayed at an estimated
     101 849 tokens against a 57 600-token target, because one message was
     50 502 tokens and the tiers only drop or summarise whole messages.
     """
@@ -417,7 +417,7 @@ class TestSlidingWindowDefaults:
 class TestSlidingPreset:
     """The ``sliding`` preset must protect a token budget, not only a count.
 
-    Regression: a p863 vault set this preset; one request reached 244 140
+    Regression: a vault set this preset; one request reached 244 140
     estimated tokens against a 64 000-token window (381%), the provider
     rejected it at 90 154 actual tokens, and the run died with no trim and
     no log line — a message-count trigger cannot see that coming.
@@ -559,7 +559,7 @@ class TestSlidingPreset:
 class TestConservativeDensity:
     """The trigger must not trust four characters per token on dense content.
 
-    Measured on the p863 corpus (733 request tails): median 3.86 chars/token,
+    Measured on a reference corpus (733 request tails): median 3.86 chars/token,
     p01 2.65, p10 3.18. The harness's default of 4 lets a dense tail cross the
     window with no trigger firing; kompend counts at 2.5, which covers 99.0%
     of the measured tails and leaves the worst the rest 1.27x short.
@@ -765,7 +765,7 @@ class TestConservativeDensity:
         """The same fact must not flood the log request after request.
 
         A protected part larger than the trigger (a pinned task, half a tool
-        pair) makes every trim a no-op; the p863 run repeated the reclaim
+        pair) makes every trim a no-op; a run repeated the reclaim
         warning on every request. The first says so at warning level and
         exact repeats drop to debug; the wording names the estimate so an
         operator does not read the line as a refused request.
@@ -822,7 +822,7 @@ class TestConservativeDensity:
 class TestOversizedPartClamp:
     """A trim that still exceeds the trigger must not keep one oversized part.
 
-    Regression: the p863 run trimmed 40 messages and still carried one
+    Regression: a run trimmed 40 messages and still carried one
     380 538-character retry-feedback part — an echo of a response that had
     already reported 84 325 output tokens. No amount of dropping older
     messages could bring that request under budget, and the provider refused
@@ -834,7 +834,7 @@ class TestOversizedPartClamp:
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """(a) The p863 shape: drop the echo, and the retained tail now fits."""
+        """(a) The retry-echo shape: drop the echo, and the retained tail now fits."""
         capability = _sliding()
         echo = _echo(chars=300_000)
         tail = _echo(chars=10)
@@ -1526,7 +1526,7 @@ class TestSummarizerFallbackCause:
 class TestSummarizerInputFit:
     """The summarizer's own request must fit the window before it is sent.
 
-    Regression (pyvas run c9e2ada9): the summarizing tier runs on a nested
+    Regression (observed in a long run): the summarizing tier runs on a nested
     pydantic-ai agent the harness builds inside ``write_summary``, so
     kompend's pre-send input-fit gate never sees it. A transcript no clamp can
     shrink - one pinned turn larger than the window - was sent and rejected by
@@ -2160,7 +2160,7 @@ def _gated() -> GrowthGatedCompaction:
 
 
 def _echo(*, chars: int) -> ModelRequest:
-    """One oversized user-voice message: the p863 retry echo, by size.
+    """One oversized user-voice message: the retry echo, by size.
 
     ``retry-feedback`` is what the real one was; a user prompt is the same
     shape for the clamp, which only reads size and the pin.

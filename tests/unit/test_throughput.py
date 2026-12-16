@@ -1,7 +1,7 @@
 """Tests for the measured-throughput cost model and the per-request deadline.
 
 The point of both is the same: a configured ceiling is a bound, not a plan. A
-15-hour run (pyvas, 2026-11-18) sent 49k-token batches to a model measured at
+15-hour run (2026-11-18) sent 49k-token batches to a model measured at
 ~1.4 tokens/s against a 120 s timeout, and every one of them timed out at the
 same size. These tests pin the arithmetic that turns a measured call into a
 timeout, and the seam that applies it per request.

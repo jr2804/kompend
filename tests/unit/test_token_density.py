@@ -110,7 +110,7 @@ def test_a_dense_segment_can_no_longer_slip_past_the_guard() -> None:
 
 
 def _window(max_input: int = 131_072) -> ContextWindow:
-    """A window like the one the p863 vault compiles with."""
+    """A window like the one a reference vault compiles with."""
     return ContextWindow(max_input=max_input, max_output=8_192, source=ContextSource.MODELS_DEV)
 
 

@@ -508,7 +508,7 @@ Last run
   09abe43d · compile · error · 1h 06m
   574 rows across 390 sources · parse cache 100% · degradations: none
   7 failure(s) · most: summarizer/error [context_overflow] ×7
-  slowest: parse 21.4s (26253-j30_root)
+  slowest: parse 21.4s (source_root)
   log: D:\wiki\.kompend\logs\run-09abe43d.log
 
 Catalogue & providers
@@ -520,7 +520,7 @@ Workspace
   ok           output-directory                  writable
   fail    0.1s  disk-space                        120 MB free, below 500 MB
 
-Model · rusting-strata/Tiel-Coder-35B-A3B
+Model · provider/model
   ok     21.4s  connectivity-llm                  answered in 3.1s
   ok     48.2s  capabilities-llm                  structured output: prompted; tools: yes
 

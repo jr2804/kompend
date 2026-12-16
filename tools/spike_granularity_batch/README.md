@@ -15,8 +15,8 @@ carries — so a 2x2 on one document answers both without two campaigns.
 
 ```powershell
 uv run python tools/spike_granularity_batch/run_spike.py `
-  --source D:/SVN/Projects/Tech/pyvas/wiki/sources/26254-j10.docx `
-  --model rusting-strata/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS
+  --source <path/to/document.docx> `
+  --model <provider/model>
 ```
 
 It runs the real CLI, four times, each in a fresh scratch vault under

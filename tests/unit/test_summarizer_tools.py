@@ -76,7 +76,7 @@ class TestNextNode:
 
 
 class TestSummarizeNode:
-    """Regression (p863 request_limit storm): a mangled node id used to be
+    """Regression (request_limit storm): a mangled node id used to be
     written to ``deps.results`` unvalidated, so the resume loop saw "progress"
     while the real payload never shrank and re-ran the same session forever.
     """

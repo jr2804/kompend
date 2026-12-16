@@ -167,11 +167,11 @@ class TestTierStateStore:
         """Two files sharing a name but differing in content must not collide."""
         store = TierStateStore(tmp_path / STATE_FILE)
         state = TierState()
-        store.record(state, "P863E", Path("sources/p863-v1.0/P863E.pdf"), "aaaa1111", tier=1)
-        store.record(state, "P863E", Path("sources/p863-v2.0/P863E.pdf"), "bbbb2222", tier=1)
-        assert sorted(state.entries) == ["P863E-aaaa1111", "P863E-bbbb2222"]
-        assert state.entries["P863E-aaaa1111"].source_file == "sources/p863-v1.0/P863E.pdf"
-        assert state.entries["P863E-bbbb2222"].source_file == "sources/p863-v2.0/P863E.pdf"
+        store.record(state, "DOC1", Path("sources/doc-v1.0/DOC1.pdf"), "aaaa1111", tier=1)
+        store.record(state, "DOC1", Path("sources/doc-v2.0/DOC1.pdf"), "bbbb2222", tier=1)
+        assert sorted(state.entries) == ["DOC1-aaaa1111", "DOC1-bbbb2222"]
+        assert state.entries["DOC1-aaaa1111"].source_file == "sources/doc-v1.0/DOC1.pdf"
+        assert state.entries["DOC1-bbbb2222"].source_file == "sources/doc-v2.0/DOC1.pdf"
 
     def test_moving_a_source_keeps_its_entry(self, tmp_path: Path) -> None:
         """Regrouping sources into folders is a path change, not a new source."""

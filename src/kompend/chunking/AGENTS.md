@@ -101,7 +101,7 @@ each model's auto-detected context window. Atomic elements are never split.
   (`make_summarizer_agent(direct=True)` -> `DirectSummarizerAgent`): every
   payload window is one request whose prompt already carries the section, and
   the answer is that window's summary. No tool protocol, no per-node turn
-  budget, one summary per request. Measured on the pyvas tree (Tiel-Coder-35B,
+  budget, one summary per request. Measured on a reference tree (a local 35B model,
   same 7 128-character window): 33 s / 679 summary characters against 145 s /
   411 characters of acknowledgement through `next_node`/`summarize_node`
   (run 47ecb878: 109 tool sessions, 8 nodes left unsummarized). A window that

@@ -1,6 +1,6 @@
 """The synthetic corpus the traversal spike runs on.
 
-The bead allows a synthetic cut when the pyvas document is out of reach. What
+The bead allows a synthetic cut when the reference document is out of reach. What
 the spike needs from the corpus is a tree of the same *shape* (deep, wide, one
 eligible internal node per section) with content a model can judge:
 
@@ -240,7 +240,7 @@ def build_synthetic_doc(*, seed: int = 20261121) -> SyntheticDoc:
 
     The tree is four levels deep: root, chapters, sections, subsections, and
     a leaf chunk per subsection (two or three per subsection). Roughly 1,100
-    nodes, with one eligible internal node per section — the shape the pyvas
+    nodes, with one eligible internal node per section — the shape the reference
     document has.
     """
     rng = random.Random(seed)  # noqa: S311 — a seeded generator makes the corpus reproducible, not secret

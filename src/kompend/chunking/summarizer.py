@@ -1404,7 +1404,7 @@ class NodeSummarizer:
         nodes left unsummarized). One request per window records one summary,
         and a failure costs one window instead of stranding a batch.
 
-        Measured on the pyvas tree (Tiel-Coder-35B, same 7 128-character
+        Measured on a reference tree (a local 35B model, same 7 128-character
         window): 33 s and 679 real summary characters without the tools; 145 s
         and 411 characters of "recorded" acknowledgement through them.
         """

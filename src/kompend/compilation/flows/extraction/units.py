@@ -392,7 +392,7 @@ def _answer_retry_plan(
     cheaper to re-ask than to shrink every later batch (run ced917d3). A second
     identical overrun is evidence about the batch, not the sample, so the cap
     halves and the text is extracted at the smaller size instead of being
-    recorded lost (run 0c881fc1: batch 34 of 26253-j30 answered 55 234
+    recorded lost (run 0c881fc1: batch 34 of a large specification answered 55 234
     characters twice and was dropped, losing that text from the wiki).
     The retry budget is keyed by the text *and* the cap it was sent at, so a
     halved batch gets its own same-size retry instead of inheriting the

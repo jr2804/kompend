@@ -1,6 +1,6 @@
 """Tests for ``BaseCompiler.merge_by_concept_key`` — deterministic duplicate merge.
 
-Regression: p863 wiki roundup (2026-09-10) showed three near-duplicate
+Regression: a wiki roundup (2026-09-10) showed three near-duplicate
 "Absolute Category Rating" pages survived all dedup layers. Root cause:
 the embedding-cosine merge in :meth:`BaseCompiler.merge_duplicate_nodes`
 silently returned input unchanged when the embedding provider failed,
@@ -92,7 +92,7 @@ class TestMergeByConceptKey:
 
 
 class TestUpsertNodeHardensSourceChunks:
-    """Regression: p863 wiki had ``source_chunks=None`` on one duplicate node."""
+    """Regression: a wiki had ``source_chunks=None`` on one duplicate node."""
 
     def test_source_chunks_none_coerced_to_empty_list(self) -> None:
         node = WikiNode(

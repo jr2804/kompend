@@ -1,6 +1,6 @@
 """Tests for the destructive-fix gate and slug-mismatch fix.
 
-Regression: p863 wiki roundup (2026-09-10) — ``kompend attachments no-ingest
+Regression: a wiki roundup (2026-09-10) — ``kompend attachments no-ingest
 --all`` appeared to delete 248 attachment files. Root cause chain:
 
 1. ``OrphanAttachmentsRule.check()`` computed live source slugs from the

@@ -116,7 +116,7 @@ def test_dead_slug_directory_is_left_to_orphan_attachments(tmp_path: Path) -> No
 def test_rule_is_destructive_so_plain_fix_is_gated(tmp_path: Path) -> None:
     """The lint runner must skip it unless --fix-destructive is passed.
 
-    This is the guard from the p863 roundup: a destructive rule that ran on
+    This is the guard from a reference roundup: a destructive rule that ran on
     plain ``--fix`` emptied a vault's attachments once already.
     """
     _source(tmp_path)
@@ -136,7 +136,7 @@ def test_rule_is_destructive_so_plain_fix_is_gated(tmp_path: Path) -> None:
 def test_a_linked_file_whose_name_contains_a_parenthesis_survives(tmp_path: Path) -> None:
     """A figure name may contain ")" — the link must not be cut at the first one.
 
-    The p863 wiki links figures named
+    A reference wiki links figures named
     ``Perceptual_Objective_Listening_Quality_Assessment_(POLQA),_…__0b467ca03243dedc.jpg``;
     a link target read up to the first ")" resolves to nothing, so the file
     looks unreferenced and the destructive rule deletes a page's own figure.

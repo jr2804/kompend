@@ -1,6 +1,6 @@
 """Tests for the wikilink lookup index and broken-wikilinks severity.
 
-Regression: p863 wiki roundup (2026-09-10) showed 453 broken-wikilink
+Regression: a wiki roundup (2026-09-10) showed 453 broken-wikilink
 findings, most of which were intentional short-form aliases emitted by
 small models (e.g. ``[[P.863]]`` for the page titled
 ``POLQA (Perceptual Objective Listening Quality Analysis)``). The new

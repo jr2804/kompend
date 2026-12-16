@@ -988,7 +988,7 @@ class TestReplanAfterOverflow:
 class TestAdaptiveBatchSize:
     """A request the model cannot answer inside the timeout is a size signal.
 
-    The 15-hour pyvas run sent ~49 k-token batches to a 3.7B model with a
+    A 15-hour run sent ~49 k-token batches to a 3.7B model with a
     120 s timeout: every batch timed out, the size never changed, and 18 of 35
     batches were recorded as failures before extraction aborted. The remedy is
     the same as an overflow - send less - so the cap halves and the texts are

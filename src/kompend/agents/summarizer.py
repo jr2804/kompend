@@ -103,7 +103,7 @@ class DirectSummarizerAgent(SummarizerAgent):
     payload needs ``next_node()`` -> content -> ``summarize_node()``, and a
     model that peeks, or calls ``next_node`` with an argument, spends its
     request budget or its retries without recording anything. Measured on the
-    pyvas tree (Tiel-Coder-35B): 145 s and 411 characters of "recorded" prose
+    reference tree (a local 35B model): 145 s and 411 characters of "recorded" prose
     through the tools, 33 s and 679 characters of real summary without them.
     """
 
