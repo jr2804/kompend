@@ -37,6 +37,15 @@ A bare `(run 92c86cf7)` pointer beside an invariant is allowed - it is a
 reference, not a narrative. The story around it is not. Test docstrings say
 what the test pins, never what once went wrong.
 
+**Anecdotal paraphrase — banned.** "On <date>, <feature> was implemented
+because of a bug observed in project <name>" is useless to a reader and leaks
+details of private projects into a public repository. Before writing a comment
+ask: does this belong to git history? Is it an architectural decision (an ADR)?
+If it is an ADR, write it in `.agents/history/`; if it is history, it is already
+in the commit. Also never name a private project, vault path, customer or
+internal document id in code, tests, docs or commit messages (keep the
+invariant, drop the names).
+
 ## Antipatterns
 
 | Pattern | Verdict | Fix |
@@ -55,6 +64,7 @@ what the test pins, never what once went wrong.
 | `pip install` / `uv pip install` in code, docs or a comment | ❌ | `uv add` / `uv remove` / `uv lock` / `uv sync` — pip bypasses `uv.lock` (POLICIES, Boundaries) |
 | `pip install …` / `uv pip install …` in docs, scripts or a fix hint | ❌ | `uv add` / `uv lock` / `uv sync` — a pip install bypasses `uv.lock` (`POLICIES.md`, Boundaries) |
 | A dataclass default naming a module-level function or a class defined further down | ❌ | `field(default_factory=...)`, or define the name above its user — the sorter (`mise run format`) reorders the file, and the default then raises `NameError` at import (guard: `tests/unit/test_dataclass_defaults.py`) |
+| Anecdotal paraphrase in a comment, docstring or test docstring (`"on 2026-12-01, X was added because of a bug in project foo"`) | ❌ | Delete it: git history holds the when/why; a durable architectural decision goes to `.agents/history/` (ADR). Never name a private project, path or document id — that leaks internal work into a public repository |
 
 The first five are instances of the universal magic-number rule
 (see `POLICIES.md`); rows 6–9 are kompend-specific. Three of them are enforced:
