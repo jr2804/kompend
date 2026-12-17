@@ -16,6 +16,7 @@ from typing import Any, Final
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai_harness.step_persistence import SqliteStepStore, StepStore
 
+from kompend.agents.context import ContextCause, ContextOverflow, ContextPlan, ContextSizes, estimate_history_tokens
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure, record_unit_failure
 from kompend.agents.generation import AgenticGenerationAgent, make_agentic_generation_agent
 from kompend.agents.types import ResearchBudget, ToolGenerationDeps
@@ -25,12 +26,12 @@ from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.compilation.flows.assembly import (
     merge_similar_concepts,
 )
-from kompend.compilation.flows.extraction.prompt import _estimate_history_tokens
 from kompend.compilation.flows.generation.budget import (
     _MAX_CONTEXT_CLAMPS,
     _agentic_budget,
     _known_titles_windows,
 )
+from kompend.compilation.flows.generation.context import plan_generation_request
 from kompend.compilation.flows.generation.prompt import _categories_block, build_known_titles
 from kompend.compilation.flows.generation.segments import (
     _DEAD_REQUEST_KINDS,
@@ -413,9 +414,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
     loads source content via ``read_segment()`` tools, deciding batch size
     and coverage strategy itself.
 
-    Uses :class:`ConceptBroker` for server-side concept assignment and
-    ``Memory`` + ``SlidingWindowCompaction`` + ``ClampOversizedMessages``
-    as agent capabilities for cross-segment judgment.
+    Uses :class:`ConceptBroker` for server-side concept assignment and the
+    base context stack plus ``Memory`` and conversation search as agent
+    capabilities for cross-segment judgment.
 
     When *step_store* is set, every pass is persisted
     (``StepPersistence``) under the generation deps as the conversation id
@@ -724,29 +725,29 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         # the payload shrinks so payload + history stays inside usable, and a
         # segment that cannot shrink keeps the loud failure the error carries.
         _sizing_cpt = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
-        _priced_tokens, _resumed_history_tokens = _priced_request_tokens(content_block, resume_history, chars_per_token=_sizing_cpt)
-        if _resumed_history_tokens:
+        prepass = plan_generation_request(
+            unit_id=seg_id,
+            payload=content_block,
+            history=resume_history,
+            max_adaptations=max_splits,
+            budget=effective_budget,
+            chars_per_token=_sizing_cpt,
+        )
+        if prepass.history_tokens:
             logger.info(
                 "TwoPhase: agentic %s prices %d resumed history tokens against the segment budget",
                 seg_label,
-                _resumed_history_tokens,
+                prepass.history_tokens,
             )
-        segment_budget = effective_budget
-        try:
-            segment_budget.require(
-                _priced_tokens,
-                stage=f"Agentic generation for {seg_label}",
-            )
-        except LLMOutputError as exc:
+        if prepass.cause is not None:
             # Pre-pass split: a resumed transcript can push an otherwise
             # fittable segment over the window, and no pass ran yet to
             # overflow into the Loop-1 path. Split the segment the same way
             # a mid-pass overflow would — the halves carry fresh transcript
             # prefixes, so they run without the oversized thread. A segment
             # that cannot split keeps the loud failure the error carries.
-            if not _resumed_history_tokens:
-                raise
-            record_unit_failure(stage=f"Agentic generation for {seg_label}", unit=seg_id, exc=exc)
+            overflow = _prepass_overflow(seg_label, seg_id, prepass, resume_history)
+            record_unit_failure(stage=f"Agentic generation for {seg_label}", unit=seg_id, exc=overflow)
             outcome = _shrink_and_requeue(
                 broker,
                 coverage,
@@ -757,12 +758,16 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 seg_titles=seg_titles,
                 max_splits=max_splits,
                 kind=AgentFailureKind.CONTEXT_OVERFLOW,
-                err=str(exc),
-                cause=getattr(exc, "cause", None),
+                err=str(overflow),
+                cause=prepass.cause,
+                sizes=overflow.sizes,
+                budget=effective_budget,
+                chars_per_token=_sizing_cpt,
+                prepass=True,
             )
             if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
                 continue
-            raise
+            raise overflow
         # The debug hint of the pass that ended the segment. A reset or split
         # breaks out before the assignment below, so it must exist up front.
         debug_file = None
@@ -816,6 +821,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     kind=AgentFailureKind.CONTEXT_OVERFLOW,
                     err=str(exc),
                     cause=getattr(exc, "cause", None),
+                    sizes=getattr(exc, "sizes", None),
+                    budget=effective_budget,
+                    chars_per_token=_sizing_cpt,
                 )
                 if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
                     last_verdict = "reset" if outcome is ShrinkOutcome.RESET else "split"
@@ -863,6 +871,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     kind=kind,
                     err=str(exc),
                     cause=getattr(exc, "cause", None),
+                    sizes=getattr(exc, "sizes", None),
+                    budget=effective_budget,
+                    chars_per_token=_sizing_cpt,
                 )
                 if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
                     last_verdict = "reset" if outcome is ShrinkOutcome.RESET else "split"
@@ -918,6 +929,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     kind=kind,
                     err=str(exc),
                     cause=getattr(exc, "cause", None),
+                    sizes=getattr(exc, "sizes", None),
+                    budget=effective_budget,
+                    chars_per_token=_sizing_cpt,
                 )
                 if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
                     last_verdict = "reset" if outcome is ShrinkOutcome.RESET else "split"
@@ -1298,6 +1312,42 @@ def _research_budget(compiler: TwoPhaseRuntime, agent: AgenticGenerationAgent, d
     )
 
 
+def _prepass_overflow(
+    seg_label: str,
+    unit_id: str,
+    plan: ContextPlan,
+    history: list[ModelMessage] | None,
+) -> ContextOverflow:
+    """Turn a refused pre-pass plan into the typed overflow the agent raises."""
+    sizes = ContextSizes(
+        window=plan.budget.window.max_input,
+        total=plan.priced_tokens,
+        pinned=plan.pinned_tokens,
+        history=max(0, plan.history_tokens - plan.pinned_tokens),
+        payload=plan.payload_tokens,
+        largest=max(plan.largest_message, plan.payload_tokens),
+        message_count=len(history or []),
+    )
+    reserved = ", ".join(f"{name}={value}" for name, value in sorted(plan.budget.reserved.items()))
+    message = (
+        f"Agentic generation for {seg_label}: request of {plan.priced_tokens} tokens "
+        f"(content {plan.payload_tokens}, history {plan.history_tokens}) does not fit the "
+        f"{plan.budget.window.max_input}-token context window "
+        f"(answer reserve {plan.budget.answer_reserve}, safety margin {plan.budget.safety}, "
+        f"usable {plan.budget.available_tokens} tokens"
+        + (f", reserved {reserved}" if reserved else "")
+        + f", content budget {plan.content_tokens} tokens). Content is never cropped: "
+        "shrink the reserved payloads or raise compile.llm.context_window."
+    )
+    return ContextOverflow(
+        message,
+        cause=plan.cause or ContextCause.PAYLOAD,
+        sizes=sizes,
+        agent_name="AgenticGenerationAgent",
+        unit_id=unit_id,
+    )
+
+
 def _priced_request_tokens(
     content_block: str,
     history: list[ModelMessage] | None,
@@ -1311,7 +1361,7 @@ def _priced_request_tokens(
     history estimator, never a second one. Returns the priced total and the
     history share, so the caller can name the priced thread in the log.
     """
-    history_tokens = _estimate_history_tokens(history or [], chars_per_token=chars_per_token)
+    history_tokens = estimate_history_tokens(history or [], chars_per_token=chars_per_token)
     return chars_to_tokens(len(content_block), chars_per_token=chars_per_token) + history_tokens, history_tokens
 
 

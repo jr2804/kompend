@@ -10,11 +10,12 @@ import dataclasses
 from collections import defaultdict, deque
 from typing import Final, NamedTuple
 
-from kompend.agents.context.report import ContextCause
+from kompend.agents.context import ContextAction, ContextCause, ContextSizes, ContextStalled
 from kompend.agents.decision import decide_error_action, decide_unit_adaptation
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
 from kompend.compilation.adaptation import AdaptationSignal, ShrinkOutcome, plan_adaptation, split_concepts, split_unit
 from kompend.compilation.concept_broker import ConceptBroker
+from kompend.compilation.flows.generation.context import adapt_generation_context
 from kompend.compilation.two_phase import TwoPhaseRuntime, segment_sources, tokens_to_chars
 from kompend.core.models import ResolvedChunk
 from kompend.core.models.enums import ExtractionField
@@ -22,7 +23,7 @@ from kompend.core.paths import safe_stem
 from kompend.core.text.matching import best_match, cosine
 from kompend.core.utils.exceptions import LLMOutputError
 from kompend.llm.decision import DecisionState, ErrorAction, ErrorDecision
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for
+from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget, calibrated_density_for
 from kompend.logging import get_logger
 from kompend.rag.embedding_pydantic import make_provider
 
@@ -252,6 +253,10 @@ def _shrink_and_requeue(
     kind: AgentFailureKind,
     err: str,
     cause: ContextCause | None = None,
+    sizes: ContextSizes | None = None,
+    budget: RequestBudget | None = None,
+    chars_per_token: float | None = None,
+    prepass: bool = False,
 ) -> ShrinkOutcome:
     """Shrink a failed unit: Loop 1 decides, Loop 2 gets the ambiguous rest.
 
@@ -297,40 +302,52 @@ def _shrink_and_requeue(
             err=err,
         )
 
-    if cause in (ContextCause.PINNED, ContextCause.FIXED_OVERHEAD):
+    if cause is not None:
+        payload = "\n\n".join(f"### {label}\n{content}" for label, content in unit.segment)
+        try:
+            outcome = adapt_generation_context(
+                unit_id=unit.seg_id,
+                payload=payload,
+                cause=cause,
+                sizes=sizes,
+                attempt=unit.depth,
+                max_adaptations=max_splits,
+                budget=budget,
+                chars_per_token=chars_per_token or DEFAULT_CHARS_PER_TOKEN,
+                prepass=prepass,
+            )
+        except ContextStalled:
+            logger.warning(
+                "TwoPhase: agentic %s cannot shrink (%s) — not splitting; the caller decides the failure.",
+                unit.label,
+                cause.value,
+            )
+            return ShrinkOutcome.DECLINED
+        if outcome.action is ContextAction.RESET:
+            return _reset_and_requeue(
+                broker,
+                coverage,
+                pending,
+                unit,
+                seg_titles=seg_titles,
+                err=err,
+                start_remaining=start_remaining,
+            )
+        if outcome.action is ContextAction.SPLIT:
+            return _enqueue_split(
+                broker,
+                pending,
+                unit,
+                unfinished=unfinished,
+                err=err,
+                reason=f"{unit.seg_id}: {cause.value} — halving",
+            )
         logger.warning(
             "TwoPhase: agentic %s cannot shrink (%s) — not splitting; the caller decides the failure.",
             unit.label,
             cause.value,
         )
         return ShrinkOutcome.DECLINED
-
-    if cause in (ContextCause.HISTORY, ContextCause.TOOL_ROUND) and unit.depth < max_splits:
-        # A history overflow is not fixed by a smaller payload: the same
-        # conversation would fill again. Re-queue the unit with a fresh
-        # transcript prefix; the segment content and concept pool stay.
-        # Concepts fetched in the aborted pass are marked consumed; put
-        # them back so the fresh pass can page them instead of losing work.
-        stranded = [c for c in broker.consumed(unit.seg_id) if not coverage.covered(str(c.get(ExtractionField.NAME, "")), seg_titles)]
-        if stranded:
-            broker.requeue(unit.seg_id, stranded)
-        pending.appendleft(
-            _SegmentUnit(
-                label=f"{unit.label} (reset)",
-                seg_id=unit.seg_id,
-                segment=unit.segment,
-                run_prefix=f"{unit.run_prefix}/rs{unit.depth + 1}" if unit.run_prefix else None,
-                seg_idx=unit.seg_idx,
-                depth=unit.depth + 1,
-            )
-        )
-        logger.warning(
-            "TwoPhase: agentic %s history overflow (%s) — conversation reset; re-queued (%d concepts).",
-            unit.label,
-            err,
-            start_remaining,
-        )
-        return ShrinkOutcome.RESET
 
     return _split_by_adaptation(
         compiler,
@@ -342,6 +359,42 @@ def _shrink_and_requeue(
         max_splits=max_splits,
         err=err,
     )
+
+
+def _reset_and_requeue(
+    broker: ConceptBroker,
+    coverage: _CoverageCredit,
+    pending: deque[_SegmentUnit],
+    unit: _SegmentUnit,
+    *,
+    seg_titles: set[str],
+    err: str,
+    start_remaining: int,
+) -> ShrinkOutcome:
+    """Re-queue the same unit under a fresh transcript prefix."""
+    # A history overflow is not fixed by a smaller payload: the same
+    # conversation would fill again. Concepts fetched in the aborted pass
+    # are marked consumed; put them back so the fresh pass can page them.
+    stranded = [c for c in broker.consumed(unit.seg_id) if not coverage.covered(str(c.get(ExtractionField.NAME, "")), seg_titles)]
+    if stranded:
+        broker.requeue(unit.seg_id, stranded)
+    pending.appendleft(
+        _SegmentUnit(
+            label=f"{unit.label} (reset)",
+            seg_id=unit.seg_id,
+            segment=unit.segment,
+            run_prefix=f"{unit.run_prefix}/rs{unit.depth + 1}" if unit.run_prefix else None,
+            seg_idx=unit.seg_idx,
+            depth=unit.depth + 1,
+        )
+    )
+    logger.warning(
+        "TwoPhase: agentic %s history overflow (%s) — conversation reset; re-queued (%d concepts).",
+        unit.label,
+        err,
+        start_remaining,
+    )
+    return ShrinkOutcome.RESET
 
 
 def _split_by_adaptation(
@@ -377,6 +430,26 @@ def _split_by_adaptation(
         if not decision.shrink:
             return ShrinkOutcome.DECLINED
         reason = f"{unit.seg_id}: decision model overrode the decline — halving"
+    return _enqueue_split(
+        broker,
+        pending,
+        unit,
+        unfinished=unfinished,
+        err=err,
+        reason=reason,
+    )
+
+
+def _enqueue_split(
+    broker: ConceptBroker,
+    pending: deque[_SegmentUnit],
+    unit: _SegmentUnit,
+    *,
+    unfinished: list[dict[str, object]],
+    err: str,
+    reason: str,
+) -> ShrinkOutcome:
+    """Split the unit's text and concepts and queue the two halves."""
     halves = split_unit(unit.segment, unfinished)
     if halves is None:
         return ShrinkOutcome.DECLINED

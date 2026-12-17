@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import kompend.compilation.flows.generation.segments as segments_module
-from kompend.agents.context.report import ContextCause
+from kompend.agents.context import ContextCause, ContextSizes, ContextStalled
 from kompend.agents.failure import AgentFailureKind, EmptyAnswerError
 from kompend.compilation.adaptation import (
     AdaptationSignal,
@@ -29,6 +29,7 @@ from kompend.compilation.adaptation import (
 )
 from kompend.compilation.concept_broker import ConceptBroker
 from kompend.compilation.flows.generation import _consult_loop2, _SegmentUnit, generate_all_pages_agentic
+from kompend.compilation.flows.generation.context import adapt_generation_context
 from kompend.compilation.schema import GenerationOutput, GenerationPage
 from kompend.compilation.two_phase import TwoPhaseCompiler
 from kompend.core.config import EmbeddingConfig, LLMConfig
@@ -96,6 +97,160 @@ class TestHistoryOverflow:
 
         assert outcome is ShrinkOutcome.RESET
         assert broker.remaining(seg_id) == len(CONCEPTS)
+
+
+class TestGovernedOverflow:
+    """Cause-aware generation adaptation is decided by the context governor."""
+
+    def test_a_tool_round_overflow_resets_the_conversation(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix="prefix", seg_idx=0, depth=0)
+        sizes = ContextSizes(
+            window=64_000,
+            total=40_000,
+            pinned=0,
+            history=20_000,
+            payload=20_000,
+            largest=20_000,
+            message_count=4,
+            payload_is_tool=True,
+        )
+
+        outcome = segments_module._shrink_and_requeue(
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            pending,
+            unit,
+            start_remaining=2,
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.CONTEXT_OVERFLOW,
+            err="tool round overflow",
+            cause=ContextCause.TOOL_ROUND,
+            sizes=sizes,
+        )
+
+        assert outcome is ShrinkOutcome.RESET
+        assert len(pending) == 1
+        assert pending[0].seg_id == unit.seg_id
+        assert pending[0].run_prefix != unit.run_prefix
+        assert pending[0].depth == 1
+
+    def test_a_pinned_overflow_is_declined(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix="prefix", seg_idx=0, depth=0)
+        sizes = ContextSizes(
+            window=64_000,
+            total=70_000,
+            pinned=65_000,
+            history=0,
+            payload=5_000,
+            largest=65_000,
+            message_count=2,
+        )
+
+        outcome = segments_module._shrink_and_requeue(
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            pending,
+            unit,
+            start_remaining=2,
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.CONTEXT_OVERFLOW,
+            err="pinned overflow",
+            cause=ContextCause.PINNED,
+            sizes=sizes,
+        )
+
+        assert outcome is ShrinkOutcome.DECLINED
+        assert not pending
+
+    def test_a_payload_overflow_splits_the_segment(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(
+            label="seg",
+            seg_id="seg_0",
+            segment=[("a", "x" * 1_000 + "y" * 1_000)],
+            run_prefix="prefix",
+            seg_idx=0,
+            depth=0,
+        )
+        broker = ConceptBroker(list(CONCEPTS), num_callers=1)
+
+        outcome = segments_module._shrink_and_requeue(
+            broker,
+            MagicMock(),
+            MagicMock(),
+            pending,
+            unit,
+            start_remaining=len(CONCEPTS),
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.CONTEXT_OVERFLOW,
+            err="payload overflow",
+            cause=ContextCause.PAYLOAD,
+            sizes=None,
+        )
+
+        assert outcome is ShrinkOutcome.SPLIT
+        assert len(pending) == 2
+        assert all(child.depth == 1 for child in pending)
+        assert pending[0].segment != pending[1].segment
+
+    def test_a_fixed_overhead_overflow_is_declined(self) -> None:
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "text")], run_prefix="prefix", seg_idx=0, depth=0)
+
+        outcome = segments_module._shrink_and_requeue(
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            pending,
+            unit,
+            start_remaining=2,
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.CONTEXT_OVERFLOW,
+            err="fixed overhead overflow",
+            cause=ContextCause.FIXED_OVERHEAD,
+            sizes=None,
+        )
+
+        assert outcome is ShrinkOutcome.DECLINED
+        assert not pending
+
+    def test_spent_adaptations_raise_stalled_and_decline_the_segment(self) -> None:
+        with pytest.raises(ContextStalled, match="adaptations spent"):
+            adapt_generation_context(
+                unit_id="seg_0",
+                payload="p" * 4_000,
+                cause=ContextCause.PAYLOAD,
+                sizes=None,
+                attempt=2,
+                max_adaptations=2,
+            )
+        pending: deque[Any] = deque()
+        unit = _SegmentUnit(label="seg", seg_id="seg_0", segment=[("a", "x" * 2_000)], run_prefix="prefix", seg_idx=0, depth=2)
+        broker = ConceptBroker(list(CONCEPTS), num_callers=1)
+        outcome = segments_module._shrink_and_requeue(
+            broker,
+            MagicMock(),
+            MagicMock(),
+            pending,
+            unit,
+            start_remaining=len(CONCEPTS),
+            seg_titles=set(),
+            max_splits=2,
+            kind=AgentFailureKind.CONTEXT_OVERFLOW,
+            err="payload overflow",
+            cause=ContextCause.PAYLOAD,
+            sizes=None,
+        )
+        assert outcome is ShrinkOutcome.DECLINED
+        assert not pending
 
 
 class TestRequestBudgetContinuation:
