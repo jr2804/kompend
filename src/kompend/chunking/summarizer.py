@@ -37,6 +37,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Final, Protocol
 
+from kompend.agents.context import ContextContract, ContextGovernor, ContextShape
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
 from kompend.agents.summarizer import DirectSummarizerAgent, SummarizerAgent
 from kompend.agents.types import SummarizerDeps, SummaryNode
@@ -52,7 +53,7 @@ from kompend.core.text.windows import split_text_windows
 from kompend.core.types import ReasonCode, StageOutcome
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.overflow import stated_context_size
-from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget
+from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN
 from kompend.logging import get_logger
 
 _CACHE_LAYER = "summary"
@@ -180,10 +181,10 @@ class SummarizerSessionPolicy:
         recovery_sessions: Consecutive successful sessions that restore one
             step of a halved batch limit. ``0`` keeps the halved limit.
         payload_chars: Characters of node content one session payload may
-            carry. It is derived from the model's window
-            (``ContextWindow.input_budget``), not from a configured ceiling:
-            windows beyond it stay pending and are asked in the next session,
-            so nothing is dropped.
+            carry. It is derived from the model's window through the
+            governed session budget, not from a configured ceiling: windows
+            beyond it stay pending and are asked in the next session, so
+            nothing is dropped.
     """
 
     batch_size: int
@@ -1533,11 +1534,12 @@ def _content_chars_for_window(tokens: int) -> int:
     sized, exactly as they do for the configured window. Converting the
     stated number straight to characters keeps the request that just failed
     at the same size (a 4096-token window would be given a 10 240-character
-    payload with no room to answer), so the same arithmetic as
-    :class:`RequestBudget` is applied to the learned window instead.
+    payload with no room to answer), so the governed budget arithmetic is
+    applied to the learned window instead.
     """
     window = ContextWindow(max_input=max(1, tokens), max_output=max(1, tokens), source=ContextSource.SERVER)
-    return RequestBudget(window=window).content_chars(DEFAULT_CHARS_PER_TOKEN)
+    contract = ContextContract(stage="summarizer:window", shape=ContextShape.WINDOWED, window=window)
+    return ContextGovernor().budget_for(contract).content_chars(DEFAULT_CHARS_PER_TOKEN)
 
 
 def _is_oversize_payload(exc: BaseException) -> bool:

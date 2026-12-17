@@ -62,7 +62,7 @@ each model's auto-detected context window. Atomic elements are never split.
   summaries; window ids carry a ``#wN`` suffix, a single-window node keeps its
   plain id.
 - An agentic payload carries at most ``SummarizerSessionPolicy.payload_chars``
-  characters of node content (from ``ContextWindow.input_budget``). Windows that
+  characters of node content (from the governed session budget). Windows that
   do not fit stay pending, so the next session asks them - the bound splits a
   request, it never drops a window.
 - A derived window (``compile.budget.summary_window_chars = 0``) is half the

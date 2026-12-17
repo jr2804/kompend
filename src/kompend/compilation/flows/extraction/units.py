@@ -12,7 +12,12 @@ from typing import Final
 
 from pydantic_ai.messages import ModelMessage
 
-from kompend.agents.context import ContextContract, ContextGovernor, ContextShape, ContextUnit
+from kompend.agents.context import (
+    ContextContract,
+    ContextGovernor,
+    ContextShape,
+    estimate_history_tokens,
+)
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.extraction import ExtractionAgent
 from kompend.agents.extraction_reduce import ExtractionReduceAgent
@@ -26,7 +31,6 @@ from kompend.agents.failure import (
 )
 from kompend.compilation.flows.extraction.prompt import (
     _compact_history_inplace,
-    _estimate_history_tokens,
     _synthetic_history_response,
 )
 from kompend.compilation.schema import ExtractionOutput
@@ -43,7 +47,7 @@ from kompend.core.text.windows import split_text_windows
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
 from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.format import encode_payload
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for
+from kompend.llm.request_budget import calibrated_density_for
 from kompend.logging import get_logger
 
 #: Failure kinds that say "this request was too much to answer", not "this
@@ -609,7 +613,7 @@ def _append_digest(
     """
     digest = _synthetic_history_response(extraction)
     allowance = _digest_thread_tokens(compiler)
-    if _estimate_history_tokens([digest], chars_per_token=chars_per_token) > allowance:
+    if estimate_history_tokens([digest], chars_per_token=chars_per_token) > allowance:
         logger.debug(
             "TwoPhase: digest for '%s' exceeds its %d-token allowance - dropping the digest, not cropping it",
             extraction.source,
@@ -632,12 +636,16 @@ def _digest_thread_tokens(compiler: TwoPhaseRuntime) -> int:
     105 745 chars as the thread grew). No absolute token count decides it: a
     larger window gets a larger thread.
     """
-    budget = RequestBudget(
+    contract = ContextContract(
+        stage="extraction:digest",
+        shape=ContextShape.SESSION,
         window=compiler._context_window,
         reserved={"system": compiler._extract_system_tokens},
         utilization=compiler._config.llm.request_utilization,
     )
-    return min(compiler._context_window.history_budget, max(0, budget.available_tokens - budget.content_tokens))
+    budget = ContextGovernor().budget_for(contract)
+    context_history_tokens = max(1, budget.history_target)
+    return min(context_history_tokens, max(0, budget.available_tokens - budget.content_tokens))
 
 
 def _extract_payload_budget(compiler: TwoPhaseRuntime) -> int:
@@ -690,9 +698,9 @@ def _extract_window_chars(compiler: TwoPhaseRuntime) -> int:
         reserved={"system": compiler._extract_system_tokens},
         utilization=compiler._config.llm.request_utilization,
     )
-    plan = ContextGovernor().plan(ContextUnit(stage="extraction:batch", unit_id="batch", payload=""), contract)
-    logger.info("TwoPhase: extract budget (%s)", plan.budget.report())
-    return plan.budget.content_chars(_runtime_density(compiler))
+    budget = ContextGovernor().budget_for(contract)
+    logger.info("TwoPhase: extract budget (%s)", budget.report())
+    return budget.content_chars(_runtime_density(compiler))
 
 
 def _runtime_density(compiler: TwoPhaseRuntime) -> float:

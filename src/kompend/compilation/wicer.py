@@ -22,7 +22,7 @@ from enum import StrEnum
 from itertools import count
 from typing import Any, Final, cast
 
-from kompend.agents.context import ContextContract, ContextGovernor, ContextShape, ContextUnit
+from kompend.agents.context import ContextContract, ContextGovernor, ContextShape
 from kompend.agents.deps import WicerDiagnoseDeps, WicerEvaluateDeps, WicerProbeDeps
 from kompend.agents.failure import classify_agent_failure
 from kompend.agents.wicer import WicerDiagnoseAgent, WicerEvaluateAgent, WicerProbeAgent
@@ -223,17 +223,14 @@ class WiCERCompiler(BaseCompiler):
         )
         if cw is not None:
             self._context_window: ContextWindow | None = cw
-            probe_plan = ContextGovernor().plan(
-                ContextUnit(stage="wicer:probe", unit_id="probe", payload=""),
-                ContextContract(
-                    stage="wicer:probe",
-                    shape=ContextShape.SINGLE,
-                    window=cw,
-                    reserved={"prompt": _WICER_PROMPT_RESERVE_TOKENS},
-                    utilization=_WICER_CONTEXT_UTILIZATION,
-                ),
+            probe_contract = ContextContract(
+                stage="wicer:probe",
+                shape=ContextShape.SINGLE,
+                window=cw,
+                reserved={"prompt": _WICER_PROMPT_RESERVE_TOKENS},
+                utilization=_WICER_CONTEXT_UTILIZATION,
             )
-            self._probe_budget: RequestBudget | None = probe_plan.budget
+            self._probe_budget: RequestBudget | None = ContextGovernor().budget_for(probe_contract)
             logger.info("WiCER: probe budget (%s)", self._probe_budget.report())
         else:
             self._context_window = None

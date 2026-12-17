@@ -31,7 +31,7 @@ from typing import Final, Protocol
 
 from pydantic_ai.messages import ModelMessage
 
-from kompend.agents.context import ContextContract, ContextGovernor, ContextShape, ContextUnit
+from kompend.agents.context import ContextContract, ContextGovernor, ContextShape
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.failure import UnitFailureLog
 from kompend.agents.reference_extraction import ReferenceExtractionAgent
@@ -53,7 +53,7 @@ from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
 from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import discover_context_window
-from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, RequestBudget, calibrated_density_for, chars_to_tokens
+from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
 #: System-prompt template of the reference extraction agent. Its rendered
@@ -372,11 +372,14 @@ def _navigation_material_chars(compiler: TwoPhaseRuntime) -> int:
         compiler._usage_tracker,
         model,
     )
-    budget = RequestBudget(
+    contract = ContextContract(
+        stage="references:navigation",
+        shape=ContextShape.SINGLE,
         window=cw,
         reserved={"system": _navigation_system_tokens(chars_per_token)},
+        chars_per_token=chars_per_token,
     )
-    return budget.content_chars(chars_per_token)
+    return ContextGovernor().budget_for(contract).content_chars(chars_per_token)
 
 
 @functools.lru_cache(maxsize=1)
@@ -458,8 +461,7 @@ def _reference_char_budget(compiler: TwoPhaseRuntime) -> int:
         reserved={"system": sys_tokens},
         answer_tokens=out_tokens,
     )
-    plan = ContextGovernor().plan(ContextUnit(stage="references", unit_id="window", payload=""), contract)
-    budget = plan.budget
+    budget = ContextGovernor().budget_for(contract)
     context_chars = budget.content_chars(chars_per_token)
     output_chars = tokens_to_chars(
         max(1, int(out_tokens / _REFERENCE_JSON_EXPANSION)),

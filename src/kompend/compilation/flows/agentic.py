@@ -34,6 +34,7 @@ from typing import Final, Protocol
 from pydantic_ai import Tool
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart
 
+from kompend.agents.context import ContextContract, ContextGovernor, ContextShape
 from kompend.agents.deps import MemoryConsolidationDeps, PipelineAgentDeps
 from kompend.agents.extraction import ExtractionAgent
 from kompend.agents.failure import UnitFailure, is_retry_pointless, record_unit_failure
@@ -46,7 +47,7 @@ from kompend.core.models.enums import CacheDeps
 from kompend.core.text.windows import split_text_windows
 from kompend.llm.context_window import ContextWindow
 from kompend.llm.overflow import is_context_overflow, stated_context_size
-from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens
+from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 
 #: System part that announces the asset-lookup tools. Module-level so the
 #: budget math and the injected message can never drift apart.
@@ -402,13 +403,7 @@ def _digest_budget_tokens(
     The arithmetic lives in :class:`~kompend.llm.request_budget.RequestBudget`,
     so this stage cannot drift from the batch path on what the window pays for.
     """
-    budget = RequestBudget(
-        window=context_window,
-        reserved={
-            "static": static_tokens,
-            "section": chars_to_tokens(len(section_text), chars_per_token=chars_per_token),
-        },
-    )
+    budget = ContextGovernor().budget_for(_digest_contract(context_window, static_tokens, section_text, chars_per_token))
     # Signed: a negative budget means the section itself does not fit the
     # window, which the caller reports as "no room for prior-section context".
     return budget.available_tokens
@@ -422,13 +417,25 @@ def _digest_budget_report(
     chars_per_token: float,
 ) -> str:
     """One-line description of the digest budget, in the shared report shape."""
-    return RequestBudget(
+    return ContextGovernor().budget_for(_digest_contract(context_window, static_tokens, section_text, chars_per_token)).report()
+
+
+def _digest_contract(
+    context_window: ContextWindow,
+    static_tokens: int,
+    section_text: str,
+    chars_per_token: float,
+) -> ContextContract:
+    return ContextContract(
+        stage="extraction:agentic:digest",
+        shape=ContextShape.WINDOWED,
         window=context_window,
         reserved={
             "static": static_tokens,
             "section": chars_to_tokens(len(section_text), chars_per_token=chars_per_token),
         },
-    ).report()
+        chars_per_token=chars_per_token,
+    )
 
 
 def _section_agents(
@@ -488,7 +495,14 @@ def _replan_section(
     # What the section itself may carry: the window minus the answer reserve,
     # the safety margin and the static system prompt (the digest is re-sized
     # against the same window on the next pass).
-    budget = RequestBudget(window=compiler._context_window, reserved={"static": static_tokens})
+    contract = ContextContract(
+        stage="extraction:agentic:replan",
+        shape=ContextShape.WINDOWED,
+        window=compiler._context_window,
+        reserved={"static": static_tokens},
+        chars_per_token=chars_per_token,
+    )
+    budget = ContextGovernor().budget_for(contract)
     windows = split_text_windows(section_text, budget.content_chars(chars_per_token))
     return windows if len(windows) > 1 else None
 
