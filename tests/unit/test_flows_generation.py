@@ -26,11 +26,10 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord, SqliteStepStore
 
-from kompend.agents.context import ContextCause, ContextOverflow, ContextSizes
+from kompend.agents.context import ContextCause, ContextOverflow, ContextSizes, estimate_history_tokens
 from kompend.agents.failure import EmptyAnswerError
 from kompend.agents.types import ResearchBudget, ToolGenerationDeps
 from kompend.compilation import GraphCompiler
-from kompend.compilation.flows.extraction.prompt import _estimate_history_tokens
 from kompend.compilation.flows.generation import flow as gen_flow
 from kompend.compilation.flows.generation import prepare_concepts
 from kompend.compilation.flows.generation.flow import generate_all_pages_agentic
@@ -659,7 +658,7 @@ class TestResumedHistoryPricing:
             ModelResponse(parts=[TextPart(content="a" * 20_000)]),
         ]
         total, history_tokens = gen_flow._priced_request_tokens("x" * 1000, history, chars_per_token=2.5)
-        assert history_tokens == _estimate_history_tokens(history, chars_per_token=2.5) > 0
+        assert history_tokens == estimate_history_tokens(history, chars_per_token=2.5) > 0
         assert total == chars_to_tokens(1000, chars_per_token=2.5) + history_tokens
 
     def test_over_thread_segment_splits_before_the_first_pass(self, tmp_path: Path) -> None:

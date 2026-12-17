@@ -6,7 +6,7 @@
   budgeting, overflow re-planning, the per-unit call with its retry
   policy, and merge/reduce of per-unit extractions
 - :mod:`prompt` — threaded-context assembly for the incremental path:
-  history token estimation, in-place compaction, synthetic responses
+  in-place compaction and synthetic responses over the shared history estimator
 """
 
 from kompend.compilation.flows.extraction.flow import (
@@ -16,7 +16,6 @@ from kompend.compilation.flows.extraction.flow import (
 )
 from kompend.compilation.flows.extraction.prompt import (
     _compact_history_inplace,
-    _estimate_history_tokens,
     _synthetic_history_response,
 )
 from kompend.compilation.flows.extraction.units import (
@@ -30,7 +29,6 @@ from kompend.compilation.flows.extraction.units import (
 
 __all__ = [
     "_compact_history_inplace",
-    "_estimate_history_tokens",
     "_extract_char_budget",
     "_source_progress",
     "_synthetic_history_response",

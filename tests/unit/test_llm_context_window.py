@@ -296,10 +296,6 @@ class TestAnswerReserve:
         cw = ContextWindow(max_input=600, max_output=600, source=ContextSource.OLLAMA)
         assert cw.input_budget(10_000) >= 1
 
-    def test_history_budget_is_twice_the_reserve(self) -> None:
-        cw = ContextWindow(max_input=32_768, max_output=32_768, source=ContextSource.OLLAMA)
-        assert cw.history_budget == 2 * cw.answer_reserve
-
 
 class TestServedWindow:
     """A configured window above the server's slot stops the run.

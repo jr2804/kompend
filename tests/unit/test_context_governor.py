@@ -20,6 +20,7 @@ from kompend.agents.context import (
     ContextContract,
     ContextGovernor,
     ContextShape,
+    ContextSizes,
     ContextStalled,
     ContextUnit,
 )
@@ -80,6 +81,70 @@ class TestPlan:
         plan = ContextGovernor().plan(_unit("small"), _contract(_window()))
 
         assert plan.cause is None
+
+
+class TestBudgetFor:
+    def test_budget_for_exposes_the_contract_budget(self) -> None:
+        window = _window(2_000)
+        contract = _contract(window, reserved={"system": 200}, utilization=0.5, next_turn_reserve=100)
+
+        budget = ContextGovernor().budget_for(contract)
+
+        assert budget.window is window
+        assert budget.reserved_total == 200
+        assert budget.next_turn_reserve == 100
+        assert budget.content_tokens == int((budget.available_tokens - 100) * 0.5)
+
+
+class TestPlanFromSizes:
+    def test_a_measured_request_plans_like_the_unit_it_came_from(self) -> None:
+        window = _window(2_000)
+        contract = _contract(window)
+        governor = ContextGovernor()
+        history = [_pinned("task " * 20), _tool_return("h" * 1_000)]
+        unit = _unit("p" * 100, history)
+        plan = governor.plan(unit, contract)
+        sizes = ContextSizes(
+            window=window.max_input,
+            total=plan.priced_tokens,
+            pinned=plan.pinned_tokens,
+            history=plan.history_tokens - plan.pinned_tokens,
+            payload=plan.payload_tokens,
+            largest=plan.largest_message,
+            message_count=len(history),
+        )
+
+        sized = governor.plan_from_sizes(contract, sizes)
+
+        assert sized.cause is plan.cause
+        assert sized.budget == plan.budget
+        assert sized.content_tokens == plan.content_tokens
+        assert sized.history_target == plan.history_target
+        assert sized.payload_tokens == plan.payload_tokens
+        assert sized.history_tokens == plan.history_tokens
+        assert sized.pinned_tokens == plan.pinned_tokens
+        assert sized.largest_message == plan.largest_message
+        assert sized.priced_tokens == plan.priced_tokens
+
+    def test_a_tool_round_check_counts_the_pinned_messages_in_the_total(self) -> None:
+        window = _window(2_000)
+        contract = _contract(window, next_turn_reserve=500)
+        sizes = ContextSizes(
+            window=window.max_input,
+            total=2_700,
+            pinned=1_000,
+            history=500,
+            payload=1_200,
+            largest=1_000,
+            message_count=3,
+            payload_is_tool=True,
+        )
+
+        plan = ContextGovernor().plan_from_sizes(contract, sizes)
+
+        assert plan.priced_tokens == 2_700
+        assert plan.history_tokens == 1_500
+        assert plan.cause is ContextCause.PAYLOAD
 
 
 class TestAdapt:

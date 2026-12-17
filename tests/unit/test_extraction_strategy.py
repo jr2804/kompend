@@ -20,10 +20,10 @@ from pydantic import ValidationError
 from pydantic_ai.exceptions import OutputTokenLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 
+from kompend.agents.context import estimate_history_tokens
 from kompend.agents.failure import EmptyAnswerError
 from kompend.compilation.flows.extraction import (
     _compact_history_inplace,
-    _estimate_history_tokens,
     _synthetic_history_response,
 )
 from kompend.compilation.flows.extraction import flow as ext_module
@@ -187,7 +187,7 @@ class TestHistoryCompaction:
         ]
         # 22 chars counted at the density floor (2.5): 8 tokens, never 5.
         # A request must not be sized by a ratio the guard would not accept.
-        assert _estimate_history_tokens(history, chars_per_token=4.0) == 8
+        assert estimate_history_tokens(history, chars_per_token=4.0) == 8
 
     def test_compact_drops_oldest_pair_until_under_budget(self) -> None:
 

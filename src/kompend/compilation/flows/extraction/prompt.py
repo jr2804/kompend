@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 
+from kompend.agents.context import estimate_history_tokens
 from kompend.compilation.two_phase import (
     Extraction,
 )
-from kompend.llm.request_budget import chars_to_tokens
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
 
 logger = get_logger(__name__)
@@ -27,40 +27,17 @@ def _compact_history_inplace(history: list[ModelMessage], max_tokens: int, *, ch
     """
     if not history:
         return
-    while _estimate_history_tokens(history, chars_per_token=chars_per_token) > max_tokens and len(history) > 2:
+    while estimate_history_tokens(history, chars_per_token=chars_per_token) > max_tokens and len(history) > 2:
         # Drop the oldest request or response. Remove two at a time when
         # possible to keep request/response pairing intact.
         drop_n = 2 if len(history) > 2 else 1
         del history[:drop_n]
-    if _estimate_history_tokens(history, chars_per_token=chars_per_token) > max_tokens and len(history) >= 2:
+    if estimate_history_tokens(history, chars_per_token=chars_per_token) > max_tokens and len(history) >= 2:
         logger.debug(
             "TwoPhase: history still over budget after compaction (%d tokens, %d messages) — keeping tail",
-            _estimate_history_tokens(history, chars_per_token=chars_per_token),
+            estimate_history_tokens(history, chars_per_token=chars_per_token),
             len(history),
         )
-
-
-def _estimate_history_tokens(history: list[ModelMessage], *, chars_per_token: float) -> int:
-    """Estimate total tokens across all messages in ``history``.
-
-    Walks every ``ModelRequest`` / ``ModelResponse`` and sums the string
-    length of each part's ``content`` field. Non-string parts (images,
-    tool calls) are ignored — they're rare in the extraction path.
-
-    The conversion uses the configured chars-per-token
-    (``compile.llm.default_chars_per_token``), the same heuristic the batch
-    budget is built from: measuring the history with a different ratio than
-    the one the window was sized with is how a compacted history still
-    overflows.
-    """
-    total = 0
-    for msg in history:
-        parts = getattr(msg, "parts", [])
-        for part in parts:
-            content = getattr(part, "content", None)
-            if isinstance(content, str):
-                total += chars_to_tokens(len(content), chars_per_token=chars_per_token)
-    return total
 
 
 def _synthetic_history_response(extraction: Extraction) -> ModelResponse:

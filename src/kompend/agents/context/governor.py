@@ -27,6 +27,7 @@ from kompend.agents.context.report import (
     ContextCause,
     ContextOutcome,
     ContextReport,
+    ContextSizes,
     ContextStalled,
 )
 from kompend.llm.request_budget import RequestBudget, chars_to_tokens
@@ -57,7 +58,7 @@ class ContextGovernor:
 
     def plan(self, unit: ContextUnit, contract: ContextContract) -> ContextPlan:
         """Price *unit* against *contract* and name the cause when over."""
-        budget = self._budget(contract)
+        budget = self.budget_for(contract)
         history = list(unit.history or ())
         tokenizer = self._tokenizer(contract)
         counts = estimate_message_tokens(history, tokenizer) if history else []
@@ -86,6 +87,41 @@ class ContextGovernor:
             pinned_tokens=pinned_tokens,
             largest_message=max(counts, default=0),
             priced_tokens=priced,
+            cause=cause,
+        )
+
+    def plan_from_sizes(self, contract: ContextContract, sizes: ContextSizes) -> ContextPlan:
+        """Price a measured request *sizes* against *contract*.
+
+        Stages that receive a :class:`ContextSizes` from a refused request
+        (the agent fit gate) build the same plan :meth:`plan` would build,
+        sharing its budget and cause rules instead of re-deriving them.
+        *sizes.history* excludes the pinned messages, while a planned history
+        includes them, so the plan reports the two together.
+        """
+        budget = self.budget_for(contract)
+        history = sizes.history + sizes.pinned
+        content = budget.content_tokens
+        target = budget.history_target
+        cause = self._cause(
+            budget=budget,
+            contract=contract,
+            pinned=sizes.pinned,
+            history=history,
+            payload=sizes.payload,
+            priced=sizes.total,
+            content=content,
+            target=target,
+        )
+        return ContextPlan(
+            budget=budget,
+            content_tokens=content,
+            history_target=target,
+            payload_tokens=sizes.payload,
+            history_tokens=history,
+            pinned_tokens=sizes.pinned,
+            largest_message=sizes.largest,
+            priced_tokens=sizes.total,
             cause=cause,
         )
 
@@ -135,6 +171,20 @@ class ContextGovernor:
             report.cause or "fits",
             f" ({report.action.value})" if report.action else "",
             extra=report.as_extra(),
+        )
+
+    # -- accounting ------------------------------------------------------
+
+    @staticmethod
+    def budget_for(contract: ContextContract) -> RequestBudget:
+        """The request budget *contract* declares, shared with every planner."""
+        return RequestBudget(
+            window=contract.window,
+            reserved=contract.reserved,
+            answer_tokens=contract.answer_tokens,
+            safety_tokens=contract.safety_tokens,
+            utilization=contract.utilization,
+            next_turn_reserve=contract.next_turn_reserve,
         )
 
     # -- decisions -------------------------------------------------------
@@ -223,19 +273,6 @@ class ContextGovernor:
         if after > before - minimum:
             raise ContextStalled(f"{unit.stage} {unit.unit_id}: {action} did not shrink the request ({before} -> {after} tokens, minimum progress {minimum})")
 
-    # -- accounting ------------------------------------------------------
-
-    @staticmethod
-    def _budget(contract: ContextContract) -> RequestBudget:
-        return RequestBudget(
-            window=contract.window,
-            reserved=contract.reserved,
-            answer_tokens=contract.answer_tokens,
-            safety_tokens=contract.safety_tokens,
-            utilization=contract.utilization,
-            next_turn_reserve=contract.next_turn_reserve,
-        )
-
     @staticmethod
     def _cause(
         *,
@@ -256,7 +293,7 @@ class ContextGovernor:
             return None
         if history > target:
             return ContextCause.HISTORY
-        if contract.next_turn_reserve and payload + history <= budget.available_tokens and payload + contract.next_turn_reserve > content:
+        if contract.next_turn_reserve and priced <= budget.available_tokens and payload + contract.next_turn_reserve > content:
             return ContextCause.TOOL_ROUND
         return ContextCause.PAYLOAD
 

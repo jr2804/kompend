@@ -68,9 +68,9 @@ A response is bounded by the window, not by a setting: kompend sends **no
 `max_tokens`** anywhere. `ContextWindow.answer_reserve`
 (`answer_reserve_tokens(window)`) is the *planning* assumption a caller uses
 when it decides how much input to pack: a quarter of the window, clamped to
-512…8192 tokens. `input_budget(reserved_tokens=0)` is the rest, and
-`history_budget` (twice the reserve) is where threaded message history gets
-compacted. These values never travel to a provider — they only split work into
+512…8192 tokens. `input_budget(reserved_tokens=0)` is the rest; threaded
+history is bounded by `agents.context.history_target_tokens`, derived from
+`RequestBudget`. These values never travel to a provider — they only split work into
 requests that fit. `kompend doctor` reports them in its `window-fit` check.
 **One exception, and it is not a cap.** The Anthropic protocol rejects a
 request without `max_tokens` (pydantic-ai then substitutes 4096, capping every
@@ -104,7 +104,8 @@ window. A stage declares the window and the **named** payloads it reserves
 (system prompt, known titles, pinned facts) and reads the content budget:
 
 ```python
-budget = RequestBudget(window=cw, reserved={"system": sys_tokens})
+contract = ContextContract(stage="stage", shape=ContextShape.WINDOWED, window=cw, reserved={"system": sys_tokens})
+budget = ContextGovernor().budget_for(contract)
 chars = budget.content_chars(chars_per_token)
 ```
 
@@ -129,8 +130,9 @@ Contracts:
 - The answer reserve and the safety margin are paid by default, so a stage cannot forget either.
 - `context_safety_tokens` is defined **once** here (8% of the window, floor
   512 tokens); `kompend.compilation.two_phase` re-exports it for the root path.
-- `history_bounded_chars` is the **session** bound: the payload becomes the
-  history it reasons over, so it stays under half the compaction trigger.
+- `agents.context.session_history_chars(contract, …)` is the **session**
+  bound: the payload becomes the history it reasons over, so it stays under
+  half the compaction trigger.
 - `chars_to_tokens` / `tokens_to_chars` are the single chars-per-token
   conversion; stages size with `calibrated_density_for` — the floor tightened
   by the run's measured density, never loosened past it. Content keeps
@@ -144,9 +146,12 @@ and the same calibrated tokenizer, so the trigger cannot lag behind the gate
 that refuses the same prompt. The stack's growth gate uses raw message text,
 so a compaction rewrite cannot invert its basis.
 `kompend.agents.context.ContextGovernor` composes the budget with the stage's
-`ContextContract`: it prices payload + history + pinned share, names the cause
-(`payload`, `history`, `pinned`, `tool_round`, `fixed_overhead`) and applies the
-stage's split or reset only when the next request actually shrinks.
+`ContextContract`: `budget_for(contract)` is the stage's budget,
+`plan(unit, contract)` and `plan_from_sizes(contract, sizes)` price payload +
+history + pinned share and name the cause (`payload`, `history`, `pinned`,
+`tool_round`, `fixed_overhead`), and `adapt` applies the stage's split or
+reset only when the next request actually shrinks. Stage code builds budgets
+through the governor rather than constructing `RequestBudget` directly.
 
 **Time is the second bound** (`kompend.llm.throughput`). `fit()` solves prefill
 and decode rates from recorded calls, `timeout_for()` prices one request and

@@ -21,6 +21,7 @@ from pydantic_ai import RunContext, UsageLimits
 from pydantic_ai_harness.memory import MemoryStore
 
 from kompend.agents.base.context import default_trigger_fraction
+from kompend.agents.context import ContextContract, ContextShape, session_history_chars
 from kompend.agents.context_chunk import ContextChunkAgent, make_context_chunk_agent
 from kompend.agents.distill import make_distill_agent
 from kompend.agents.generation import make_agentic_generation_agent
@@ -52,7 +53,7 @@ from kompend.core.pipeline.config import Compiler, EmbeddingConfig, LLMConfig, P
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.lint.gap_broker import GapBroker
 from kompend.llm.context_window import ContextSource, ContextWindow
-from kompend.llm.request_budget import RequestBudget, history_bounded_chars
+from kompend.llm.request_budget import RequestBudget
 from tests.conftest import make_tmp_vault
 
 # NOTE: system-prompt-tools == registered-tools is guarded centrally for every
@@ -211,8 +212,8 @@ class TestSummarizerAgentWiring:
         assert utilization_chars < 186_520
         expected = min(
             utilization_chars,
-            history_bounded_chars(
-                window.max_input,
+            session_history_chars(
+                ContextContract(stage="test:session", shape=ContextShape.SESSION, window=window),
                 chars_per_token=config.llm.default_chars_per_token,
                 trigger_fraction=default_trigger_fraction(),
             ),

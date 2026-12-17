@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Final
 
 from kompend.agents.base.context import default_trigger_fraction
-from kompend.agents.context import history_bounded_chars
+from kompend.agents.context import ContextContract, ContextGovernor, ContextShape, session_history_chars
 from kompend.agents.context_chunk import ContextChunkAgent, make_context_chunk_agent
 from kompend.agents.summarizer import SummarizerAgent, make_summarizer_agent
 from kompend.agents.traversal import TraversalPlan, decide_traversal_plan
@@ -44,7 +44,6 @@ from kompend.core.store import vault_db_path
 from kompend.core.templates import get_template_loader
 from kompend.llm.context_window import discover_context_window
 from kompend.llm.decision import decision_model_string
-from kompend.llm.request_budget import RequestBudget
 from kompend.logging import get_logger
 from kompend.output.base import BaseOutputWriter
 from kompend.preprocessing.parsers import build_parser
@@ -337,7 +336,14 @@ def build_pipeline(
         # are what keep a planned request inside the window; a payload built
         # from the raw input budget can exceed it, and compaction cannot
         # shrink a single part that large.
-        payload_chars = RequestBudget(window=cw, utilization=config.llm.request_utilization).content_chars(config.llm.default_chars_per_token)
+        session_contract = ContextContract(
+            stage="summarizer:session",
+            shape=ContextShape.SESSION,
+            window=cw,
+            utilization=config.llm.request_utilization,
+        )
+        session_budget = ContextGovernor().budget_for(session_contract)
+        payload_chars = session_budget.content_chars(config.llm.default_chars_per_token)
         # A session's payload becomes the history it then reasons over, so it
         # must stay under the compaction trigger: the trigger is where the
         # harness folds the very content it just received, and a payload at
@@ -345,8 +351,8 @@ def build_pipeline(
         # leaves room for the system prompt, the plan view and the answers.
         payload_chars = min(
             payload_chars,
-            history_bounded_chars(
-                cw,
+            session_history_chars(
+                session_contract,
                 chars_per_token=config.llm.default_chars_per_token,
                 trigger_fraction=default_trigger_fraction(),
             ),

@@ -56,13 +56,16 @@ A helper takes its agent as one of those protocols, never `KompendAgentBase`:
 ### Context management — one governor, a contract per stage
 
 `agents/context/` owns `ContextContract`, `ContextUnit`, `ContextGovernor`,
-`ContextCause`/`ContextReport`, and `history.py` (the `RequestBudget`
-history target every payload and compaction trigger derives from). A stage declares its shape (`single`,
-`windowed`, `session`, `nested`), the semantic `split`, an optional `reset`,
-which tool results are rehydratable, its adaptation cap and its failure
-policy. The governor prices the unit with `RequestBudget` (including
-`next_turn_reserve`), names the cause of an overflow, and applies one action
-only when the next request shrinks; a non-shrinking action is terminal.
+`ContextCause`/`ContextReport`, and `history.py` (the shared history
+estimator and the `RequestBudget`-derived history target every payload and
+compaction trigger reads). A stage declares its shape (`single`, `windowed`,
+`session`, `nested`), the semantic `split`, an optional `reset`, which tool
+results are rehydratable, its adaptation cap and its failure policy. The
+governor owns both `budget_for(contract)` and the plans: `plan(unit, contract)`
+prices a request and `plan_from_sizes(contract, sizes)` prices measured
+overflow parts; `adapt` names the cause of an overflow and applies one
+action only when the next request shrinks, with a non-shrinking action
+terminal.
 
 The governor is **composed**: a service plus a pydantic-ai capability
 adapter. Agents do not inherit it; a new stage declares a contract and must

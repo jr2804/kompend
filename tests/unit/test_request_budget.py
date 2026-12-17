@@ -9,7 +9,9 @@ and a request that cannot fit fails loudly instead of being cropped.
 from __future__ import annotations
 
 import pytest
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 
+from kompend.agents.context import ContextContract, ContextShape, estimate_history_tokens, session_history_chars
 from kompend.compilation.two_phase import context_safety_tokens as reexported_safety_tokens
 from kompend.core.config.models.llm import LLMConfig
 from kompend.core.text.density import CONSERVATIVE_CHARS_PER_TOKEN
@@ -23,23 +25,35 @@ from kompend.llm.request_budget import (
     calibrated_density_for,
     chars_to_tokens,
     context_safety_tokens,
-    history_bounded_chars,
     tokens_to_chars,
 )
 from kompend.llm.usage import UsageTracker
 
 
-class TestHistoryBoundedChars:
+class TestSessionHistoryChars:
     """A session's payload stays under the trigger that would fold it."""
 
     def test_half_the_trigger_at_64k(self) -> None:
         # usable 50 688 tokens, trigger 45 619, half of it 22 809 tokens
-        chars = history_bounded_chars(64_000, chars_per_token=2.5, trigger_fraction=0.9)
+        chars = session_history_chars(_session_contract(_window(64_000)), chars_per_token=2.5, trigger_fraction=0.9)
         assert chars == 57_024
         assert chars < RequestBudget(window=_window(64_000)).content_chars(2.5)
 
     def test_it_scales_with_the_window(self) -> None:
-        assert history_bounded_chars(1_000_000, chars_per_token=2.5, trigger_fraction=0.9) == 1_025_784
+        contract = _session_contract(_window(1_000_000))
+        assert session_history_chars(contract, chars_per_token=2.5, trigger_fraction=0.9) == 1_025_784
+
+    def test_the_shared_estimator_prices_history_in_the_same_density(self) -> None:
+
+        history = [
+            ModelRequest(parts=[UserPromptPart(content="x" * 400)]),
+            ModelResponse(parts=[TextPart(content="y" * 40)]),
+        ]
+        assert estimate_history_tokens(history, chars_per_token=2.5) == chars_to_tokens(400, chars_per_token=2.5) + chars_to_tokens(40, chars_per_token=2.5)
+
+
+def _session_contract(window: ContextWindow) -> ContextContract:
+    return ContextContract(stage="test:session", shape=ContextShape.SESSION, window=window)
 
 
 # -- the shared safety margin ------------------------------------------------

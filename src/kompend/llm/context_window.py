@@ -79,15 +79,6 @@ class ContextWindow:
         """
         return max(1, self.max_input - self.answer_reserve - reserved_tokens)
 
-    @property
-    def history_budget(self) -> int:
-        """Token size at which threaded conversation history is compacted.
-
-        Twice the answer reserve: enough history to keep the thread, little
-        enough that the next answer still fits beside it.
-        """
-        return 2 * self.answer_reserve
-
 
 def answer_reserve_tokens(context_window: int) -> int:
     """Tokens to leave free for the answer when planning a request.

@@ -358,7 +358,7 @@ class TestCompactionEscalation:
         assert big not in ctx.messages
         assert tail in ctx.messages
 
-    def test_the_per_message_cap_is_the_history_budget(self) -> None:
+    def test_the_per_message_cap_tracks_the_answer_reserve(self) -> None:
         """The cap is derived from the window, never a fixed number."""
         assert _per_message_cap(64_000) == 2 * answer_reserve_tokens(64_000)
         assert _per_message_cap(1_000_000) == 2 * answer_reserve_tokens(1_000_000)
