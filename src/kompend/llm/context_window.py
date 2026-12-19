@@ -14,6 +14,7 @@ import httpx
 
 from kompend.core.config import LLMConfig
 from kompend.core.utils.exceptions import LLMConfigurationError
+from kompend.llm import catalog
 from kompend.llm.models import _query_ollama_num_ctx, _user_providers, resolve_model_limits
 from kompend.logging import get_logger
 
@@ -203,6 +204,7 @@ def discover_context_window(  # noqa: PLR0915
             max_output = ollama_ctx
             source = ContextSource.OLLAMA
 
+    catalog_missed = False
     if max_input is None or max_output is None:
         try:
             md_input, md_output = resolve_model_limits(model)
@@ -212,7 +214,7 @@ def discover_context_window(  # noqa: PLR0915
                 max_output = md_output
             source = ContextSource.MODELS_DEV
         except (KeyError, LookupError):
-            pass
+            catalog_missed = True
 
     # Extract values from typed LLMConfig if provided.
     if llm_config is not None:
@@ -231,7 +233,22 @@ def discover_context_window(  # noqa: PLR0915
         max_output = fallback_max_output
         source = ContextSource.FALLBACK
 
-    # Nothing resolved, no fallback configured — this indicates a real problem.
+    # A catalogue provider that still has no matching model entry should not
+    # degrade silently to the small fallback window: name the model and the
+    # two fixes (refresh the catalogue or pin the window).
+    if catalog_missed and source is ContextSource.FALLBACK and catalog.provider(provider_id) is not None:
+        logger.warning(
+            "No models.dev limits for '%s' on provider '%s'; using fallback context window %d in / %d out. "
+            "Refresh the catalogue with 'kompend doctor' or set [providers.%s.models.%r].context_window.",
+            model_name,
+            provider_id,
+            max_input,
+            max_output,
+            provider_id,
+            model_name,
+        )
+
+    # Nothing resolved, no fallback configured - this indicates a real problem.
     if max_input is None or max_output is None or source is None:
         msg = (
             f"Context window not found for {model!r}: "

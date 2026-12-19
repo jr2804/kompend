@@ -36,7 +36,7 @@ import os
 import pkgutil
 import re
 from importlib import import_module
-from typing import Any
+from typing import Any, Final
 
 import llmdb
 import pydantic_ai.providers
@@ -62,6 +62,11 @@ from kompend.logging import get_logger
 # Placeholder satisfies the OpenAI SDK's non-empty api_key requirement for
 # local / keyless OpenAI-compatible endpoints.
 _NO_KEY_PLACEHOLDER = "api-key-not-set"
+
+#: Version/build tags that name a snapshot of the same catalogue model
+#: (``:1214``, ``:latest``). Size/format tags such as ``:0.6b`` or ``:free``
+#: name distinct entries and must never fall back to the base family entry.
+_VERSION_TAG_RE: Final[re.Pattern[str]] = re.compile(r"^(?:v?\d{2,8}|latest)$", re.IGNORECASE)
 
 __all__ = [
     "build_model",
@@ -150,7 +155,7 @@ def model_supports_vision(model_string: str) -> bool:
 
 def _vision_from_catalog(provider_id: str, model_name: str) -> bool | None:
     """Vision flag from the model catalogue (models.dev); ``None`` when not listed."""
-    model = catalog.model(provider_id, model_name)
+    model = _catalog_model(provider_id, model_name)
     if model is None or model.modalities is None:
         return None
     return llmdb.Modality.IMAGE in model.modalities.input
@@ -250,7 +255,7 @@ def resolve_model_limits(model_id: str) -> tuple[int, int]:
         LookupError: If the model entry has no limit data.
     """
     provider_id, model_name = _split(model_id)
-    entry = catalog.model(provider_id, model_name)
+    entry = _catalog_model(provider_id, model_name)
     if entry is None:
         raise KeyError(model_name)
 
@@ -259,6 +264,25 @@ def resolve_model_limits(model_id: str) -> tuple[int, int]:
         raise LookupError(f"No limit data for {model_id!r}")
 
     return int(limit.context), int(limit.output or limit.context)
+
+
+def _catalog_model(provider_id: str, model_name: str) -> llmdb.Model | None:
+    """Return the catalogue entry for *model_name*, tolerating version tags.
+
+    Providers add dated snapshots under a new tag (``deepseek-v4.1-flash:1214``)
+    while the catalogue lists the model under its base id and an older snapshot.
+    An exact entry always wins; when it is absent and the trailing tag is a
+    version/build tag (``:1214``, ``:latest``), retry the base id before
+    declaring the model unknown. Size/format tags (``:0.6b``, ``:free``) name
+    distinct entries and never fall back.
+    """
+    entry = catalog.model(provider_id, model_name)
+    if entry is not None:
+        return entry
+    base, separator, tag = model_name.rpartition(":")
+    if not separator or not base or not _VERSION_TAG_RE.fullmatch(tag):
+        return None
+    return catalog.model(provider_id, base)
 
 
 # ── parsing ────────────────────────────────────────────────────────────

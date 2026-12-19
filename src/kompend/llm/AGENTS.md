@@ -54,7 +54,11 @@ or `:` wins (never position 0); the model part may hold further separators (`oll
 token limits through a first-hit chain: `[providers.<name>]` override (from
 kompend.toml; per-model → provider-level → legacy `context_window_cap`) →
 Ollama `/api/show` → `models.dev` catalog → `[compile.llm]` fallback → global
-cap. A `base_url` provider is also probed for its served `meta.n_ctx`: a
+cap. A catalogue model id absent exactly resolves to its base id when the
+trailing `:tag` is a version/build tag (`:1214`, `:latest`), never a size or
+format tag; a catalogue provider that still misses logs a WARNING naming the
+model before the fallback window is used (refresh with `kompend doctor` or pin
+`context_window`). A `base_url` provider is also probed for its served `meta.n_ctx`: a
 served window smaller than the configured one is a hard configuration error
 (`LLMConfigurationError`, naming both numbers and the fixes), while a larger
 one never raises the config; `ContextSource` names the tier.

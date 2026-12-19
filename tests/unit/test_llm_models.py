@@ -78,7 +78,11 @@ _CATALOGUE_ENTRIES: dict[str, dict[str, object]] = {
     "ollama-cloud": {
         "api": "https://ollama.com/v1",
         "env": [],
-        "models": {"deepseek-v4-flash": (131072, 8192, False)},
+        "models": {
+            "deepseek-v4-flash": (131072, 8192, False),
+            "deepseek-v4.1-flash": (1048576, 384000, False),
+            "deepseek-v4.1-flash:1017": (1048576, 384000, False),
+        },
     },
     "openai": {
         "api": "https://api.openai.com/v1",
@@ -479,6 +483,20 @@ class TestResolveModelLimits:
         assert max_input == 128000
         assert max_output == 16384
 
+    def test_version_tag_falls_back_to_base_model(self) -> None:
+        max_input, max_output = resolve_model_limits("ollama-cloud/deepseek-v4.1-flash:1214")
+        assert max_input == 1048576
+        assert max_output == 384000
+
+    def test_latest_tag_falls_back_to_base_model(self) -> None:
+        max_input, max_output = resolve_model_limits("ollama-cloud/deepseek-v4.1-flash:latest")
+        assert max_input == 1048576
+        assert max_output == 384000
+
+    def test_size_tag_does_not_fall_back(self) -> None:
+        with pytest.raises(KeyError):
+            resolve_model_limits("ollama-cloud/deepseek-v4.1-flash:0.6b")
+
 
 class TestQueryOllamaContextLength:
     """``_query_ollama_num_ctx`` prefers the context the server actually loaded."""
@@ -545,6 +563,9 @@ class TestVisionSupport:
     def test_unknown_model_in_catalog_not_listed_is_no_vision(self) -> None:
         # A model string that parses but is not in the catalog → False.
         assert mod.model_supports_vision("openai/definitely-not-a-real-model-xyz") is False
+
+    def test_catalog_vision_model_with_version_tag_falls_back(self) -> None:
+        assert mod.model_supports_vision("openai/gpt-5.2:latest") is True
 
     def test_invalid_model_string_is_false(self) -> None:
         assert mod.model_supports_vision("no-separator") is False

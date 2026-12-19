@@ -179,6 +179,45 @@ class TestDiscoverContextWindowUserProvider:
         assert cw.content_window_tokens is None
 
 
+class TestCatalogueMissFallbackWarning:
+    """A catalogue provider's unresolved model must not fall back silently."""
+
+    def test_known_catalogue_provider_miss_warns(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        def _missing(_model: str) -> tuple[int, int]:
+            raise KeyError("deepseek-v4.1-flash:1214")
+
+        monkeypatch.setattr("kompend.llm.context_window._user_providers", {})
+        monkeypatch.setattr("kompend.llm.context_window.resolve_model_limits", _missing)
+        monkeypatch.setattr(
+            "kompend.llm.context_window.catalog.provider",
+            lambda provider_id: object() if provider_id == "ollama-cloud" else None,
+        )
+
+        with caplog.at_level("WARNING"):
+            cw = discover_context_window(
+                "ollama-cloud/deepseek-v4.1-flash:1214",
+                fallback_max_input=32768,
+                fallback_max_output=4096,
+            )
+
+        assert cw.source == ContextSource.FALLBACK
+        assert any("deepseek-v4.1-flash:1214" in r.getMessage() and "kompend doctor" in r.getMessage() for r in caplog.records)
+
+    def test_unknown_provider_fallback_stays_quiet(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        def _missing(_model: str) -> tuple[int, int]:
+            raise KeyError("m")
+
+        monkeypatch.setattr("kompend.llm.context_window._user_providers", {})
+        monkeypatch.setattr("kompend.llm.context_window.resolve_model_limits", _missing)
+        monkeypatch.setattr("kompend.llm.context_window.catalog.provider", lambda _provider_id: None)
+
+        with caplog.at_level("WARNING"):
+            cw = discover_context_window("custom/model", fallback_max_input=32768, fallback_max_output=4096)
+
+        assert cw.source == ContextSource.FALLBACK
+        assert not any("No models.dev limits" in r.getMessage() for r in caplog.records)
+
+
 class TestDeprecatedProviderCapKey:
     """``context_window_cap`` left the schema; registration migrates it.
 

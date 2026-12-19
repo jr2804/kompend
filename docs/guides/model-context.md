@@ -48,6 +48,13 @@ flowchart TD
 | 4 — Fallback | `[compile.llm] fallback_max_input` / `fallback_max_output` | Models nothing else knows about |
 | — | none of the above | raises `LookupError` — an unresolved window usually means a wrong model name or an unreachable provider |
 
+When the exact model id is not in the catalogue, a version/build tag such as
+`deepseek-v4.1-flash:1214` or `model:latest` falls back to the base entry;
+size/format tags such as `:0.6b` or `:free` never do. If a catalogue provider
+still misses, discovery logs a warning naming the model before using the
+fallback window - refresh the catalogue with `kompend doctor` or pin
+`context_window` on the provider/model block.
+
 Tiers 1–2 are used **as-is** — never clamped (except by the explicit cap) —
 with one correction: an endpoint with a `base_url` may serve a *smaller*
 window than the config declares, and the server wins because it enforces
