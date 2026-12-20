@@ -40,7 +40,7 @@ from typing import Any, Final
 
 import llmdb
 import pydantic_ai.providers
-from pydantic_ai.models import Model, infer_model
+from pydantic_ai.models import Model, infer_model, infer_model_profile
 from pydantic_ai.providers import infer_provider_class
 from pydantic_ai.settings import ModelSettings
 
@@ -244,6 +244,29 @@ def requires_output_ceiling(model: Model) -> bool:
         return requires_output_ceiling(delegate)
     anthropic_models = import_module("pydantic_ai.models.anthropic")
     return isinstance(model, anthropic_models.AnthropicModel)
+
+
+def _profile_context_window(model_id: str) -> int | None:
+    """Context window pydantic-ai records for *model_id* (provider profile or genai-prices).
+
+    Unlike the models.dev catalogue, a native provider's profile also carries
+    the limits of models the catalogue omits - TypeSafe's Jev decision model
+    records its 32k state-plus-question window in genai-prices. The lookup is
+    metadata-only: it constructs no provider and sends no request.
+    """
+    try:
+        provider_id, model_name = _split(model_id)
+    except ValueError:
+        return None
+    try:
+        profile = infer_model_profile(f"{provider_id}:{model_name}")
+    except Exception as exc:  # profile lookup is best-effort metadata, never a run failure
+        logger.debug("Could not read the model profile for %s: %s", model_id, exc)
+        return None
+    raw = profile.get("context_window")
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        return None
+    return raw
 
 
 def resolve_model_limits(model_id: str) -> tuple[int, int]:

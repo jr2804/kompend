@@ -179,6 +179,27 @@ class TestDiscoverContextWindowUserProvider:
         assert cw.content_window_tokens is None
 
 
+class TestModelProfileWindow:
+    """Native models missing from the catalogue take their pydantic-ai profile window."""
+
+    def test_profile_window_wins_over_compile_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _missing(_model: str) -> tuple[int, int]:
+            raise KeyError("jev-latest")
+
+        monkeypatch.setattr("kompend.llm.context_window._user_providers", {})
+        monkeypatch.setattr("kompend.llm.context_window.resolve_model_limits", _missing)
+        monkeypatch.setattr(
+            "kompend.llm.context_window._profile_context_window",
+            lambda model: 32000 if model == "typesafe/jev-latest" else None,
+        )
+
+        cw = discover_context_window("typesafe/jev-latest", fallback_max_input=131072, fallback_max_output=32768)
+
+        assert cw.max_input == 32000
+        assert cw.max_output == 32000
+        assert cw.source == ContextSource.MODEL_PROFILE
+
+
 class TestCatalogueMissFallbackWarning:
     """A catalogue provider's unresolved model must not fall back silently."""
 

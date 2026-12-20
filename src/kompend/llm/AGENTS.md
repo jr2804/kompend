@@ -58,7 +58,10 @@ cap. A catalogue model id absent exactly resolves to its base id when the
 trailing `:tag` is a version/build tag (`:1214`, `:latest`), never a size or
 format tag; a catalogue provider that still misses logs a WARNING naming the
 model before the fallback window is used (refresh with `kompend doctor` or pin
-`context_window`). A `base_url` provider is also probed for its served `meta.n_ctx`: a
+`context_window`). Before the fallback, pydantic-ai's model profile
+(`infer_model_profile`, including genai-prices metadata such as TypeSafe Jev's
+32k decision window) supplies the window for native models the catalogue omits
+(`ContextSource.MODEL_PROFILE`). A `base_url` provider is also probed for its served `meta.n_ctx`: a
 served window smaller than the configured one is a hard configuration error
 (`LLMConfigurationError`, naming both numbers and the fixes), while a larger
 one never raises the config; `ContextSource` names the tier.

@@ -15,7 +15,7 @@ import httpx
 from kompend.core.config import LLMConfig
 from kompend.core.utils.exceptions import LLMConfigurationError
 from kompend.llm import catalog
-from kompend.llm.models import _query_ollama_num_ctx, _user_providers, resolve_model_limits
+from kompend.llm.models import _profile_context_window, _query_ollama_num_ctx, _user_providers, resolve_model_limits
 from kompend.logging import get_logger
 
 #: Share of the window a planner leaves free for the model's answer. No stage
@@ -47,6 +47,7 @@ class ContextSource(StrEnum):
     SERVER = "server"
     OLLAMA = "ollama"
     MODELS_DEV = "models_dev"
+    MODEL_PROFILE = "model_profile"
     FALLBACK = "fallback"
 
 
@@ -111,8 +112,11 @@ def discover_context_window(  # noqa: PLR0915
        Finest granularity wins: per-model → provider-level.
     2. For ``ollama/`` models, query via ``ollama.show()`` — checks
        ``OLLAMA_CONTEXT_LENGTH`` env var then GGUF ``context_length`` metadata.
-    3. Query the ``models.dev`` catalog — covers most cloud providers
+    3. Query the ``models.dev`` catalog - covers most cloud providers
        and custom OpenAI-compatible mirrors.
+    3b. Query pydantic-ai's model profile (provider profile plus genai-prices),
+       which also knows native models the catalogue omits (TypeSafe Jev's 32k
+       decision window). Metadata-only: no provider is constructed.
     4. If *fallback_max_input* is provided (from ``[compile.llm]`` config),
        use it as-is with **no clamping** — the value the user configured.
        If neither source resolves AND no fallback is provided, raise
@@ -215,6 +219,18 @@ def discover_context_window(  # noqa: PLR0915
             source = ContextSource.MODELS_DEV
         except (KeyError, LookupError):
             catalog_missed = True
+
+    # 3b. pydantic-ai's model profile carries provider defaults and genai-prices
+    # limits for models the catalogue misses (e.g. TypeSafe's Jev decision model
+    # has a 32k state-plus-question window). Metadata-only: no provider is built.
+    if max_input is None or max_output is None:
+        profile_window = _profile_context_window(model)
+        if profile_window is not None:
+            if max_input is None:
+                max_input = profile_window
+            if max_output is None:
+                max_output = profile_window
+            source = ContextSource.MODEL_PROFILE
 
     # Extract values from typed LLMConfig if provided.
     if llm_config is not None:

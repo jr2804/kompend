@@ -498,6 +498,14 @@ class TestResolveModelLimits:
             resolve_model_limits("ollama-cloud/deepseek-v4.1-flash:0.6b")
 
 
+class TestProfileContextWindow:
+    def test_typesafe_jev_profile_reports_32k(self) -> None:
+        assert mod._profile_context_window("typesafe/jev-latest") == 32000
+
+    def test_unknown_profile_is_none(self) -> None:
+        assert mod._profile_context_window("unknown-provider/no-such-model") is None
+
+
 class TestQueryOllamaContextLength:
     """``_query_ollama_num_ctx`` prefers the context the server actually loaded."""
 

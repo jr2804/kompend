@@ -30,7 +30,9 @@ flowchart TD
     E --> C
     D -- no --> F{models.dev catalog?}
     F -- yes --> C
-    F -- no --> G["[compile.llm]<br/>fallback_max_input / _output"]
+    F -- no --> P{"model profile /<br/>genai-prices?"}
+    P -- yes --> C
+    P -- no --> G["[compile.llm]<br/>fallback_max_input / _output"]
     G --> C
     C --> H{"compile.llm.context_window<br/>cap set?"}
     H -- yes --> I["min(discovered, cap)"]
@@ -45,6 +47,7 @@ flowchart TD
 | 1b — Served window | `GET /models` → `meta.n_ctx` of a `[providers.<name>]` endpoint that has a `base_url`; a smaller served window wins, a larger one never raises the config | Self-hosted OpenAI-compatible servers (llama.cpp, vLLM) whose slot is smaller than the configured window |
 | 2 — Ollama | most restrictive of `OLLAMA_CONTEXT_LENGTH`, the context the server actually loaded the model with (`ollama.ps()`), Modelfile `parameters.num_ctx`, and GGUF metadata (`ollama.show()`) | Local Ollama models |
 | 3 — models.dev | [models.dev](https://models.dev) catalog via `kompend.llm.models.resolve_model_limits()` | Hosted models and custom-provider mirrors present in the catalog |
+| 3b — Model profile | pydantic-ai's model profile (`infer_model_profile`, including genai-prices limits) | Native models missing from the catalog, e.g. TypeSafe Jev's 32k decision window |
 | 4 — Fallback | `[compile.llm] fallback_max_input` / `fallback_max_output` | Models nothing else knows about |
 | — | none of the above | raises `LookupError` — an unresolved window usually means a wrong model name or an unreachable provider |
 
