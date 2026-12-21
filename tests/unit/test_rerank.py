@@ -1,8 +1,8 @@
-"""The optional cross-encoder rerank stage.
+"""The cross-encoder rerank stage.
 
-The stage is best-effort enrichment: a missing model, a missing dependency
-or a failing reranker leaves the candidates untouched. These tests cover the
-mechanics and the degradation — never a model download.
+The stage is best-effort enrichment: a missing model or a failing reranker
+leaves the candidates untouched. These tests cover the mechanics and the
+degradation - never a model download.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def test_flashrank_reranker_reports_a_missing_dependency(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A vault without the 'rerank' extra gets a clear error, not a crash."""
+    """A vault whose reranker dependency cannot load gets a clear error, not a crash."""
 
     def _missing(*args: object, **kwargs: object) -> object:
         raise ImportError("No module named 'flashrank'")
@@ -71,8 +71,6 @@ def test_scores_come_back_in_the_input_order(tmp_path: Path, monkeypatch: pytest
     The model returns the passages in its own order; the stage maps them back
     onto the input.
     """
-    # This one builds a real flashrank request, so it needs the extra.
-    pytest.importorskip("flashrank", reason="the 'rerank' extra is not installed")
 
     def _loader(*args: object, **kwargs: object) -> _FakeRanker:
         return _FakeRanker([{"id": "2", "score": 0.9}, {"id": "0", "score": 0.1}])
@@ -91,21 +89,17 @@ def _stub_loader(monkeypatch: pytest.MonkeyPatch, loader: object) -> None:
     """Replace the lazy ``kompend.rag.load_ranker`` without importing flashrank.
 
     The attribute is served by ``lazy_loader``, so *reading* it imports the
-    backend module — which imports flashrank, and fails when the 'rerank'
-    extra is not installed. Patching the module dict shadows the lazy lookup
-    without triggering the import, so these tests behave the same with and
-    without the extra.
+    backend module - which imports flashrank. Patching the module dict shadows
+    the lazy lookup without triggering the import.
     """
     monkeypatch.setitem(kompend.rag.__dict__, "load_ranker", loader)
 
 
-def test_the_backend_module_imports_when_the_extra_is_installed() -> None:
-    """The lazy backend module must import cleanly when the extra is present.
+def test_the_backend_module_imports() -> None:
+    """The lazy backend module must import cleanly.
 
-    Without the extra it is never imported — that is what the lazy boundary
-    buys — so this is the one test that catches a typo in the module itself.
+    This is the test that catches a typo in the module itself.
     """
-    pytest.importorskip("flashrank", reason="the 'rerank' extra is not installed")
     assert callable(kompend.rag.load_ranker)
     assert callable(kompend.rag.build_request)
 

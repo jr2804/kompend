@@ -88,15 +88,14 @@ dependencies = [
     # stacks stay optional.
     "parsecraft[pymupdf,word,docling,web]>=2026.11.8",
     "config-hierarchy>=2026.12.4",
+    # The cross-encoder reranker: onnxruntime ships with it, so it is core.
+    "flashrank>=0.2.10",
 ]
 
 [project.scripts]
 kompend = "kompend.cli.launch:main"
 
 [project.optional-dependencies]
-
-# The cross-encoder reranker: flashrank pulls onnxruntime, so it stays opt-in.
-rerank = ["flashrank>=0.2.10"]
 
 # Only the heavy ML OCR models and MinerU stay opt-in.
 ocr = ["parsecraft[ocr]>=2026.11.8"]
