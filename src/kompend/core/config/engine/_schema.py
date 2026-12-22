@@ -138,6 +138,9 @@ REMOVED_KEYS: dict[str, list[str]] = {  # nocheck: str-registry — frozen list 
     # The whole [eval] section. It held a score threshold and a history size
     # for an evaluation loop that no longer exists.
     "eval": ["threshold", "history_size"],
+    # Judge-ranked relevance compaction dropped unranked steps and cut
+    # tool results, which violates never-crop. Compaction now only folds.
+    "compile.llm.compaction": ["judge"],
     # Display limits without a reader: `error_chars` / `json_chars` were
     # never read (the error and JSON renderers use their own formatting),
     # `query_expansions` has no expander behind it, and `wiki_topics` only

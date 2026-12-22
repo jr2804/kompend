@@ -25,15 +25,11 @@ from kompend.diagnostics.capabilities import (
 from kompend.diagnostics.providers import OLLAMA_PROVIDER_ID, ollama_show_lookup
 from kompend.llm import model_slug, provider_id_of
 from kompend.llm.context_window import ContextWindow, discover_context_window
-from kompend.llm.models import (
-    _query_ollama_num_ctx,
-    resolve_model_limits,
-)
+from kompend.llm.model_id import to_native_model_string
+from kompend.llm.models import _query_ollama_num_ctx
 from kompend.llm.request_budget import RequestBudget
 from kompend.llm.usage import UsageTracker, tokens_per_second
-from kompend.llm.user_providers import provider_api_type
 from kompend.rag.embedding_pydantic import build_embedder
-from kompend.rag.vector_store import to_pydantic_ai_embedding_string
 
 #: Smallest input budget a window may leave before the doctor calls it unusable.
 MIN_INPUT_TOKENS: Final[int] = 2048
@@ -104,7 +100,7 @@ def ping_embed_model(model: str | None, *, recorded_model: str | None = None) ->
         return CheckResult(name, True, "No embed model configured — skipped", warning=True)
 
     try:
-        pydantic_ai_string = to_pydantic_ai_embedding_string(model)
+        pydantic_ai_string = to_native_model_string(model)
         embedder = build_embedder(pydantic_ai_string)
         result = embedder.embed_documents_sync(EMBED_PING_TEXT)
         dims = len(result.embeddings[0]) if result.embeddings else 0
@@ -311,36 +307,12 @@ def check_server_window(
     )
 
 
-def check_output_ceiling(model: str | None, label: str) -> CheckResult:
-    """Report whether the provider protocol demands an explicit output ceiling.
-
-    kompend sends no ``max_tokens`` for OpenAI-compatible endpoints or Ollama.
-    The Anthropic protocol rejects an unset value (pydantic-ai then uses 4096),
-    so there it computes one per request: window minus the prompt, minus a
-    margin, clamped by the model's own output limit when the catalog knows it.
-    """
-    name = f"output-ceiling-{label}"
-    if not model:
-        return CheckResult(name, True, f"No {label} model configured - skipped")
-    api_type = provider_api_type(model)
-    if api_type != "anthropic":
-        return CheckResult(name, True, "No ceiling sent - the provider default applies")
-
-    try:
-        _, limit = resolve_model_limits(model)
-    except (KeyError, LookupError, ValueError):
-        limit = None
-    clamp = f"clamped by the model's {limit}-token output limit" if limit else "catalog knows no output limit for this model"
-    return CheckResult(name, True, f"Protocol requires max_tokens: computed per request (window - prompt - margin), {clamp}")
-
-
 __all__ = [
     "EMBED_PING_TEXT",
     "MIN_INPUT_TOKENS",
     "PING_PROMPT",
     "check_context_window",
     "check_model_capabilities",
-    "check_output_ceiling",
     "check_server_window",
     "check_window_fit",
     "ping_embed_model",

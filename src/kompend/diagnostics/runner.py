@@ -45,14 +45,12 @@ from kompend.diagnostics.environment import (
 from kompend.diagnostics.models import (
     check_context_window,
     check_model_capabilities,
-    check_output_ceiling,
     check_server_window,
     check_window_fit,
     ping_embed_model,
     ping_model,
 )
 from kompend.diagnostics.providers import (
-    check_catalogue,
     check_custom_providers,
     check_ollama_device,
 )
@@ -125,8 +123,7 @@ def run_doctor(
     results: list[CheckResult] = _Collector(on_result)
     referenced_providers = {provider for model in (default_model, vlm_model, embed_model) if model and (provider := provider_id_of(model)) is not None}
 
-    _announce(on_section, "Catalogue & providers")
-    results.append(_timed(check_catalogue))
+    _announce(on_section, "Providers")
     results.append(_timed(lambda: check_custom_providers(providers, referenced_providers)))
     results.append(_timed(lambda: check_ollama_device(default_model, vlm_model)))
 
@@ -173,7 +170,6 @@ def run_doctor(
     results.append(_timed(lambda: check_context_window(default_model, "llm", llm.context_window, llm, window=llm_window)))
     results.append(_timed(lambda: check_window_fit(default_model, llm.context_window, llm, window=llm_window)))
     results.append(_timed(lambda: check_server_window(default_model, llm.context_window, window=llm_window)))
-    results.append(_timed(lambda: check_output_ceiling(default_model, "llm")))
 
     vlm_effective = resolve_vlm_model(default_model, vlm_model)
     _announce(on_section, f"Vision · {vlm_model or vlm_effective or 'none configured'}")

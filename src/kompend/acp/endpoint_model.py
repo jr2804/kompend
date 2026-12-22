@@ -25,10 +25,20 @@ from pydantic_ai.models import Model, ModelSelectionContext
 from kompend.acp.model_selection import NO_MODEL_MESSAGE
 from kompend.acp.provider_store import LlmApiType, ProviderConfig, ProviderCredentials
 from kompend.core.config import resolve_config
+from kompend.core.config.enums import LlmApiType as CoreLlmApiType
+from kompend.llm.providers import build_endpoint_provider
 
 #: Placeholder satisfies the OpenAI SDK's non-empty api_key requirement for a
 #: keyless endpoint. Mirrors ``kompend.llm.models``.
 _NO_KEY_PLACEHOLDER: Final[str] = "api-key-not-set"
+
+
+_ENDPOINT_MODELS: Final[dict[CoreLlmApiType, tuple[str, str]]] = {
+    CoreLlmApiType.OPENAI_CHAT: ("pydantic_ai.models.openai", "OpenAIChatModel"),
+    CoreLlmApiType.OPENAI_RESPONSES: ("pydantic_ai.models.openai", "OpenAIResponsesModel"),
+    CoreLlmApiType.ANTHROPIC: ("pydantic_ai.models.anthropic", "AnthropicModel"),
+    CoreLlmApiType.GOOGLE: ("pydantic_ai.models.google", "GoogleModel"),
+}
 
 
 class EndpointOverrideSelector:
@@ -86,30 +96,30 @@ def model_name_of(model_id: str) -> str:
 
 
 def build_endpoint_model(provider: ProviderConfig, model_name: str) -> Model:
-    """Build *model_name* on the endpoint described by *provider*.
-
-    Args:
-        provider: The stored ``providers/set`` config.
-        model_name: The model id to request, without a provider prefix.
+    """Build *model_name* on the endpoint described by *provider* via native providers.
 
     Raises:
         ValueError: the stored ``apiType`` names a protocol kompend cannot serve.
     """
     api_key = provider.api_key() or _NO_KEY_PLACEHOLDER
-    if provider.api_type == LlmApiType.ANTHROPIC:
-        anthropic_models = import_module("pydantic_ai.models.anthropic")
-        anthropic_providers = import_module("pydantic_ai.providers.anthropic")
-        anthropic_provider = anthropic_providers.AnthropicProvider(base_url=provider.base_url, api_key=api_key)
-        return anthropic_models.AnthropicModel(model_name, provider=anthropic_provider)
-    if provider.api_type not in {LlmApiType.OPENAI.value, LlmApiType.AZURE.value}:
+    if provider.api_type == LlmApiType.ANTHROPIC.value:
+        core_type = CoreLlmApiType.ANTHROPIC
+    elif provider.api_type in {LlmApiType.OPENAI.value, LlmApiType.AZURE.value}:
+        core_type = CoreLlmApiType.OPENAI_CHAT
+    else:
         raise ValueError(
             f"ACP provider apiType {provider.api_type!r} is not supported; "
             f"supported: {LlmApiType.ANTHROPIC.value}, {LlmApiType.OPENAI.value}, {LlmApiType.AZURE.value}.",
         )
-    openai_models = import_module("pydantic_ai.models.openai")
-    openai_providers = import_module("pydantic_ai.providers.openai")
-    openai_provider = openai_providers.OpenAIProvider(base_url=provider.base_url, api_key=api_key)
-    return openai_models.OpenAIChatModel(model_name, provider=openai_provider)
+    native_provider = build_endpoint_provider(
+        core_type,
+        name="acp-endpoint",
+        base_url=provider.base_url,
+        api_key=api_key,
+    )
+    module_path, class_name = _ENDPOINT_MODELS[core_type]
+    model_cls = getattr(import_module(module_path), class_name)
+    return model_cls(model_name, provider=native_provider)
 
 
 __all__ = ["EndpointOverrideSelector", "build_endpoint_model", "model_name_of"]

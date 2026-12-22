@@ -1,137 +1,127 @@
-"""Classification of failed LLM calls.
+"""Failure classification for LLM calls using pydantic-ai's error categories.
 
-One question decides what a caller may do with a failed model call: was the
-failure *transient* — a timeout, a dropped connection, an overloaded or
-rate-limited server — or *semantic*, where the model answered but not with
-usable output? A transient failure is worth repeating; a semantic one is not,
-because the same request will fail the same way.
-
-The classification uses exception types and protocol status codes only. No
-message matching: a gateway that words a 400 as "timed out" is still a client
-error, and a 504 is still a server-side timeout. When a caller needs a judgement
-beyond "was this transport or semantics", it asks the optional decision model
-(see :mod:`kompend.llm.decision`).
-
-The one exception is :func:`is_quota_refusal`: a quota death and a
-per-minute throttle share the 429 status, so telling "do not send again
-this run" from "retry in a minute" needs the body's quota vocabulary.
-That matcher lives here, next to the status walk, and nowhere else.
+pydantic-ai normalizes provider SDK exceptions into ``ModelAPIError``
+subclasses (``ModelRateLimitError`` for throttling vs ``ModelQuotaExceededError``
+for an exhausted allowance, ``ModelContextWindowExceededError``,
+``ModelUnavailableError``/``ModelOverloadedError``/``ModelServerError``/
+``ModelConnectionError``/``ModelTimeoutError``). Classification reads
+exception types and status codes, walking ``__cause__``/``__context__`` only
+to unwrap pipeline wrappers. Overflow also matches provider wording
+pydantic-ai does not categorize (llama.cpp and similar gateways).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import Final
 
 import httpx
 import httpx2
-from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelContextWindowExceededError,
+    ModelOverloadedError,
+    ModelQuotaExceededError,
+    ModelTimeoutError,
+)
 
-#: HTTP status codes that indicate a retryable server/transport condition.
-#: 408/504 are timeouts, 425/429 throttling, 5xx server faults, 529 Anthropic's
-#: "overloaded". Every other 4xx is a property of the request itself.
-TRANSIENT_STATUS_CODES: Final[frozenset[int]] = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+#: Transport/timeout categories outside TRANSIENT_MODEL_ERRORS.
+_TRANSIENT_EXTRA: Final[tuple[type[BaseException], ...]] = (
+    ModelOverloadedError,
+    ModelTimeoutError,
+    TimeoutError,
+    ConnectionError,
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+    httpx2.TimeoutException,
+    httpx2.NetworkError,
+    httpx2.RemoteProtocolError,
+)
 
-#: How far down a ``raise ... from ...`` chain to look for the root cause.
+#: HTTP statuses that indicate a retryable server/transport condition.
+_TRANSIENT_STATUS_CODES: Final[frozenset[int]] = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
+
+#: Cause-chain depth bound when unwrapping wrapped pipeline exceptions.
 _MAX_CAUSE_DEPTH: Final[int] = 5
 
+#: Overflow wordings providers use that pydantic-ai does not categorize.
+_OVERFLOW_PHRASES: Final[tuple[str, ...]] = (
+    "exceeds the available context size",
+    "fills the context",
+    "context_length_exceeded",
+    "maximum context length",
+    "reduce the length of the messages",
+    "reduce the length of your input",
+)
 
-#: The status that carries quota refusals. A quota death surfaces as 429
-#: (the rate-limit family); nothing else trips a model unconditionally.
-_QUOTA_STATUS: Final[int] = 429
-
-#: Lowercase body markers that name a quota/allowance death rather than a
-#: per-minute throttle. Deliberately narrower than "rate limit": a throttle
-#: clears in seconds and stays retryable, while these name a balance that
-#: will not restore inside the run.
-QUOTA_BODY_MARKERS: Final[frozenset[str]] = frozenset(
-    {
-        "quota",
-        "usage limit",
-        "usage credit",
-        "out of credit",
-        "out of credits",
-        "billing",
-        "spend limit",
-    }
+_STATED_SIZE_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"exceeds the available context size[^0-9]{0,40}?(\d[\d_,]*)"),
+    re.compile(r"maximum context length[^0-9]{0,40}?(\d[\d_,]*)"),
+    re.compile(r"context (?:window|length)[^0-9]{0,20}?(?:is|of)[^0-9]{0,20}?(\d[\d_,]*)"),
+    re.compile(r"prompt of (\d[\d_,]*) tokens fills the context"),
 )
 
 
 def is_transient_error(exc: BaseException) -> bool:
-    """True when *exc* — or one of its causes — is a retryable failure.
-
-    Parameters
-    ----------
-    exc:
-        The exception a caller caught, usually the wrapper an agent raised.
-
-    Returns:
-    -------
-    bool
-        ``True`` for transport failures and retryable status codes, ``False``
-        for validation, schema and request errors.
-    """
-    # A breaker refusal is a local verdict, not a provider signal: it must
-    # never read as transient even when raised inside a transient handler,
-    # whose ``__context__`` would otherwise classify transient and re-drive
-    # the dead model. The refusal carries the marker as a class attribute so
-    # this module stays type-and-status-only (no import of the breaker).
-    if getattr(exc, "_kompend_breaker_open", False):
-        return False
-    return any(_transient_cause(cause) for cause in _cause_chain(exc))
-
-
-def _transient_cause(exc: BaseException) -> bool:
-    """Classify one link of the cause chain."""
-    if isinstance(exc, TimeoutError | ConnectionError):
-        return True
-    if isinstance(exc, httpx.TimeoutException | httpx.NetworkError | httpx.RemoteProtocolError):
-        return True
-    if isinstance(exc, httpx2.TimeoutException | httpx2.NetworkError | httpx2.RemoteProtocolError):
-        return True
-    if isinstance(exc, ModelAPIError):
-        # A ModelAPIError without a status never reached an HTTP response
-        # (connection refused, stream aborted), so it is transport-level.
-        status = getattr(exc, "status_code", None)
-        return True if status is None else status in TRANSIENT_STATUS_CODES
-    # Provider SDK errors that keep their own class (anthropic, openai) expose
-    # the HTTP status as an attribute; treat it like a ModelHTTPError.
-    status = getattr(exc, "status_code", None)
-    return isinstance(status, int) and status in TRANSIENT_STATUS_CODES
+    """True when *exc* is a transient model/transport failure worth retrying."""
+    for link in _cause_chain(exc):
+        if isinstance(link, ModelQuotaExceededError):
+            return False
+        if isinstance(link, ModelContextWindowExceededError):
+            continue
+        if isinstance(link, (_TRANSIENT_EXTRA, TRANSIENT_MODEL_ERRORS)):
+            return True
+        status = getattr(link, "status_code", None)
+        if isinstance(link, ModelAPIError) and status is None:
+            # No HTTP response ever arrived (connection refused, stream aborted).
+            return True
+        if isinstance(status, int) and status in _TRANSIENT_STATUS_CODES:
+            return True
+    return False
 
 
 def is_quota_refusal(exc: BaseException) -> bool:
-    """True when the chain shows a 429 whose body names a quota death.
-
-    Both halves must hold: the status proves the provider refused for
-    load/allowance reasons, and the marker proves the refusal is the
-    allowance (which will not restore this run) rather than a per-minute
-    throttle (which will). A plain 429 — "too many requests", "slow
-    down" — stays transient and keeps retrying.
-    """
-    chain = list(_cause_chain(exc))
-    if not any(_link_status(link) == _QUOTA_STATUS for link in chain):
-        return False
-    text = " ".join(str(link) for link in chain).lower()
-    return any(marker in text for marker in QUOTA_BODY_MARKERS)
+    """True when the provider reported an exhausted model quota/allowance."""
+    return find_in_chain(exc, ModelQuotaExceededError) is not None
 
 
-def quota_cause(exc: BaseException) -> str:
-    """Short operator-facing cause for a refusal :func:`is_quota_refusal` found.
+def is_context_overflow(exc: BaseException) -> bool:
+    """True when *exc* is a context-window overflow (native category or provider wording)."""
+    if find_in_chain(exc, ModelContextWindowExceededError) is not None:
+        return True
+    for link in _cause_chain(exc):
+        text = str(link).lower()
+        if any(phrase in text for phrase in _OVERFLOW_PHRASES):
+            return True
+    return False
 
-    Names the matched quota marker (or the bare status when the body is
-    empty) so the trip warning says what died, not just that something did.
-    """
-    text = " ".join(str(link) for link in _cause_chain(exc)).lower()
-    markers = sorted(m for m in QUOTA_BODY_MARKERS if m in text)
-    if markers:
-        named = ", ".join(repr(m) for m in markers)
-        return f"quota refusal (429, body names {named})"
-    return "quota refusal (429)"
+
+def find_in_chain(exc: BaseException, exc_type: type[BaseException]) -> BaseException | None:
+    """First exception of type *exc_type* in *exc* and its cause chain, if any."""
+    for link in _cause_chain(exc):
+        if isinstance(link, exc_type):
+            return link
+    return None
+
+
+def stated_context_size(exc: BaseException) -> int | None:
+    """Token limit a provider named in an overflow message, or ``None``."""
+    for link in _cause_chain(exc):
+        blob = str(link)
+        for pattern in _STATED_SIZE_PATTERNS:
+            match = pattern.search(blob)
+            if match:
+                size = int(match.group(1).replace(",", "").replace("_", ""))
+                if size > 0:
+                    return size
+    return None
 
 
 def _cause_chain(exc: BaseException) -> Iterator[BaseException]:
-    """Yield *exc* and up to ``_MAX_CAUSE_DEPTH`` causes, without looping."""
+    """Yield *exc* and up to ``_MAX_CAUSE_DEPTH`` causes without loops."""
     seen: set[int] = set()
     current: BaseException | None = exc
     depth = 0
@@ -140,12 +130,3 @@ def _cause_chain(exc: BaseException) -> Iterator[BaseException]:
         yield current
         current = current.__cause__ or current.__context__
         depth += 1
-
-
-def _link_status(exc: BaseException) -> int | None:
-    """The HTTP status a chain link carries, if any."""
-    if isinstance(exc, ModelAPIError):
-        status = getattr(exc, "status_code", None)
-        return status if isinstance(status, int) else None
-    status = getattr(exc, "status_code", None)
-    return status if isinstance(status, int) else None

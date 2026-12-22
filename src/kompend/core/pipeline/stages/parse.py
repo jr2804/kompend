@@ -47,7 +47,7 @@ from kompend.core.types import ReasonCode, StageOutcome
 from kompend.core.verbosity import is_verbose
 from kompend.llm.decision import FigureRelevanceVerdict, decision_model_string
 from kompend.llm.models import resolve_vlm_model
-from kompend.llm.user_providers import effective_workers
+from kompend.llm.providers import effective_workers
 from kompend.logging import get_logger
 from kompend.preprocessing.dedup import DedupStore
 from kompend.preprocessing.host_memory import HeavyParseGuard

@@ -112,16 +112,16 @@ class ImageMode(StrEnum):
 
 
 class LlmApiType(StrEnum):
-    """Wire protocol the LLM endpoint speaks.
-
-    - ``openai-chat``: ``/v1/chat/completions`` (legacy chat completions).
-    - ``openai-responses``: ``/v1/responses`` (OpenAI's structured-responses API).
-    - ``anthropic``: ``/v1/messages`` (Anthropic Messages API).
-    """
+    """Model/protocol prefix for a custom endpoint (pydantic-ai model-class prefix)."""
 
     OPENAI_CHAT = "openai-chat"
     OPENAI_RESPONSES = "openai-responses"
     ANTHROPIC = "anthropic"
+    GOOGLE = "google"
+    SYSTEM_ONE = "system-one"
+    TYPESAFE = "typesafe"
+    OPENAI_DECISIONS = "openai-decisions"
+    GOOGLE_DECISIONS = "google-decisions"
 
 
 class LlmMemoryStore(StrEnum):

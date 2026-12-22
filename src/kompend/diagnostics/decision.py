@@ -1,8 +1,8 @@
 """Decision-model checks: the offline result-type grammar and the live ping.
 
-A decision model is a different endpoint family from the chat models the rest
-of the doctor pings: it speaks the SystemOne protocol (``/v1/systemone``) and
-answers typed questions instead of writing text. Both of its failure classes
+A decision model may be a native pydantic-ai decision model (SystemOne,
+TypeSafe, OpenAI/Google Decisions) or any structured-output chat model; it
+answers typed questions instead of writing free text. Both of its failure classes
 are silent in a compile run — a refused result type degrades every judge tier
 to its fallback, and a dead endpoint degrades it to the deterministic
 classifier — so the doctor asks both questions directly.
@@ -179,10 +179,31 @@ def check_decision_connectivity(config: DecisionConfig | None) -> CheckResult:
     except _ping_failures() as exc:
         return CheckResult(name, False, f"decision model {model_string} failed: {exc}")
     elapsed = monotonic() - start
-    answered = f"decision model OK ({model_string}) via SystemOne ({elapsed:.1f}s)"
+    answered = f"decision model OK ({model_string}) via {_protocol_label(model_string)} ({elapsed:.1f}s)"
     if not result.replied:
         return CheckResult(name, True, f"{answered} — it answered no to a true statement", warning=True)
     return CheckResult(name, True, answered)
+
+
+def _protocol_label(model_string: str) -> str:
+    """Human protocol label for the configured decision model's native class."""
+    try:
+        built = import_module("kompend.llm.models").build_model(model_string)
+    except (ImportError, RuntimeError, ValueError):
+        return "decision endpoint"
+    name = type(built).__name__
+    labels = {
+        "SystemOneModel": "SystemOne",
+        "TypeSafeModel": "TypeSafe",
+        "OpenAIDecisionsModel": "OpenAI Decisions",
+        "GoogleDecisionsModel": "Google Decisions",
+        "OpenRouterDecisionsModel": "OpenRouter Decisions",
+        "AnthropicModel": "Anthropic",
+        "OpenAIChatModel": "OpenAI Chat",
+        "OpenAIResponsesModel": "OpenAI Responses",
+        "GoogleModel": "Google",
+    }
+    return labels.get(name, name.removesuffix("Model") or "decision endpoint")
 
 
 def _ping_failures() -> tuple[type[BaseException], ...]:

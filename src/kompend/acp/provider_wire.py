@@ -56,7 +56,7 @@ class ProviderWire:
         return schema.ListProvidersResponse(
             providers=[
                 schema.ProviderInfo(
-                    id=PROVIDER_ID,
+                    provider_id=PROVIDER_ID,
                     supported=[api_type.value for api_type in LlmApiType],
                     required=False,
                     current=(schema.ProviderCurrentConfig(api_type=current.api_type, base_url=current.base_url) if current is not None else None),
@@ -67,7 +67,7 @@ class ProviderWire:
     async def providers_set(
         self,
         *,
-        id: str,
+        provider_id: str,
         api_type: str,
         base_url: str,
         headers: dict[str, str] | None = None,
@@ -79,8 +79,8 @@ class ProviderWire:
             RequestError: an unknown provider id, or a request without a base URL.
         """
         del kwargs
-        if id != PROVIDER_ID:
-            raise RequestError.invalid_params({"id": id, "served": [PROVIDER_ID]})
+        if provider_id != PROVIDER_ID:
+            raise RequestError.invalid_params({"providerId": provider_id, "served": [PROVIDER_ID]})
         if not base_url:
             raise RequestError.invalid_params({"baseUrl": base_url})
         self.credentials.set(
@@ -88,11 +88,11 @@ class ProviderWire:
         )
         return schema.SetProviderResponse()
 
-    async def providers_disable(self, *, id: str, **kwargs: Any) -> schema.DisableProviderResponse:
+    async def providers_disable(self, *, provider_id: str, **kwargs: Any) -> schema.DisableProviderResponse:
         """Drop the override; model selection falls back to ``compile.llm.default_model``."""
         del kwargs
-        if id != PROVIDER_ID:
-            raise RequestError.invalid_params({"id": id, "served": [PROVIDER_ID]})
+        if provider_id != PROVIDER_ID:
+            raise RequestError.invalid_params({"providerId": provider_id, "served": [PROVIDER_ID]})
         self.credentials.disable()
         return schema.DisableProviderResponse()
 

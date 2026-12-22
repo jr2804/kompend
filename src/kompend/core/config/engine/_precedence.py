@@ -34,7 +34,7 @@ from kompend.core.keys import (
 )
 from kompend.core.paths import CONFIG_FILE, VaultPaths
 from kompend.core.utils.dicts import deep_merge, del_dot, get_dot, set_dot
-from kompend.llm.user_providers import set_user_providers
+from kompend.llm.providers import set_provider_configs
 from kompend.logging import get_logger
 from kompend.types import RawConfigDict, RawConfigValue
 
@@ -198,7 +198,7 @@ def resolve_config(
     _resolve_deprecated_aliases(result, provenance)
     _upgrade_attachment_mode(result, provenance)
 
-    set_user_providers(result.get("providers", {}))
+    result["providers"] = set_provider_configs(result.get("providers", {}))
 
     return ResolvedConfig(
         raw=result,

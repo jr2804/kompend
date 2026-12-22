@@ -40,7 +40,7 @@ from kompend.core.resolution.xref_checker import CrossReferenceResult
 from kompend.core.store import vault_db_path
 from kompend.core.templates import get_template_loader
 from kompend.core.verbosity import is_verbose
-from kompend.llm.user_providers import set_user_providers
+from kompend.llm.providers import set_provider_configs
 from kompend.logging import get_logger
 from kompend.memory.lifecycle import update_memory_for_compile
 from kompend.output.base import BaseOutputWriter
@@ -89,7 +89,7 @@ class WikiPipeline:
         splitter: SourceSplitter | None = None,
     ) -> None:
         self.config = config
-        set_user_providers(config.providers)
+        set_provider_configs(config.providers)
         self.downloader = downloader
         self.parser = parser
         self.chunker = chunker

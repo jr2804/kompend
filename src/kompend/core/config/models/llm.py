@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import AliasChoices, BeforeValidator, Field
 
@@ -31,26 +31,15 @@ class RlmConfig(_KompendBaseModel):
 
 
 class CompactionConfig(_KompendBaseModel):
-    """Rank-based context-compaction tuning (``[compile.llm.compaction]``).
+    """Context-compaction tuning (``[compile.llm.compaction]``).
 
-    The compaction stack itself is built for every ``context_manager`` preset
-    (see ``kompend.agents.context_manager``); these knobs shape it. The
-    summarizer presets fold history into a summary; ``sliding`` trims instead,
-    so there ``keep_tokens`` bounds the retained tail (capped at half the
-    trigger) and no judge or summary is involved. ``judge`` names a
-    decision-model string (as in ``[decision].model``) that ranks steps
-    keep/reduce/drop before the summarizing tier runs; without it the stack
-    clears and deduplicates tool results and summarizes. ``keep_tokens`` is
-    the recent tail the judge may never touch; ``min_growth_tokens`` gates the
-    expensive tiers so a static context is not re-folded on every request
-    (prompt-cache protection). ``fallback_step_after`` counts consecutive
-    summarizer fallbacks before the trigger steps down by
-    ``fallback_step_fraction``: after that many fallbacks in a row the history
-    is systematically too big for the summarizer, so the trigger fires earlier
-    while the history is still summarizable.
+    ``keep_tokens`` bounds the recent tail kept unchanged by the summary or
+    sliding trim; ``min_growth_tokens`` avoids re-folding a static context.
+    ``fallback_step_after`` counts consecutive summarizer fallbacks before the
+    compaction trigger steps down by ``fallback_step_fraction`` so a repeatedly
+    failing summarizer is given a smaller load.
     """
 
-    judge: str | None = None
     keep_tokens: int = 8_000
     min_growth_tokens: int = 2_048
     fallback_step_after: int = 2
@@ -236,7 +225,19 @@ class ProviderModelConfig(_KompendBaseModel):
     """Per-model settings within a provider (``[providers.<name>.models."<model>"]``)."""
 
     context_window: int | None = Field(
-        default=None, description="Context window length for this model (finest granularity, wins over provider-level and catalog values)"
+        default=None, description="Context window length for this model (finest granularity, wins over provider-level and profile values)"
+    )
+    base_url: str | None = Field(
+        default=None, description="Endpoint base URL for this model when it differs from the provider default (same api_key by default)"
+    )
+    api_key: str | None = Field(default=None, description="API key or ${VAR} reference for this model when it differs from the provider key")
+    api_type: LlmApiType | None = Field(
+        default=None,
+        description="Protocol/model-class prefix for this model on the provider (default: provider api_type)",
+    )
+    profile: dict[str, Any] | None = Field(
+        default=None,
+        description="Partial pydantic-ai ModelProfile overrides (supports_image_input, supports_json_schema_output, context_window, ...)",
     )
     explicit_reasoning_effort: str | None = Field(
         default=None,
@@ -260,7 +261,7 @@ class ProviderEndpoint(_KompendBaseModel):
         [providers.my-llama]
         base_url = "http://localhost:8081/v1"
         api_key = "${MY_API_KEY}"          # optional; env var reference
-        api_type = "openai-chat"           # openai-chat | openai-responses | anthropic
+        api_type = "openai-chat"           # openai-chat | openai-responses | anthropic | google | system-one | typesafe
         context_window = 32768             # default context window for all its models
 
         [providers.my-llama.models."mistral-nemo"]
@@ -282,7 +283,7 @@ class ProviderEndpoint(_KompendBaseModel):
     api_key: str | None = Field(default=None, description="API key or env var reference like ${VAR_NAME}")
     api_type: LlmApiType = Field(
         default=LlmApiType.OPENAI_CHAT,
-        description="Wire protocol the endpoint speaks: openai-chat (/v1/chat/completions), openai-responses (/v1/responses), or anthropic (/v1/messages)",
+        description="Endpoint protocol prefix: openai-chat (/v1/chat/completions), openai-responses, anthropic (/v1/messages), google, system-one, typesafe",
     )
     context_window: int | None = Field(
         default=None, description="Default context window length for all models on this provider (overrides auto-discovery; per-model entries win)"
@@ -290,7 +291,7 @@ class ProviderEndpoint(_KompendBaseModel):
     models: dict[str, ProviderModelConfig] = Field(default_factory=dict, description="Per-model settings keyed by model name")
     max_connections: int | None = Field(
         default=None,
-        description="Max parallel LLM connections to this provider (client-side). Clips compile.workers when set. None = no limit",
+        description="Max parallel connections to this provider: limits parse workers and client concurrency when set. None = no limit",
     )
 
 

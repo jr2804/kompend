@@ -1,41 +1,34 @@
 """The pydantic-ai-backed embedding provider.
 
-pydantic-ai pulls the provider SDKs (anthropic, openai, typesafe, …) into
-interpreter startup, so the provider that needs them lives here — apart from
-the import-light contract in :mod:`kompend.rag.vector_store` and the
-interface in :mod:`kompend.rag.embedding_base`.
-
-Import this module where a provider is actually built; never from a module
-that only needs the protocol.
+Lives apart from the import-light :mod:`kompend.rag.vector_store` module so
+modules that only need vector-store protocols never pull pydantic-ai.
 """
 
 from __future__ import annotations
 
-import os
 from importlib import import_module
 from typing import Any
 
-from kompend.llm.constants import OLLAMA_DEFAULT_BASE_URL
+from pydantic_ai.providers import infer_provider
+
+from kompend.llm.model_id import to_native_model_string
+from kompend.llm.providers import build_endpoint_provider, native_provider_for, provider_configs
 from kompend.rag.embedding_base import EmbeddingProvider
 from kompend.rag.multimodal import MediaEmbeddingUnsupported, OllamaMediaEmbedder
-from kompend.rag.vector_store import to_pydantic_ai_embedding_string
 
 
 class PydanticAIEmbeddingProvider(EmbeddingProvider):
     """Embedding via pydantic-ai's :class:`~pydantic_ai.Embedder`.
 
-    Supports every remote embedding provider pydantic-ai ships (openai,
-    ollama, google, cohere, bedrock).
-    The *model_string* uses the same ``provider:model`` convention as
-    :func:`kompend.llm.models.build_model`.
+    Supports every embedding provider pydantic-ai ships (openai, ollama, google,
+    cohere, bedrock, voyageai, sentence-transformers) plus custom
+    ``[providers.<name>]`` endpoints. The model string uses ``provider:model`` or
+    ``provider/model`` form.
     """
 
     def __init__(self, model_string: str, *, dim: int | None = None) -> None:
-        self._model_string = model_string
-        self._embedder = build_embedder(model_string)
-        #: Known vector dimensionality shortcut — set by callers (tests, factory
-        #: sites) that already know the dimension, so ``.dim`` does not need a
-        #: probe embed. ``None`` keeps the auto-detect path.
+        self._model_string = to_native_model_string(model_string)
+        self._embedder = build_embedder(self._model_string)
         self._dim: int | None = dim
         self._media: OllamaMediaEmbedder | None = None
         self._media_checked = False
@@ -43,7 +36,6 @@ class PydanticAIEmbeddingProvider(EmbeddingProvider):
     @property
     def dim(self) -> int:
         if self._dim is None:
-            # Determine dimensionality by embedding a short probe text.
             self._dim = len(self.embed("dimension probe"))
         return self._dim
 
@@ -79,38 +71,32 @@ class PydanticAIEmbeddingProvider(EmbeddingProvider):
 
 
 def build_embedder(model_string: str) -> Any:
-    """Build a pydantic-ai ``Embedder`` with Ollama base_url support.
+    """Build a pydantic-ai ``Embedder`` via native ``infer_embedding_model``.
 
-    Mirrors the pattern in :mod:`kompend.llm.models`: when the provider is
-    Ollama, explicitly construct ``OllamaProvider`` with the local default
-    ``base_url`` so it works out-of-the-box without ``OLLAMA_BASE_URL``.
-
-    Returns ``pydantic_ai.Embedder``; the annotation is ``Any`` because the
-    pydantic-ai imports are call-site (``import_module``, per the repo-wide
-    runtime-only-import rule) and ``TYPE_CHECKING`` blocks are banned — this
-    module is reachable from lint report rendering, which must stay
-    import-light.
+    Accepts ``provider:model`` or ``provider/model`` and applies provider
+    overrides from ``[providers.<name>]`` before delegating model selection to
+    pydantic-ai.
     """
     pydantic_ai = import_module("pydantic_ai")
-    if model_string.startswith("ollama:"):
-        ollama_providers = import_module("pydantic_ai.providers.ollama")
-        base_url = os.getenv("OLLAMA_BASE_URL") or OLLAMA_DEFAULT_BASE_URL
-        provider = ollama_providers.OllamaProvider(base_url=base_url)
-        embeddings = import_module("pydantic_ai.embeddings")
-        model = embeddings.infer_embedding_model(model_string, provider_factory=lambda _: provider)
-        return pydantic_ai.Embedder(model)
-    return pydantic_ai.Embedder(model_string)
+    embeddings = import_module("pydantic_ai.embeddings")
+    native_ref = to_native_model_string(model_string)
+    return pydantic_ai.Embedder(embeddings.infer_embedding_model(native_ref, provider_factory=_embed_provider_factory))
+
+
+def _embed_provider_factory(name: str) -> Any:
+    """Provider factory for ``infer_embedding_model`` honouring ``[providers.<name>]``."""
+    cfg = provider_configs().get(name)
+    if cfg is not None and cfg.base_url:
+        return build_endpoint_provider(cfg.api_type, name=name, base_url=cfg.base_url, api_key=cfg.api_key)
+    native = native_provider_for(name, cfg)
+    if native is not None:
+        return native
+    return infer_provider(name)
 
 
 def make_provider(
     embedding_model: str,
     dim: int | None = None,
 ) -> EmbeddingProvider:
-    """Select an embedding provider based on model name.
-
-    Uses the same ``provider/model`` or ``provider:model`` convention as
-    :func:`kompend.llm.models.build_model`. An explicit provider prefix is
-    required — there is no fallback to a local embedding provider.
-    """
-    pydantic_ai_string = to_pydantic_ai_embedding_string(embedding_model)
-    return PydanticAIEmbeddingProvider(model_string=pydantic_ai_string, dim=dim)
+    """Build an ``EmbeddingProvider`` for a ``provider:model`` or ``provider/model`` string."""
+    return PydanticAIEmbeddingProvider(model_string=embedding_model, dim=dim)

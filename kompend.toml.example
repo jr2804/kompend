@@ -196,36 +196,54 @@ search_snippet_chars = 300 # max chars of a search-result snippet (RAG / RRF / h
 
 # ── Custom providers ─────────────────────────────────────────────────────
 #
-# Define OpenAI-compatible endpoints that are not natively supported by
-# pydantic-ai or listed in the models.dev catalog.  Each provider gets a
-# short name that becomes the ``provider/`` prefix in model strings.
+# Model strings use pydantic-ai's '<provider>:<model>' form ('openai:...',
+# 'google:gemini-...', 'ollama:...', 'anthropic:...') or '<provider>/<model>'.
+# Built-in pydantic-ai providers need no [providers.*] block at all (they read
+# their own env API key by default, or the overrides below).
 #
-# RECOMMENDED: define providers globally in ~/.config/kompend/config.toml —
+# Custom endpoints (not built into pydantic-ai) live in [providers.<name>] with a
+# base_url. One provider block can route individual models to other endpoints or
+# protocols (Anthropic, Google, SystemOne) under the same key using
+# [providers.<name>.models."<model>"] overrides - no separate provider aliases.
+#
+# RECOMMENDED: define providers globally in ~/.config/kompend/config.toml -
 # they carry credentials and are usually machine-wide, not per-vault.
 #
-# Example — self-hosted llama.cpp server:
+# Example - self-hosted OpenAI-compatible endpoint plus a model on Anthropic and
+# one on SystemOne under the same provider name:
 #
-#   [providers.my-llama]
+#   [providers.my-gateway]
 #   base_url = "http://localhost:8081/v1"
-#   api_key = "${MY_API_KEY}"            # optional; resolved from env var
-#   api_type = "openai-chat"             # openai-chat (default) | openai-responses | anthropic
+#   api_key = "${MY_API_KEY}"            # optional; ${VAR} env var reference
+#   api_type = "openai-chat"             # openai-chat (default) | openai-responses | anthropic | google | system-one | typesafe
 #   context_window = 32768               # default context window for all its models
 #
+#   [providers.my-gateway.models."claude-model"]
+#   api_type = "anthropic"
+#   base_url = "https://gateway.example/anthropic"   # Anthropic SDK appends /v1/messages
+#
+#   [providers.my-gateway.models."jev-model"]
+#   api_type = "system-one"
+#   base_url = "https://gateway.example/systemone"   # SystemOneModel appends /v1/systemone
+#
 #   # Per-model context window (finest granularity, wins over provider-level):
-#   [providers.my-llama.models."mistral-nemo"]
+#   [providers.my-gateway.models."mistral-nemo"]
 #   context_window = 131072
-#   # Raw value forwarded verbatim to the model's native reasoning field.
-#   # Only for a server whose ladder needs a spelling the generic levels
-#   # cannot produce; "none"/"off" still disables thinking.
+#   # Partial ModelProfile overrides for custom models (native ModelProfile keys):
+#   # [providers.my-gateway.models."my-vlm"]
+#   # profile = { supports_image_input = true }
+#   # Raw value forwarded verbatim to the model's reasoning setting.
 #   explicit_reasoning_effort = "medium"
 #
-# Then use it in [compile.llm]:
+# Native provider override blocks (omit base_url to override only credentials or
+# window, e.g. [providers.google] api_key = "..." used with google:gemini-...):
 #
-#   default_model = "my-llama/mistral-nemo"
+#   [providers.google]
+#   api_key = "${GOOGLE_API_KEY}"
 #
-# The ``api_key`` value supports ``${VAR_NAME}`` env-var references.
-# If omitted, a placeholder key is sent (works for keyless endpoints).
-# ``context_window`` overrides auto-discovery.
+# Then use it in [compile.llm] (or [decision] for a decision model):
+#
+#   default_model = "my-gateway/mistral-nemo"   # or 'my-gateway:model' for native prefixes
 
 # ── Compile settings ────────────────────────────────────────────────────
 
@@ -477,8 +495,8 @@ default_model = "${KOMP_LLM_DEFAULT_MODEL}"
 
 # Context window discovery:
 # The context window (max_input / max_output tokens) is discovered
-# automatically: [providers.<name>] override → Ollama /api/show →
-# models.dev catalog. If discovery fails, these fallback values are used:
+# automatically: [providers.<name>] override → native model profile
+# (incl. Ollama served num_ctx). If no window is known, these fallbacks are used:
 # fallback_max_input = 8192
 # fallback_max_output = 4096
 
@@ -683,20 +701,12 @@ context_manager = "default"  # aggressive, sliding; or false to disable
 
 # Compaction tuning, honoured by every preset above. The preset picks the
 # trigger and the tiers; this block tunes what the stack keeps: zero-cost
-# clearing of old tool results, deduplication of superseded file reads, an
-# optional judge-ranked relevance pass, then a summary written from the
-# project doctrine (templates/compaction/doctrine.md.j2). For "sliding" only
-# keep_tokens and min_growth_tokens apply (no judge, no summary).
+# clearing of old tool results, deduplication of superseded file reads, then
+# a summary written from the project doctrine
+# (templates/compaction/doctrine.md.j2). For "sliding" only keep_tokens and
+# min_growth_tokens apply (no LLM call).
 [compile.llm.compaction]
-# Judge for the relevance tier: the decision model ranks each history step
-# keep/reduce/drop before summarising. Leave it unset to use the model named in
-# [decision] - that section is the one place a decision model is configured,
-# and this key only overrides it for compaction. With no decision model
-# configured the tier is skipped; clearing, deduplication and summarising still
-# run. A "provider/model" string, as in [decision].model.
-# judge = "typesafe/jev-latest"
-
-# Recent tail, in tokens, the relevance judge may never touch (8000).
+# Recent tail, in tokens, the summary or sliding trim keeps unchanged (8000).
 # keep_tokens = 8000
 
 # Token growth that re-arms compaction after a pass (2048). A fold rewrites

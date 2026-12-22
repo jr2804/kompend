@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import Final, Protocol, cast
 
+from pydantic_ai.providers import infer_provider_class
+
 from kompend.core.config import ProviderEndpoint
 from kompend.diagnostics.base import CheckResult
-from kompend.llm import catalog, model_slug, provider_id_of
-from kompend.llm.models import is_known_provider
+from kompend.llm import model_slug, provider_id_of
 from kompend.logging import get_logger
 
 #: The provider id Ollama models carry in ``provider/model`` strings.
@@ -86,39 +87,6 @@ class _LoadedModel(Protocol):
     digest: str | None
 
 
-def check_catalogue() -> CheckResult:
-    """Report the models.dev catalogue and refresh it when it is stale.
-
-    The catalogue answers three questions kompend asks at build time: whether a
-    provider is known, which API base URL and env var it uses, and how large a
-    model's context and output limits are. ``llmdb`` downloads the payload
-    instead of shipping it, so kompend caches it (see
-    :mod:`kompend.llm.catalog`) and this check is the only place that refreshes
-    an old copy.
-    """
-    name = "model-catalogue"
-    try:
-        refreshed = catalog.ensure_fresh()
-        current = catalog.snapshot()
-    except Exception as exc:  # an unusable catalogue is the fact being reported
-        return CheckResult(name, False, f"Model catalogue unavailable: {exc}")
-    if current is None:
-        return CheckResult(
-            name,
-            False,
-            "Model catalogue unavailable: download failed and no cached copy exists. Providers are then resolved from [providers.<name>] only.",
-            warning=True,
-        )
-    age = catalog.age()
-    age_text = "just now" if age is None else f"{age.total_seconds() / 3600:.1f} h old"
-    verb = "refreshed" if refreshed else "cached"
-    return CheckResult(
-        name,
-        True,
-        f"{len(current.providers)} providers ({verb}, {age_text}, TTL {catalog.CACHE_TTL_HOURS} h)",
-    )
-
-
 def check_custom_providers(
     providers: Mapping[str, ProviderEndpoint],
     referenced_providers: set[str] | None = None,
@@ -141,8 +109,11 @@ def check_custom_providers(
             continue
         checked.append(provider_name)
         if not endpoint.base_url:
-            if is_known_provider(provider_name):
+            try:
+                infer_provider_class(provider_name)
                 continue
+            except ValueError:
+                pass
             failures.append(f"{provider_name}: missing base_url")
             continue
         request = urllib.request.Request(endpoint.base_url.rstrip("/") + "/models")  # noqa: S310 — the URL is the operator's own [providers.<name>] entry
