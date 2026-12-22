@@ -19,11 +19,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
+from pydantic_ai.exceptions import ModelQuotaExceededError
+
 from kompend.agents.base import AgentSpec, KompendAgentBase
 from kompend.compilation.adaptation import AdaptationSignal
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.utils.exceptions import LLMTransientError
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.decision import (
     CitationPresenceVerdict,
     DecisionState,
@@ -38,7 +39,6 @@ from kompend.llm.decision import (
     decision_model_string,
 )
 from kompend.llm.errors import is_quota_refusal
-from kompend.llm.models import build_decision_model
 from kompend.logging import get_logger
 
 logger = get_logger(__name__)
@@ -75,7 +75,6 @@ SPEC_DECISION: Final[AgentSpec] = AgentSpec(
     system_template_name="error_triage_system.md.j2",
     template_prefix="decision/",
     temperature=0.0,
-    model_builder=build_decision_model,
 )
 
 
@@ -94,7 +93,6 @@ SPEC_ADAPTATION: Final[AgentSpec] = AgentSpec(
     system_template_name="error_triage_system.md.j2",
     template_prefix="decision/",
     temperature=0.0,
-    model_builder=build_decision_model,
 )
 
 
@@ -132,7 +130,6 @@ SPEC_QUERY_INTENT: Final[AgentSpec] = AgentSpec(
     system_template_name="query_intent_system.md.j2",
     template_prefix="decision/",
     temperature=0.0,
-    model_builder=build_decision_model,
 )
 
 
@@ -338,7 +335,6 @@ SPEC_REFERENCE_LIST: Final[AgentSpec] = AgentSpec(
     system_template_name="reference_navigation_list_system.md.j2",
     template_prefix="decision/",
     temperature=0.0,
-    model_builder=build_decision_model,
 )
 
 
@@ -350,7 +346,6 @@ SPEC_CITATION_PRESENCE: Final[AgentSpec] = AgentSpec(
     system_template_name="reference_navigation_citation_system.md.j2",
     template_prefix="decision/",
     temperature=0.0,
-    model_builder=build_decision_model,
 )
 
 
@@ -472,7 +467,7 @@ def _is_dead_model_error(exc: BaseException) -> bool:
     config error (bad model string, unknown provider) or a model error says
     the question or the configuration is wrong — failing over would mask it.
     """
-    if isinstance(exc, BreakerOpenError):
+    if isinstance(exc, ModelQuotaExceededError):
         return True
     if isinstance(exc, LLMTransientError):
         return True
@@ -487,7 +482,6 @@ SPEC_FIGURE_RELEVANCE: Final[AgentSpec] = AgentSpec(
     system_template_name="figure_relevance_system.md.j2",
     template_prefix="decision/",
     temperature=0.0,
-    model_builder=build_decision_model,
 )
 
 

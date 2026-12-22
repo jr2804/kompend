@@ -52,7 +52,7 @@ from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
 from kompend.core.types import ReasonCode, StageOutcome
 from kompend.llm.context_window import ContextSource, ContextWindow
-from kompend.llm.overflow import stated_context_size
+from kompend.llm.errors import stated_context_size
 from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN
 from kompend.logging import get_logger
 

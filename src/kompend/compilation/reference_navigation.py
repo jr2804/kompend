@@ -41,6 +41,7 @@ from kompend.agents.decision import (
 from kompend.core.cache.store import CacheStore
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.models import ResolvedChunk
+from kompend.core.models.enums import MetadataField
 from kompend.core.templates import get_template_loader
 from kompend.logging import get_logger
 
@@ -361,7 +362,7 @@ def cache_identity(decision: DecisionConfig | None, *, ignore_model: bool) -> di
     identity = {"prompt": prompt_identity()}
     model = decision.resolved_model() if decision is not None else None
     if model and not ignore_model:
-        identity["model"] = model
+        identity[MetadataField.MODEL.value] = model
     return identity
 
 

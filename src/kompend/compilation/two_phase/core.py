@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 
+from pydantic_ai.exceptions import ModelQuotaExceededError
+
 from kompend.agents.base import KompendAgentBase
 from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.failure import UnitFailureLog, classify_agent_failure
@@ -16,7 +18,6 @@ from kompend.compilation.schema import ExtractionOutput
 from kompend.core.models import ElementType, GraphEdge, ImageRef, MetadataField, ResolvedChunk, WikiNode
 from kompend.core.text.slug import slugify as _canonical_slugify
 from kompend.core.utils.exceptions import LLMContextOverflowError
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.request_budget import (
     CONTEXT_SAFETY_FRACTION,
     CONTEXT_SAFETY_TOKENS,
@@ -230,7 +231,7 @@ def try_pydanticai_extraction(
         # the provider named, so swallowing it here would lose the only
         # number that can fix the request.
         raise
-    except BreakerOpenError:
+    except ModelQuotaExceededError:
         # A refusal is not this unit's failure: the model is tripped for the
         # rest of the run, and every later unit would be refused locally.
         # Propagate so the stage stops instead of logging one refusal per batch.

@@ -27,10 +27,8 @@ from kompend.core.config._configs import (
     CompactionConfig,
     ContextManagerPreset,
     LLMConfig,
-    ReasoningEffort,
     RlmConfig,
 )
-from kompend.llm.debug import _DebugSource
 from kompend.llm.usage import UsageTracker
 from kompend.types import JSONValue
 
@@ -65,32 +63,12 @@ class ContextHost(Protocol):
         """Class flag: may the model compact its own history mid-run?"""
 
 
-class ModelHost(_DebugSource, Protocol):
-    """What :mod:`kompend.agents.base.models` reads to build the model.
-
-    Extends the debug contract :class:`kompend.agents.kompend_model.KompendModel`
-    already asks of the agent it wraps (``stage``, ``current_source_id``,
-    ``_last_debug_file``), so the wrapper's debug hook is satisfied by the
-    same object the wiring passes in.
-    """
+class ModelHost(Protocol):
+    """What :mod:`kompend.agents.base.models` reads to build the model."""
 
     model_string: str
-    fallback_models: list[str] | None
-    reasoning_effort: ReasoningEffort | None
     llm: LLMConfig | None
-    context_window: int | None
     usage_tracker: UsageTracker | None
-    #: The agent's output type; ``str`` for a free-text agent.
-    result_type: type
-
-    def _estimate_prompt_tokens(self, messages: Sequence[ModelMessage]) -> int | None:
-        """Rough token count of a request payload, ``None`` when unknown."""
-
-    def _model_max_output(self) -> int | None:
-        """The model's own output limit, ``None`` when the catalog is silent."""
-
-    def _output_ceiling(self, messages: Sequence[ModelMessage]) -> int | None:
-        """Tokens one request may generate, ``None`` when nothing is sent."""
 
 
 class RetryHost(Protocol):

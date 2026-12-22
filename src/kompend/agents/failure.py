@@ -43,8 +43,7 @@ from kompend.core.utils.exceptions import (
     LLMTransientError,
     OutputBudgetExceeded,
 )
-from kompend.llm.errors import is_transient_error
-from kompend.llm.overflow import is_context_overflow
+from kompend.llm.errors import is_context_overflow, is_transient_error
 from kompend.logging import get_logger
 
 #: A ``ValidationError`` link carries the failure detail under ``.errors()``.

@@ -17,18 +17,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final, cast
+from typing import Final
 
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, on_event
 from pydantic_ai.models import Model
 from pydantic_ai_harness.compaction import (
-    CompactionStrategy,
     CompactOnRequest,
     ContextUsageMeasuredEvent,
 )
 
 from kompend.agents.base.deps import DepsT
+from kompend.agents.base.model_hooks import UsageTrackingModel
 from kompend.agents.base.protocols import ContextHost
 from kompend.agents.context_manager import (
     _SLIDING_COMPRESS_THRESHOLD,
@@ -36,11 +36,10 @@ from kompend.agents.context_manager import (
     build_fallback_compaction,
     build_sliding_compaction,
 )
-from kompend.agents.kompend_model import KompendModel
 from kompend.agents.rlm import _DEFAULT_NODE_BUDGET, RLMCapability
 from kompend.core.config._configs import CompactionConfig, ContextManagerPreset, RlmConfig
 from kompend.core.templates import get_template_loader
-from kompend.llm.models import build_decision_model, build_model
+from kompend.llm.models import build_model
 from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
@@ -119,7 +118,7 @@ def resolve_context_capability(
 
     tokenizer = _request_tokenizer(agent)
     if preset is ContextManagerPreset.SLIDING:
-        return build_sliding_compaction(
+        compaction_cap = build_sliding_compaction(
             context_window=agent.context_window,
             compress_threshold=threshold,
             keep_messages=keep,
@@ -128,22 +127,21 @@ def resolve_context_capability(
             tokenizer=tokenizer,
             protected_tools=agent.protected_tool_results,
         )
-
-    judge = _resolve_compaction_judge(compaction)
-    return build_fallback_compaction(
-        context_window=agent.context_window,
-        compress_threshold=threshold,
-        keep_messages=keep,
-        model=model,
-        judge=judge,
-        keep_tokens=compaction.keep_tokens,
-        min_growth_tokens=compaction.min_growth_tokens,
-        fallback_step_after=compaction.fallback_step_after,
-        fallback_step_fraction=compaction.fallback_step_fraction,
-        instructions=get_template_loader().render(_DOCTRINE_TEMPLATE),
-        tokenizer=tokenizer,
-        protected_tools=agent.protected_tool_results,
-    )
+    else:
+        compaction_cap = build_fallback_compaction(
+            context_window=agent.context_window,
+            compress_threshold=threshold,
+            keep_messages=keep,
+            model=model,
+            keep_tokens=compaction.keep_tokens,
+            min_growth_tokens=compaction.min_growth_tokens,
+            fallback_step_after=compaction.fallback_step_after,
+            fallback_step_fraction=compaction.fallback_step_fraction,
+            instructions=get_template_loader().render(_DOCTRINE_TEMPLATE),
+            tokenizer=tokenizer,
+            protected_tools=agent.protected_tool_results,
+        )
+    return compaction_cap
 
 
 def _request_tokenizer(agent: ContextHost) -> Callable[[str], int]:
@@ -162,29 +160,6 @@ def _request_tokenizer(agent: ContextHost) -> Callable[[str], int]:
         return chars_to_tokens(len(text), chars_per_token=density)
 
     return count
-
-
-def _resolve_compaction_judge(compaction: CompactionConfig) -> Model | None:
-    """Build the judge the relevance tier ranks steps with, or ``None`` when it cannot.
-
-    A judge is a decision model: ``[decision]`` names it and ``compaction.judge``
-    overrides that for this feature. A judge string that no longer builds - a
-    typo, a provider block that was removed - must not abort every compile: the
-    tier is optional, so it is skipped with a warning and the rest of the stack
-    (clearing tool results, deduplicating reads, summarizing) still runs.
-    """
-    if not compaction.judge:
-        return None
-    try:
-        return build_decision_model(compaction.judge)
-    except (ValueError, ImportError) as exc:
-        logger.warning(
-            "Compaction judge %r could not be built (%s); skipping the relevance tier - "
-            "compaction still clears tool results, deduplicates reads and summarizes.",
-            compaction.judge,
-            exc,
-        )
-        return None
 
 
 def resolve_compact_on_request(
@@ -206,7 +181,7 @@ def resolve_compact_on_request(
     """
     if not agent.compact_on_request or capability is None:
         return None
-    return CompactOnRequest(strategy=cast(CompactionStrategy[DepsT], capability))
+    return CompactOnRequest()
 
 
 def resolve_rlm_capability(
@@ -218,7 +193,7 @@ def resolve_rlm_capability(
     Returns ``None`` when RLM is disabled (``rlm`` unset or
     ``enable = false``). The sub-model defaults to the agent's top-level
     model (same failover chain); ``sub_model`` resolves via
-    ``build_model`` and is wrapped in :class:`KompendModel` for usage
+    ``build_model`` and is wrapped in :class:`model hooks` for usage
     tracking.
 
     Args:
@@ -235,19 +210,16 @@ def resolve_rlm_capability(
     sub_model_str = rlm.sub_model
     depth = rlm.max_depth
     node_budget = rlm.node_budget
-    if sub_model_str:
-        sub_model: Model = KompendModel(
-            build_model(sub_model_str),
-            usage_tracker=agent.usage_tracker,
-        )
-    else:
-        sub_model = model
+    tracker = agent.usage_tracker
+    plain_sub: Model = build_model(sub_model_str) if sub_model_str else model
+    sub_model: Model = UsageTrackingModel(plain_sub, usage_tracker=tracker) if tracker is not None else plain_sub
+    main_model: Model = UsageTrackingModel(model, usage_tracker=tracker) if tracker is not None else model
     return RLMCapability(
         context_field=agent.rlm_context_field,
         code_timeout=code_timeout,
         sub_model=sub_model,
         max_tool_calls=max_tool_calls,
-        main_model=model,
+        main_model=main_model,
         depth=depth,
         node_budget=node_budget or _DEFAULT_NODE_BUDGET,
     )

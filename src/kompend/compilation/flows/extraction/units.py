@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 from typing import Final
 
+from pydantic_ai.exceptions import ModelQuotaExceededError
 from pydantic_ai.messages import ModelMessage
 
 from kompend.agents.context import (
@@ -45,7 +46,6 @@ from kompend.core.config._configs import ExtractionStrategy
 from kompend.core.models.enums import CacheDeps
 from kompend.core.text.windows import split_text_windows
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.format import encode_payload
 from kompend.llm.request_budget import calibrated_density_for
 from kompend.logging import get_logger
@@ -307,7 +307,7 @@ def extract_incremental(  # noqa: PLR0915 — batch loop + breaker guard; long b
                     # the error carries the limit the provider named.
                     failed_size = len(combined)
                     raise
-                except BreakerOpenError:
+                except ModelQuotaExceededError:
                     # The model is tripped for the rest of this run. The
                     # remaining batches would all be refused before sending,
                     # so stop the source and let the compiler report the cause.

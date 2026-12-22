@@ -36,7 +36,6 @@ from kompend.agents.base import AgentSpec, KompendAgentBase
 from kompend.chunking.outline import OutlineNode
 from kompend.core.config._configs import DecisionConfig
 from kompend.llm.decision import decision_model_string
-from kompend.llm.models import build_decision_model
 from kompend.logging import get_logger
 
 #: Most questions the decision endpoint answers in one request. The cap is the
@@ -284,7 +283,6 @@ SPEC_TRAVERSAL: Final[AgentSpec] = AgentSpec(
     template_prefix="decision/",
     temperature=0.0,
     retries=1,
-    model_builder=build_decision_model,
     validate_output=_traversal_validate_output,
 )
 

@@ -107,7 +107,7 @@ class GenerationPage(BaseModel):
 # Type coercion for small-model output (None→"", non-list→[], dict→slug
 # extraction, non-dict filtering) is handled centrally by
 # ``normalize_for_schema`` in ``llm/format.py``, called from ``salvage_json``
-# and ``KompendModel._repair_tool_call_args``.  No per-field validators here.
+# and ``postprocess.repair_structured_response``.  No per-field validators here.
 
 
 class GenerationOutput(BaseModel):

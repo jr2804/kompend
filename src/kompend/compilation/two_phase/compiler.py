@@ -22,6 +22,8 @@ from __future__ import annotations
 import time
 from typing import NamedTuple
 
+from pydantic_ai.exceptions import ModelQuotaExceededError
+
 from kompend.compilation.asset_registry import AssetIdMap, assign_asset_ids
 from kompend.compilation.base import BaseCompiler
 from kompend.compilation.flows.assembly import (
@@ -51,7 +53,6 @@ from kompend.core.templates import get_template_loader
 from kompend.core.text.density import conservative_tokens
 from kompend.core.text.matching import cosine as cosine_similarity
 from kompend.core.utils.exceptions import LLMOutputError
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextWindow, discover_context_window
 from kompend.llm.request_budget import EffectiveWindow
 from kompend.llm.usage import UsageTracker
@@ -176,7 +177,7 @@ class TwoPhaseCompiler(BaseCompiler):
         ref_start = time.monotonic()
         try:
             run_reference_extraction(self, chunks, ref_store)
-        except BreakerOpenError:
+        except ModelQuotaExceededError:
             # A tripped model cannot serve the main pass either. Stop with the
             # breaker's cause instead of logging "non-fatal" and failing every
             # extraction batch behind it.

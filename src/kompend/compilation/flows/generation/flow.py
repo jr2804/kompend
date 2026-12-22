@@ -13,6 +13,7 @@ import re
 from collections import deque
 from typing import Any, Final
 
+from pydantic_ai.exceptions import ModelQuotaExceededError
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai_harness.step_persistence import SqliteStepStore, StepStore
 
@@ -81,7 +82,6 @@ from kompend.core.utils.exceptions import (
     LLMOutputError,
     LLMTransientError,
 )
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.decision import DecisionState, ErrorAction
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens, tokens_to_chars
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
@@ -196,7 +196,7 @@ def run_generation(
                     exc,
                 )
                 raise
-        except BreakerOpenError:
+        except ModelQuotaExceededError:
             # The model is circuit-broken for the rest of this run: every
             # remaining segment would be refused without a call. Stop here
             # instead of recording one refusal per segment.
@@ -838,7 +838,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     last_error = str(exc)
                     break
                 raise
-            except BreakerOpenError:
+            except ModelQuotaExceededError:
                 # Run-wide refusal: the next segment would be refused too.
                 raise
             except (LLMTransientError, LLMOutputError) as exc:

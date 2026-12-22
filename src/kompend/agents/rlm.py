@@ -120,7 +120,7 @@ class RLMCapability(AbstractCapability[Any]):
     Supplies the ``execute_code`` tool (REPL sandbox with the deps context
     pre-loaded) and the RLM mode instructions. The sub-model, when set,
     powers ``llm_query()`` inside the REPL; wrap it in
-    :class:`~kompend.agents.kompend_model.KompendModel` for usage tracking.
+    native model hooks for usage tracking.
     """
 
     def __init__(
@@ -258,7 +258,7 @@ def _get_repl(
         if repl is None:
             # The dependency annotates ``sub_model`` as ``str | None`` but its
             # REPL forwards the value to ``model_request_sync``, which accepts
-            # ``Model | str`` — a KompendModel flows through unchanged.
+            # ``Model | str`` — a model hooks flows through unchanged.
             repl = REPLEnvironment(
                 context=context,
                 config=RLMConfig(

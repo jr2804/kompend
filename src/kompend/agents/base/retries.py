@@ -1,21 +1,7 @@
 """Transient-retry policy, failure mapping and cache-rejection sniffing.
 
-The transient-retry loop (``invoke_agent`` and its helpers) retries transient
-transport errors with a linear backoff and delegates the empty-answer
-fast-fail (``EmptyAnswerError`` raised by
-``kompend.agents.kompend_model._fail_on_empty_answer``) to the stage
-unmolested — an empty answer must fail fast, a transient one retries;
-do not simplify either half. ``_map_agent_error`` turns everything else
-into the exception type the stage reports, and ``_is_cache_rejection``
-recognises provider schema mismatches that no retry can fix. The run's
-circuit breaker (:mod:`kompend.llm.breaker`) rides the same loop: a quota
-refusal trips the model unconditionally and a run of identical failures
-trips it past one full retry cycle, after which the loop refuses instead
-of sending.
-
-The agent is typed as :class:`~kompend.agents.base.protocols.RetryHost`
-rather than :class:`KompendAgentBase`: ``agent.py`` imports this module,
-so naming the class at runtime would close the cycle.
+Retries transient transport errors with backoff and leaves size verdicts
+and dead-quota refusals to the stage (or run boundary) that owns them.
 """
 
 from __future__ import annotations
@@ -26,6 +12,7 @@ import time
 from typing import Any, Final, Protocol
 
 from pydantic_ai import UsageLimits
+from pydantic_ai.exceptions import ModelQuotaExceededError
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 
 from kompend.agents.base.deps import DepsT
@@ -37,9 +24,13 @@ from kompend.core.utils.exceptions import (
     LLMOutputError,
     LLMTransientError,
 )
-from kompend.llm.breaker import BreakerOpenError, breaker_for_tracker
-from kompend.llm.errors import is_quota_refusal, is_transient_error, quota_cause
-from kompend.llm.overflow import is_context_overflow, stated_context_size
+from kompend.llm.errors import (
+    find_in_chain,
+    is_context_overflow,
+    is_quota_refusal,
+    is_transient_error,
+    stated_context_size,
+)
 from kompend.llm.throughput import MIN_TIMEOUT_S, timeout_for
 from kompend.llm.usage import UsageTracker
 
@@ -57,13 +48,6 @@ DEFAULT_SESSION_OVERHEAD: int = 2
 #: remedy logs its own line, so the agent reports these at ``INFO`` instead of
 #: a second ``WARNING ... failed`` for the same event.
 _SIZE_VERDICTS: Final[frozenset[AgentFailureKind]] = frozenset({AgentFailureKind.CONTEXT_OVERFLOW, AgentFailureKind.OUTPUT_LIMIT})
-#: Failure kinds that are arithmetic about the request, never evidence about
-#: the model: a size verdict the stage re-plans around, and a session that
-#: spent its own request budget. The breaker neither extends nor resets its
-#: consecutive-failure run on these - a model that keeps running out of turns
-#: is still answering every request it is sent (run ddbe3efc: three spent
-#: budgets tripped the model and ended the compile).
-_ARITHMETIC_VERDICTS: Final[frozenset[AgentFailureKind]] = _SIZE_VERDICTS | {AgentFailureKind.REQUEST_BUDGET}
 logger = logging.getLogger(__name__)
 
 
@@ -106,17 +90,10 @@ def invoke_agent(
 
     require_input_fit(agent, user_prompt, system_prompt, message_history)
 
-    # The run's breaker, if the call is scoped to a run. The check rides at
-    # the top of every attempt (not just the first): a trip mid-loop must
-    # refuse the next send, not sleep into it.
-    breaker = breaker_for_tracker(agent.usage_tracker)
-    model_id = agent.model_string
     retry_budget = agent._transient_retries()
     transient_left = retry_budget
     attempt = 0
     while True:
-        if breaker is not None:
-            breaker.check(model_id)
         try:
             settings = {
                 "deps": deps,
@@ -125,10 +102,7 @@ def invoke_agent(
                 "conversation_id": conversation_id,
                 "run_id": run_id,
             }
-            result = agent._agent.run_sync(user_prompt, instructions=system_prompt, **settings)
-            if breaker is not None:
-                breaker.record_success(model_id)
-            return result
+            return agent._agent.run_sync(user_prompt, instructions=system_prompt, **settings)
         except Exception as exc:
             if agent._prompt_cache and _is_cache_rejection(exc):
                 logger.warning(
@@ -139,34 +113,8 @@ def invoke_agent(
                 agent._prompt_cache = False
                 agent._agent = agent._build_agent()
                 continue
-            if breaker is not None:
-                if is_quota_refusal(exc):
-                    # The allowance is dead for the rest of the run: trip
-                    # the model and fail this call as a refusal, not as a
-                    # transient that would sleep and re-send into the outage.
-                    breaker.trip(model_id, quota_cause(exc), stage=deps.source_id)
-                    raise failure(agent, breaker.refusal(model_id), deps) from exc
-                would_retry = transient_left > 0 and is_transient_error(exc)
-                if classify_agent_failure(exc) in _ARITHMETIC_VERDICTS:
-                    # A size verdict is evidence about the request, not the
-                    # model: an answer outgrew its reserve, or an input-fit
-                    # guard refused a payload the stage can split. The stage
-                    # shrinks the batch/segment and sends again, so the
-                    # failure neither extends nor resets the model's
-                    # consecutive-failure run. Counting them tripped the
-                    # model for the rest of runs 7f0c2b1b (three reserve
-                    # aborts), 266ad50a (three generation segments the
-                    # local request-fit guard refused) and ddbe3efc (three
-                    # generation segments that spent their request budget).
-                    pass
-                elif breaker.record_failure(model_id, exc, retry_budget) and would_retry:
-                    # The run outlasted a full retry cycle across calls, but
-                    # this call still holds retries: refuse instead of
-                    # burning them against a model that keeps failing
-                    # identically. When no retry is left the loop falls
-                    # through to the existing raise path, so a call that
-                    # spends its whole budget fails exactly as before.
-                    raise failure(agent, breaker.refusal(model_id), deps) from exc
+            if is_quota_refusal(exc):
+                raise
             if transient_left <= 0 or not is_transient_error(exc):
                 raise
             attempt += 1
@@ -213,40 +161,10 @@ def require_input_fit(
     raise input_fit_refusal(type(agent).__name__, tokens, window)
 
 
-def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> LLMOutputError:
-    """Log a failed run once and return the exception the stage must see.
-
-    Both entry points (``run`` and ``run_with_messages``) fail the same
-    way, so the log line and the mapping live here instead of in two
-    identical ``except`` blocks that could drift apart.
-
-    A spent session budget is not a failure: nothing was refused and the
-    model is not at fault, so it is logged at ``INFO`` and the stage that
-    takes the remedy (a smaller session) logs the one line the operator
-    sees. Reporting it as ``WARNING ... failed`` here put two warnings on
-    the console for a single event, and the first one claimed a failure
-    where the resume contract had worked as designed.
-
-    A size verdict (context overflow, output limit) is the same shape: the
-    stage halves the payload and logs the remedy, so the verdict is
-    ``INFO`` too. ``WARNING`` is reserved for a failure no automatic remedy
-    covers.
-    """
+def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> Exception:
+    """Log a failed run once and return the exception the stage must see."""
     debug_hint = f" (debug: {agent._last_debug_file})" if agent._last_debug_file else ""
     ctx_info = _context_usage_str(agent.usage_tracker)
-    if isinstance(exc, BreakerOpenError):
-        # A refusal is the breaker's verdict, not a new failure: the trip
-        # already logged the one WARNING naming model, cause and stage, so
-        # every refused call after it is debug — otherwise one dead model
-        # floods the log with hundreds of identical warnings.
-        logger.debug(
-            "Agent '%s' refused on '%s': %s%s",
-            type(agent).__name__,
-            deps.source_id,
-            exc,
-            ctx_info,
-        )
-        return _map_agent_error(exc, model_string=agent.model_string, debug_hint=debug_hint)
     kind = classify_agent_failure(exc)
     if kind is AgentFailureKind.REQUEST_BUDGET:
         logger.info(
@@ -257,8 +175,6 @@ def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> LLMOutputError:
             ctx_info,
         )
     elif kind in _SIZE_VERDICTS:
-        # A size verdict, not a model failure: the stage halves the payload and
-        # logs the remedy, so this line only names the verdict at INFO.
         logger.info(
             "Agent '%s' needs a smaller payload on '%s': %s%s",
             type(agent).__name__,
@@ -279,43 +195,23 @@ def failure(agent: RetryHost, exc: Exception, deps: DepsT) -> LLMOutputError:
 
 
 def _context_usage_str(tracker: UsageTracker | None) -> str:
-    """Format the last-known context-window utilization for failure logs.
-
-    Returns an empty string when no context snapshot was recorded (capability
-    disabled or no request reached ``before_model_request``).
-    """
+    """Format the last-known context-window utilization for failure logs."""
     if tracker is None or tracker.context_budget <= 0:
         return ""
     pct = 100 * tracker.context_tokens / tracker.context_budget
     return f" (context: {tracker.context_tokens}/{tracker.context_budget} tokens, {pct:.0f}%)"
 
 
-def _map_agent_error(exc: Exception, *, model_string: str, debug_hint: str) -> LLMOutputError:
+def _map_agent_error(exc: Exception, *, model_string: str, debug_hint: str) -> Exception:
     """Map a provider failure to the exception the pipeline understands.
 
-    Four outcomes:
-
-    - an empty answer (:class:`EmptyAnswerError`, raised by the model layer
-      before the output-retry budget is spent) stays an empty answer: the
-      stage and the classifier both need to see *why* the unit has no
-      result, not a generic "agent failed";
-    - a breaker refusal (:class:`BreakerOpenError <kompend.llm.breaker.BreakerOpenError>`,
-      raised instead of sending to a quota-dead model) passes through
-      untouched: it is already the exception the stage must see, and mapping
-      it again would lose the trip cause;
-    - a request kompend itself refused for its input size
-      (:class:`LLMContextOverflowError` from :func:`require_input_fit`)
-      passes through untouched: it already names the window the request did
-      not fit, and re-deriving a limit from its own message would lose that;
-    - a context-window overflow becomes :class:`LLMContextOverflowError`
-      carrying the limit the provider named, so the stage can lower the
-      effective window and re-plan instead of failing the run;
-    - a transient failure becomes :class:`LLMTransientError` (retryable);
-    - everything else becomes :class:`LLMOutputError`.
+    Dead-quota (`ModelQuotaExceededError`) and input-fit refusal exceptions pass
+    through unchanged so stages never swallow them into per-unit fallbacks.
     """
+    quota = find_in_chain(exc, ModelQuotaExceededError)
+    if isinstance(quota, ModelQuotaExceededError):
+        return quota
     message = f"Agent failed for model '{model_string}': {exc}{debug_hint}"
-    if isinstance(exc, BreakerOpenError):
-        return exc
     refused = _refused_input(exc)
     if refused is not None:
         return refused

@@ -46,7 +46,7 @@ from kompend.compilation.two_phase.state import Extraction, ProgressFn, TwoPhase
 from kompend.core.models.enums import CacheDeps
 from kompend.core.text.windows import split_text_windows
 from kompend.llm.context_window import ContextWindow
-from kompend.llm.overflow import is_context_overflow, stated_context_size
+from kompend.llm.errors import is_context_overflow, stated_context_size
 from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 
 #: System part that announces the asset-lookup tools. Module-level so the
@@ -510,7 +510,7 @@ def _replan_section(
 def _is_context_overflow(exc: BaseException) -> bool:
     """Whether *exc* is a context-window overflow reported by the provider.
 
-    Delegates to :func:`kompend.llm.overflow.is_context_overflow` — one
+    Delegates to :func:`kompend.llm.errors.is_context_overflow` — one
     definition of the provider's markers, shared with the agent base and the
     window planner.
     """

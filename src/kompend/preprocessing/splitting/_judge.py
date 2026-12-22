@@ -35,7 +35,6 @@ from typing import Any, Final
 from pydantic import BaseModel, Field, create_model
 
 from kompend.agents.base import AgentSpec, build_agent
-from kompend.llm.models import build_decision_model
 from kompend.logging import get_logger
 from kompend.preprocessing.splitting._plan import (
     DEFAULT_MIN_SEGMENT_PAGES,
@@ -214,7 +213,6 @@ class DecisionModelSplitJudge:
             system_template_name="split_boundary_system.md.j2",
             template_prefix="decision/",
             temperature=0.0,
-            model_builder=build_decision_model,
         )
         agent = build_agent(spec, model_string=self._model_string, timeout=self._timeout, retries=0)
         deps = SplitJudgeDeps(

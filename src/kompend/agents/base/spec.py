@@ -29,7 +29,6 @@ from typing import Any
 
 from pydantic import BaseModel
 from pydantic_ai.agent.abstract import AgentRetries
-from pydantic_ai.models import Model
 
 from kompend.agents.base.deps import AgentDeps
 
@@ -60,7 +59,6 @@ class AgentSpec:
     temperature: float | None = None
     use_native_output: bool = False
     retries: int | AgentRetries | None = None
-    model_builder: Callable[[str], Model] | None = None
     #: Optional prompt hooks for agents whose prompt is computed, not
     #: templated. The hook receives the agent instance and the deps, so it can
     #: read ``agent.rlm`` / ``agent.skills`` / ``agent._template_loader`` the
@@ -172,7 +170,6 @@ def agent_class(spec: AgentSpec) -> type:
         "system_template_name": spec.system_template_name,
         "template_prefix": spec.template_prefix,
         "supports_delta_retry": spec.supports_delta_retry,
-        "model_builder": staticmethod(spec.model_builder) if spec.model_builder is not None else None,
     }
     if spec.temperature is not None:
         attrs["temperature"] = spec.temperature

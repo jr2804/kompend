@@ -1,6 +1,6 @@
 """VlmAgent — PydanticAI agent for VLM image captioning.
 
-Routes through the unified :class:`KompendAgentBase` → :class:`KompendModel` →
+Routes through the unified :class:`KompendAgentBase` → :class:model runtime hooks →
 ``build_model()`` path like every other agent, passing image bytes via a
 :class:`pydantic_ai.messages.BinaryContent` part in the user prompt.
 

@@ -64,7 +64,6 @@ from kompend.agents.base import AgentSpec, build_agent
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.text.matching import cosine
 from kompend.llm.decision import CandidateVerdict, decision_model_string
-from kompend.llm.models import build_decision_model
 from kompend.logging import get_logger
 from kompend.rag.embedding_base import EmbeddingProvider
 from kompend.rag.embedding_pydantic import make_provider
@@ -158,7 +157,6 @@ _JUDGE_SPEC = AgentSpec(
     system_template_name="source_search_rerank_system.md.j2",
     template_prefix="decision/",
     temperature=0.0,
-    model_builder=build_decision_model,
 )
 
 

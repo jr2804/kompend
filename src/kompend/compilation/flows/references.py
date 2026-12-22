@@ -29,6 +29,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Final, Protocol
 
+from pydantic_ai.exceptions import ModelQuotaExceededError
 from pydantic_ai.messages import ModelMessage
 
 from kompend.agents.context import ContextContract, ContextGovernor, ContextShape
@@ -51,7 +52,6 @@ from kompend.core.paths import rel_to_vault
 from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.templates import get_template_loader
 from kompend.core.text.windows import split_text_windows
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import discover_context_window
 from kompend.llm.request_budget import DEFAULT_CHARS_PER_TOKEN, calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
@@ -274,7 +274,7 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
                     return [Reference.model_validate(item) for item in cached_refs], None
             try:
                 result = agent.run(PipelineAgentDeps(text=text, source_id=source))
-            except BreakerOpenError:
+            except ModelQuotaExceededError:
                 # The model is tripped for the rest of this run: every later
                 # window would be refused before it left the process. Halving
                 # and re-asking spends the retry only to collect the same

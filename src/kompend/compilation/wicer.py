@@ -22,6 +22,8 @@ from enum import StrEnum
 from itertools import count
 from typing import Any, Final, cast
 
+from pydantic_ai.exceptions import ModelQuotaExceededError
+
 from kompend.agents.context import ContextContract, ContextGovernor, ContextShape
 from kompend.agents.deps import WicerDiagnoseDeps, WicerEvaluateDeps, WicerProbeDeps
 from kompend.agents.failure import classify_agent_failure
@@ -34,7 +36,6 @@ from kompend.core.config import ContextManagerPreset
 from kompend.core.models import ChunkTree, CompiledWiki, MetadataField, ResolvedChunk, WikiField
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.templates.loader import get_template_loader
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextWindow, answer_reserve_tokens, discover_context_window
 from kompend.llm.format import encode_for_llm, encode_payload
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
@@ -651,7 +652,7 @@ class WiCERCompiler(BaseCompiler):
             if cache is not None:
                 cache.set(_PROBE_CACHE_LAYER, deps, cast("JSONDict", {"probes": probes}))
             return probes
-        except BreakerOpenError:
+        except ModelQuotaExceededError:
             # Run-wide refusal, not a per-batch failure: returning no probes
             # would let the loop "converge" without a single measurement.
             raise
@@ -847,7 +848,7 @@ class WiCERCompiler(BaseCompiler):
                     {"verdicts": {str(index): verdict for index, verdict in judged.items()}},
                 )
             return judged
-        except BreakerOpenError:
+        except ModelQuotaExceededError:
             # Nothing can be judged while the model refuses requests; a
             # "no refusals" result here would be a fabricated convergence.
             raise

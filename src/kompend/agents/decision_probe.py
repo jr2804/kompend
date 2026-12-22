@@ -1,17 +1,15 @@
 """DecisionProbeAgent — the live ``kompend doctor`` probe of a decision model.
 
-A decision model answers typed questions on the SystemOne endpoint
-(``/v1/systemone``), a different endpoint family from the chat models the
-other doctor checks ping, with its own failure modes: a provider base URL that
-keeps the API version suffix (``/v1/v1/systemone``, 404), a missing api key
-(401), the zstd frame the SDK sends by default ("invalid character '('"), and
-a result type the decision grammar refuses - which degrades every judge tier
-to its fallback without a single error reaching the caller.
+A decision model answers typed questions through pydantic-ai's native
+decision-model handling (or as a structured-output chat model), with failure
+modes a plain text ping would miss: a missing api key (401), a wrong endpoint
+(404), or a result type the decision grammar refuses, which degrades every
+judge tier to its fallback without a single error reaching the caller.
 
 The probe is one request: one short statement as the material, one typed
-yes/no question about it as the result field's description. SystemOne turns
-that field into the question, so the answer proves the endpoint speaks the
-protocol, not merely that the host resolves.
+yes/no question about it as the result field's description. The model turns
+that field into the question, so the answer proves the configured model
+speaks the expected protocol, not merely that the host resolves.
 """
 
 from __future__ import annotations
@@ -22,7 +20,6 @@ from typing import ClassVar, Final
 from pydantic import BaseModel, Field
 
 from kompend.agents.base import AgentSpec, KompendAgentBase, build_agent
-from kompend.llm.models import build_decision_model
 
 
 @dataclass
@@ -56,12 +53,11 @@ SPEC: Final[AgentSpec] = AgentSpec(
     template_prefix="decision/",
     temperature=0.0,
     retries=0,
-    model_builder=build_decision_model,
 )
 
 
 class DecisionProbeAgent(KompendAgentBase[DecisionProbeResult, DecisionProbeDeps]):
-    """Decision model ping: one typed yes/no through the SystemOne endpoint."""
+    """Decision model ping: one typed yes/no through the configured model."""
 
     spec: ClassVar[AgentSpec | None] = SPEC
 

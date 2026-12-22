@@ -39,9 +39,10 @@ from typing import Any, ClassVar, cast
 from pydantic_ai import Agent, NativeOutput, RunContext, Tool, UsageLimits
 from pydantic_ai.agent import AgentModelSettings
 from pydantic_ai.agent.abstract import AgentRetries
-from pydantic_ai.capabilities import AbstractCapability, Hooks
+from pydantic_ai.capabilities import AbstractCapability, CompactionThreshold, Hooks, ModelFallback
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import Model
+from pydantic_ai.models.decision import DecisionModel
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness.compaction import ContextUsageMeasuredEvent, ReportContextUsage
@@ -67,13 +68,12 @@ from kompend.agents.base.deps import (
     _coerce_type,
 )
 from kompend.agents.base.input_fit import RequestFitGuard, attribute_request
+from kompend.agents.base.model_hooks import ModelRuntimeHooks
 from kompend.agents.base.models import (
+    build_capped_model,
     build_top_level_model,
-    ceiling_model_settings,
     estimate_prompt_tokens,
-    make_response_repair_hook,
-    model_max_output,
-    output_ceiling,
+    thinking_setting,
 )
 from kompend.agents.base.retries import (
     DEFAULT_HEADROOM_FRAC,
@@ -102,10 +102,6 @@ from kompend.core.config._configs import (
     RlmConfig,
 )
 from kompend.core.templates import TemplateLoader, get_template_loader
-from kompend.core.utils.exceptions import (
-    LLMOutputError,
-)
-from kompend.llm.models import requires_output_ceiling
 from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 from kompend.llm.throughput import timeout_for
 from kompend.llm.usage import UsageTracker
@@ -218,10 +214,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     #: segment source - would otherwise be dropped and re-read, spending the
     #: pass's request budget on recovery instead of pages.
     protected_tool_results: ClassVar[frozenset[str]] = frozenset()
-    #: Optional model factory for agents whose model is not a chat model
-    #: (the decision sidecar speaks the SystemOne protocol). ``None`` uses
-    #: :func:`kompend.llm.models.build_model`.
-    model_builder: ClassVar[Callable[[str], Model] | None] = None
     #: Declarative definition, when the agent is built from an
     #: :class:`~kompend.agents.base.spec.AgentSpec`. Specs own the type
     #: parameters and prompt wiring; a ``None`` spec keeps the legacy
@@ -257,10 +249,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         cls.system_template_name = spec.system_template_name
         cls.template_prefix = spec.template_prefix
         cls.supports_delta_retry = spec.supports_delta_retry
-        # Assign through ``staticmethod``: a plain function on the class would
-        # bind as a method and receive ``self`` as the model string.
-        builder = spec.model_builder
-        cls.model_builder = cast("Callable[[str], Model] | None", staticmethod(builder) if builder is not None else None)
         install_hooks(cls, spec)
 
     def __post_init__(self) -> None:
@@ -436,7 +424,7 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         """
         return output
 
-    def _failure(self, exc: Exception, deps: DepsT) -> LLMOutputError:
+    def _failure(self, exc: Exception, deps: DepsT) -> Exception:
         """Delegate to :func:`kompend.agents.base.retries.failure`."""
         return failure(self, exc, deps)
 
@@ -615,9 +603,8 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         """Construct the wrapped PydanticAI agent. Called lazily on first run().
 
         Uses :func:`kompend.llm.models.build_model` to construct a native
-        pydantic-ai Model from the configured model string, wraps it in
-        :class:`~kompend.agents.kompend_model.KompendModel` for usage tracking and
-        debug saving, and in :class:`~pydantic_ai.models.fallback.FallbackModel`
+        pydantic-ai Model from the configured model string, tracks usage and repair via native
+        capabilities and fails over through         debug saving, and in :class:`~pydantic_ai.capabilities.ModelFallback`
         when fallback models are configured.
         """
         # One-shot OTel instrumentation of pydantic-ai agents. No-op unless
@@ -638,21 +625,26 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
 
         # Build the top-level model once and reuse it for both the Agent and
         # the summarization capability (same failover chain).
-        top_model = self.model_builder(self.model_string) if self.model_builder else self._build_top_level_model()
+        top_model = self._build_top_level_model()
         # Cache the conversation prefix. The agentic loops re-send it on every
         # pass, so this is the difference between N prefills and N cache reads.
         # ``cache`` is pydantic-ai's unified setting: it translates to the
         # provider's own mechanism (Anthropic ``cache_control`` breakpoints,
         # OpenAI cache options/key, OpenRouter pass-through) and is a no-op
         # where the provider caches implicitly or not at all.
-        if self._prompt_cache and (self.llm.prompt_cache if self.llm else True):
+        if self._prompt_cache and (self.llm.prompt_cache if self.llm else True) and not isinstance(top_model, DecisionModel):
             model_settings = {**model_settings, "cache": True}
+        if not isinstance(top_model, DecisionModel) and self.reasoning_effort is not None:
+            thinking = thinking_setting(self.reasoning_effort)
+            if thinking is not None:
+                model_settings = {**model_settings, "thinking": thinking}
         settings: AgentModelSettings[DepsT] = model_settings
-        if requires_output_ceiling(top_model):
-            settings = self._ceiling_model_settings(model_settings)
         capability = self._resolve_context_capability(top_model)
         capabilities: list[AbstractCapability[DepsT]] = []
         if capability is not None:
+            threshold_cap = getattr(capability, "threshold", None)
+            if isinstance(threshold_cap, CompactionThreshold):
+                capabilities.append(threshold_cap)
             capabilities.append(capability)
             on_request = self._resolve_compact_on_request(capability)
             if on_request is not None:
@@ -667,12 +659,11 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             # thread still needs its density measured.
             capabilities.append(ReportContextUsage(context_window=self.context_window))
             capabilities.append(UsageGauge(self._on_usage_update))
-        if self.result_type is not str:
-            # `after_model_request` hooks run in reverse list order, so listing
-            # the repair first runs it after the delta-retry hook and a vault
-            # that enables delta-retry keeps its correction message. Free-text
-            # agents have nothing to repair.
-            capabilities.append(self._make_response_repair_hook())
+        capabilities.append(ModelRuntimeHooks(self, usage_tracker=self.usage_tracker))
+        if self.fallback_models:
+            fallbacks = [build_capped_model(m) for m in self.fallback_models if m]
+            if fallbacks:
+                capabilities.append(ModelFallback(*fallbacks))
         if self.delta_retry_enabled and type(self).supports_delta_retry:
             capabilities.append(self._make_delta_retry_hook())
         rlm_capability = self._resolve_rlm_capability(top_model)
@@ -727,14 +718,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             agent.output_validator(self.validate_output)
         return agent
 
-    def _ceiling_model_settings(self, base: ModelSettings) -> AgentModelSettings[DepsT]:
-        """Delegate to :func:`kompend.agents.base.models.ceiling_model_settings`."""
-        return ceiling_model_settings(self, base)
-
-    def _output_ceiling(self, messages: Sequence[ModelMessage]) -> int | None:
-        """Delegate to :func:`kompend.agents.base.models.output_ceiling`."""
-        return output_ceiling(self, messages)
-
     def _estimate_prompt_tokens(self, messages: Sequence[ModelMessage]) -> int | None:
         """Delegate to :func:`kompend.agents.base.models.estimate_prompt_tokens`."""
         return estimate_prompt_tokens(self, messages)
@@ -751,10 +734,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         density = calibrated_density_for(self.llm, self.usage_tracker, self.model_string)
         return lambda text: chars_to_tokens(len(text), chars_per_token=density)
 
-    def _model_max_output(self) -> int | None:
-        """Delegate to :func:`kompend.agents.base.models.model_max_output`."""
-        return model_max_output(self)
-
     def _build_top_level_model(self) -> Model:
         """Delegate to :func:`kompend.agents.base.models.build_top_level_model`."""
         return build_top_level_model(self)
@@ -762,10 +741,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     def _make_delta_retry_hook(self) -> Hooks:
         """Delegate to :func:`kompend.agents.base.delta_retry.make_delta_retry_hook`."""
         return make_delta_retry_hook(self)
-
-    def _make_response_repair_hook(self) -> Hooks:
-        """Delegate to :func:`kompend.agents.base.models.make_response_repair_hook`."""
-        return make_response_repair_hook(self)
 
     def _resolve_context_capability(self, model: Model) -> AbstractCapability[DepsT] | None:
         """Delegate to :func:`kompend.agents.base.context.resolve_context_capability`."""

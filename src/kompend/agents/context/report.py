@@ -13,6 +13,7 @@ from enum import StrEnum
 from typing import Any
 
 from kompend.agents.context.contract import ContextShape, ContextUnit
+from kompend.core.models.enums import MetadataField
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
 
 __all__ = [
@@ -77,7 +78,7 @@ class ContextSizes:
 
     def as_extra(self) -> dict[str, int | bool]:
         return {
-            "context_window": self.window,
+            MetadataField.CONTEXT_WINDOW.value: self.window,
             "context_total": self.total,
             "context_pinned": self.pinned,
             "context_history": self.history,
@@ -122,7 +123,7 @@ class ContextReport:
             "context_cause": str(self.cause) if self.cause else "",
             "context_action": str(self.action) if self.action else "",
             "context_attempt": self.attempt,
-            "context_window": self.window,
+            MetadataField.CONTEXT_WINDOW.value: self.window,
             "context_answer": self.answer,
             "context_safety": self.safety,
             "context_reserved": self.reserved,
