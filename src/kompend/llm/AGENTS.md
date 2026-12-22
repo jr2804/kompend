@@ -7,7 +7,12 @@
 
 LLM layer: model construction, context-window discovery, format utilities
 (JSON/TOON/ISON), and usage tracking. Business modules build models via
-`build_model()` — never construct pydantic-ai models or import LLM SDKs directly.
+`build_model()` - never construct pydantic-ai models or import LLM SDKs directly.
+
+LLM settings follow the config precedence `CLI > project > user global > env >
+system > defaults`: a value in the user's global config outranks a `KOMP_*`
+environment variable, and the environment is only the fallback when neither
+config file sets the key.
 
 ## Model construction — `kompend.llm.models`
 

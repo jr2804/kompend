@@ -188,12 +188,12 @@ class TestEnvVars:
         result = read_env_vars()
         assert result["compile"]["budget"]["distill_requests_per_group"] == 6
 
-    def test_embedding_model_env_overrides_project(self, tmp_path: Any, monkeypatch: Any) -> None:
+    def test_embedding_model_project_overrides_env(self, tmp_path: Any, monkeypatch: Any) -> None:
         (tmp_path / "kompend.toml").write_text('[compile.embedding]\nmodel = "ollama/from-the-project"\n', encoding="utf-8")
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("KOMP_EMBEDDING_MODEL", "ollama/from-the-env")
         cfg = resolve_config(base_dir=tmp_path)
-        assert cfg.get("compile.embedding.model") == "ollama/from-the-env"
+        assert cfg.get("compile.embedding.model") == "ollama/from-the-project"
 
     def test_cache_ignore_model_env(self, monkeypatch: Any) -> None:
         # knox-wflz: KOMP_CACHE_IGNORE_MODEL keeps cached LLM products across a model switch.
@@ -234,12 +234,12 @@ class TestRerankerBackend:
         cfg = resolve_config()
         assert cfg.get("search.reranker.backend") == "flashrank"
 
-    def test_env_var_overrides_the_project_config(self, tmp_path: Any, monkeypatch: Any) -> None:
+    def test_project_config_overrides_the_env_var(self, tmp_path: Any, monkeypatch: Any) -> None:
         (tmp_path / "kompend.toml").write_text('[search.reranker]\nbackend = "flashrank"\n', encoding="utf-8")
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("KOMP_SEARCH_RERANKER_BACKEND", "none")
         cfg = resolve_config()
-        assert cfg.get("search.reranker.backend") == "none"
+        assert cfg.get("search.reranker.backend") == "flashrank"
 
     def test_cli_override_wins(self, tmp_path: Any, monkeypatch: Any) -> None:
         monkeypatch.chdir(tmp_path)
@@ -334,13 +334,13 @@ class TestResolveConfig:
         assert cfg.get("compile.budget.chunk_size_min") == 128
         assert cfg.get("providers.omniroute.api_key") == "${KOMP_PROVIDER_KEY}"
 
-    def test_env_overrides_project(self, tmp_path: Any, monkeypatch: Any) -> None:
+    def test_project_overrides_env(self, tmp_path: Any, monkeypatch: Any) -> None:
         config_file = tmp_path / "kompend.toml"
         config_file.write_text("[compile.budget]\nchunk_size_min = 128\n")
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("KOMP_BUDGET_CHUNK_SIZE_MIN", "64")
         cfg = resolve_config()
-        assert cfg.get("compile.budget.chunk_size_min") == 64
+        assert cfg.get("compile.budget.chunk_size_min") == 128
 
     def test_cli_overrides_env(self, tmp_path: Any, monkeypatch: Any) -> None:
         monkeypatch.chdir(tmp_path)
@@ -348,8 +348,27 @@ class TestResolveConfig:
         cfg = resolve_config(cli_overrides={"compile.budget.chunk_size_min": 32})
         assert cfg.get("compile.budget.chunk_size_min") == 32
 
+    def test_precedence_chain_global_beats_env_project_beats_global(self, tmp_path: Any, monkeypatch: Any) -> None:
+        """CLI > project > global > env > default."""
+        config_dir = tmp_path / "xdg" / "kompend"
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.toml").write_text("[compile.budget]\nchunk_size_min = 96\n")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        project_dir = tmp_path / "project"
+        project_dir.mkdir()
+        monkeypatch.chdir(project_dir)
+
+        monkeypatch.setenv("KOMP_BUDGET_CHUNK_SIZE_MIN", "64")
+        assert resolve_config().get("compile.budget.chunk_size_min") == 96
+
+        (project_dir / "kompend.toml").write_text("[compile.budget]\nchunk_size_min = 128\n")
+        assert resolve_config().get("compile.budget.chunk_size_min") == 128
+
+        cfg = resolve_config(cli_overrides={"compile.budget.chunk_size_min": 32})
+        assert cfg.get("compile.budget.chunk_size_min") == 32
+
     def test_paths_recursive_default_and_layers(self, tmp_path: Any, monkeypatch: Any) -> None:
-        """paths.recursive: default true, project < env < CLI."""
+        """paths.recursive: default true, env < project < CLI."""
         monkeypatch.chdir(tmp_path)
         assert resolve_config().get("paths.recursive") is True
 
@@ -357,9 +376,9 @@ class TestResolveConfig:
         assert resolve_config().get("paths.recursive") is False
 
         monkeypatch.setenv("KOMP_PATHS_RECURSIVE", "true")
-        assert resolve_config().get("paths.recursive") is True
+        assert resolve_config().get("paths.recursive") is False
 
-        assert resolve_config(cli_overrides={"paths.recursive": False}).get("paths.recursive") is False
+        assert resolve_config(cli_overrides={"paths.recursive": True}).get("paths.recursive") is True
 
     def test_attachments_config_defaults(self, tmp_path: Any, monkeypatch: Any) -> None:
         monkeypatch.chdir(tmp_path)
@@ -387,11 +406,11 @@ class TestResolveConfig:
         monkeypatch.chdir(tmp_path)
         assert resolve_config().get("compile.llm.tool_retries") == 3
 
-        (tmp_path / "kompend.toml").write_text("[compile.llm]\ntool_retries = 7\n")
-        assert resolve_config().get("compile.llm.tool_retries") == 7
-
         monkeypatch.setenv("KOMP_LLM_TOOL_RETRIES", "5")
         assert resolve_config().get("compile.llm.tool_retries") == 5
+
+        (tmp_path / "kompend.toml").write_text("[compile.llm]\ntool_retries = 7\n")
+        assert resolve_config().get("compile.llm.tool_retries") == 7
 
     def test_agent_memory_defaults_on(self, tmp_path: Any, monkeypatch: Any) -> None:
         """The agent notebook is on unless the vault switches it off."""
@@ -422,21 +441,21 @@ class TestResolveConfig:
         monkeypatch.chdir(tmp_path)
         assert resolve_config().get("compile.budget.summary_window_chars") == 0
 
-        (tmp_path / "kompend.toml").write_text("[compile.budget]\nsummary_window_chars = 4000\n")
-        assert resolve_config().get("compile.budget.summary_window_chars") == 4000
-
         monkeypatch.setenv("KOMP_BUDGET_SUMMARY_WINDOW_CHARS", "6000")
         assert resolve_config().get("compile.budget.summary_window_chars") == 6000
+
+        (tmp_path / "kompend.toml").write_text("[compile.budget]\nsummary_window_chars = 4000\n")
+        assert resolve_config().get("compile.budget.summary_window_chars") == 4000
 
     def test_extraction_granularity_is_configurable(self, tmp_path: Any, monkeypatch: Any) -> None:
         """Aspect vs topic is a config value, and it changes the extraction key."""
         monkeypatch.chdir(tmp_path)
         assert resolve_config().get("compile.llm.extraction_granularity") == "aspect"
 
-        (tmp_path / "kompend.toml").write_text('[compile.llm]\nextraction_granularity = "topic"\n')
+        monkeypatch.setenv("KOMP_LLM_EXTRACTION_GRANULARITY", "topic")
         assert resolve_config().get("compile.llm.extraction_granularity") == "topic"
 
-        monkeypatch.setenv("KOMP_LLM_EXTRACTION_GRANULARITY", "aspect")
+        (tmp_path / "kompend.toml").write_text('[compile.llm]\nextraction_granularity = "aspect"\n')
         assert resolve_config().get("compile.llm.extraction_granularity") == "aspect"
 
         with pytest.raises(ValidationError):
@@ -447,11 +466,11 @@ class TestResolveConfig:
         monkeypatch.chdir(tmp_path)
         assert resolve_config().get("compile.budget.generation_research_share") == 0.7
 
-        (tmp_path / "kompend.toml").write_text("[compile.budget]\ngeneration_research_share = 0.5\n")
-        assert resolve_config().get("compile.budget.generation_research_share") == 0.5
-
         monkeypatch.setenv("KOMP_BUDGET_GENERATION_RESEARCH_SHARE", "0")
         assert resolve_config().get("compile.budget.generation_research_share") == 0
+
+        (tmp_path / "kompend.toml").write_text("[compile.budget]\ngeneration_research_share = 0.5\n")
+        assert resolve_config().get("compile.budget.generation_research_share") == 0.5
 
         with pytest.raises(ValidationError):
             BudgetConfig(generation_research_share=1.5)
@@ -565,13 +584,13 @@ class TestResolveConfig:
         assert cfg.get("compile.llm.fallback_chain") == ["openai/gpt-4o", "anthropic/claude"]
 
     def test_vlm_model_config_layers(self, tmp_path: Any, monkeypatch: Any) -> None:
-        config_file = tmp_path / "kompend.toml"
-        config_file.write_text('[compile.llm]\nvlm_model = "ollama/llava"\n')
         monkeypatch.chdir(tmp_path)
-        assert resolve_config().get("compile.llm.vlm_model") == "ollama/llava"
-
         monkeypatch.setenv("KOMP_VLM_MODEL", "openai/gpt-4o")
         assert resolve_config().get("compile.llm.vlm_model") == "openai/gpt-4o"
+
+        config_file = tmp_path / "kompend.toml"
+        config_file.write_text('[compile.llm]\nvlm_model = "ollama/llava"\n')
+        assert resolve_config().get("compile.llm.vlm_model") == "ollama/llava"
 
         assert resolve_config(cli_overrides={"compile.llm.vlm_model": "anthropic/claude-sonnet"}).get("compile.llm.vlm_model") == "anthropic/claude-sonnet"
 
@@ -594,19 +613,18 @@ class TestResolveConfig:
         assert cfg.get("compile.memory_half_life_days") == 90.0
         assert cfg.get("compile.memory_decay_threshold") == 0.3
 
+        monkeypatch.setenv("KOMP_MEMORY_HALF_LIFE_DAYS", "45.0")
+        monkeypatch.setenv("KOMP_MEMORY_DECAY_THRESHOLD", "0.1")
+        cfg = resolve_config()
+        assert cfg.get("compile.memory_half_life_days") == 45.0
+        assert cfg.get("compile.memory_decay_threshold") == 0.1
+
         config_file = tmp_path / "kompend.toml"
         config_file.write_text("[compile]\nmemory_enabled = false\nmemory_half_life_days = 180.0\nmemory_decay_threshold = 0.2\n")
         cfg = resolve_config()
         assert cfg.get("compile.memory_enabled") is False
         assert cfg.get("compile.memory_half_life_days") == 180.0
         assert cfg.get("compile.memory_decay_threshold") == 0.2
-
-        monkeypatch.setenv("KOMP_MEMORY_HALF_LIFE_DAYS", "45.0")
-        monkeypatch.setenv("KOMP_MEMORY_DECAY_THRESHOLD", "0.1")
-        cfg = resolve_config()
-        assert cfg.get("compile.memory_enabled") is False  # Still false from project config
-        assert cfg.get("compile.memory_half_life_days") == 45.0
-        assert cfg.get("compile.memory_decay_threshold") == 0.1
 
     def test_provenance_tracking(self, tmp_path: Any, monkeypatch: Any) -> None:
         config_file = tmp_path / "kompend.toml"
@@ -991,7 +1009,8 @@ class TestHierarchicalConfig:
         assert cfg.get("compile.budget.chunk_size_min") == 555
         assert cfg.project_config_file is not None
 
-    def test_hierarchy_env_overrides_all(self, tmp_path: Any, monkeypatch: Any) -> None:
+    def test_hierarchy_overrides_env(self, tmp_path: Any, monkeypatch: Any) -> None:
+        """The closest project file outranks the environment layer."""
         parent = tmp_path / "parent"
         parent.mkdir()
         child = parent / "child"
@@ -1001,7 +1020,7 @@ class TestHierarchicalConfig:
         monkeypatch.setenv("KOMP_BUDGET_CHUNK_SIZE_MIN", "32")
         monkeypatch.chdir(child)
         cfg = resolve_config()
-        assert cfg.get("compile.budget.chunk_size_min") == 32
+        assert cfg.get("compile.budget.chunk_size_min") == 64
 
     def test_hierarchy_provenance(self, tmp_path: Any, monkeypatch: Any) -> None:
         tmp_path = tmp_path.resolve()

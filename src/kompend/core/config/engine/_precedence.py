@@ -1,9 +1,14 @@
 """6-layer config precedence: merge, resolve, and provenance tracking.
 
+Precedence, highest first: CLI > project config > user config > environment
+variables > system config > defaults. A global setting therefore wins over a
+`KOMP_*` environment variable; the environment is the fallback below both
+project and user files.
+
 Layering is performed by :mod:`config_hierarchy`: the CLI layer uses its helper,
 the environment layer uses its `ConfigFile` origin, project and user files come
 from its discovery, and one overlay call merges them in precedence order. This
-module owns the kompend-specific steps after the merge — schema validation,
+module owns the kompend-specific steps after the merge - schema validation,
 removed and deprecated keys, path resolution, and provenance bookkeeping.
 """
 
@@ -111,6 +116,8 @@ def resolve_config(
 ) -> ResolvedConfig:
     """Build a fully resolved config by merging all 6 layers.
 
+    Precedence: CLI > project > user > environment > system > defaults.
+
     Parameters
     ----------
     cli_overrides:
@@ -160,12 +167,13 @@ def resolve_config(
     if cli:
         layers.extend(cli_layer("kompend", cli))
 
+    layers.extend(load_config_files([*project_paths, *user_paths]))
+
     env_data = read_env_vars()
     if env_data:
         layers.append(ConfigFile(path=env_origin("KOMP_"), data=env_data))
 
-    file_paths = [*project_paths, *user_paths, *system_paths]
-    layers.extend(load_config_files(file_paths))
+    layers.extend(load_config_files(system_paths))
 
     overlay = MergedConfig(files=tuple(layers)).overlay()
     if overlay.data:

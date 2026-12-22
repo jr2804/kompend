@@ -141,7 +141,7 @@ class TestDoctorWikiContext:
     def _no_global_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Keep the tmp-vault doctor run off the developer's global config.
 
-        Layer 4 reads ``~/.config/kompend/config.toml`` regardless of the CWD,
+        Layer 3 reads ``~/.config/kompend/config.toml`` regardless of the CWD,
         so a CLI-level doctor run here otherwise resolves the host's real
         default model and pings Ollama through the transient-retry loop. With
         the global layer gone, the empty vault config and the stripped

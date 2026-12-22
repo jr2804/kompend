@@ -80,21 +80,20 @@ Add to your Zed settings (``~/.config/zed/settings.json``):
 ## Configuring the model
 
 The ACP agent carries no model of its own: every prompt resolves the model from
-kompend's normal config precedence — environment variables, then ``config.toml``
-in the vault, then the built-in defaults.
+kompend's normal config precedence - project ``config.toml``, then the user
+global config, then environment variables, then the built-in defaults.
 
-Point kompend at a model before starting the agent:
-
-```bash
-export KOMP_LLM_DEFAULT_MODEL="ollama-cloud/deepseek-v4-flash"
-```
-
-Or configure it permanently in ``config.toml``:
+Point kompend at a model in your user global config (`~/.config/kompend/config.toml`):
 
 ```toml
 [compile.llm]
 default_model = "ollama-cloud/deepseek-v4-flash"
 ```
+
+Or configure it in the vault's ``config.toml``.
+
+Environment variables such as ``KOMP_LLM_DEFAULT_MODEL`` remain available as a
+fallback when neither config file sets the key.
 
 The endpoint follows the provider the model id names — a native provider, or a
 ``[providers.<name>]`` block with a ``base_url``:

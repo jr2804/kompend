@@ -1,46 +1,23 @@
 # Configuration
 
-kompend uses a layered configuration system. Values are resolved from multiple sources, with CLI flags taking the highest priority and built-in defaults the lowest.
+kompend uses a layered configuration system. Values are resolved from multiple sources, with CLI flags taking the highest priority and built-in defaults the lowest. Config files outrank environment variables: the environment is the fallback when no project or user config sets a key.
 
 ## 6-Layer Precedence
 
 ```text
-1. CLI flags (--wiki-dir, --set, model swaps, ...)   ← highest
-2. Environment variables (KOMP_*)
-3. Project config (.kompend/config.toml + kompend.toml) — discovered from --wiki-dir when set
-4. User config (~/.config/kompend/config.toml)
+1. CLI flags (--wiki-dir, --set, model swaps, ...)   - highest
+2. Project config (.kompend/config.toml + kompend.toml) - discovered from --wiki-dir when set
+3. User config (~/.config/kompend/config.toml)
+4. Environment variables (KOMP_*)
 5. System config (/etc/kompend/config.toml)
-6. Built-in defaults                              ← lowest
+6. Built-in defaults                                - lowest
 ```
 
 ### Layer 1: CLI flags
 
 Most options can be passed directly on the command line. See `kompend <command> --help` for available flags.
 
-### Layer 2: Environment variables
-
-All environment variables use the `KOMP_` prefix and map to dotted config keys:
-
-| Variable | Config Key |
-|----------|------------|
-| `KOMP_WIKI_DIR` | `paths.wiki_dir` |
-| `KOMP_SOURCES_DIR` | `paths.sources_dir` |
-| `KOMP_OUTPUT_DIR` | `paths.output_dir` |
-| `KOMP_NOTES_FILE` | `notes.file` |
-| `KOMP_LLM_DEFAULT_MODEL` | `compile.llm.default_model` |
-| `KOMP_VLM_MODEL` | `compile.llm.vlm_model` |
-| `KOMP_SEARCH_EXPANSION_ENABLED` | `search.expansion.enabled` |
-| `KOMP_SEARCH_EXPANSION_VARIANTS` | `search.expansion.variants` |
-| `KOMP_SEARCH_CRAG_ENABLED` | `search.crag.enabled` |
-| `KOMP_SEARCH_CRAG_THRESHOLD` | `search.crag.threshold` |
-| `KOMP_SEARCH_RERANKER_ENABLED` | `search.reranker.enabled` |
-| `KOMP_SEARCH_RERANKER_MODEL` | `search.reranker.model` |
-| `KOMP_SEARCH_RERANKER_TOP_K` | `search.reranker.top_k` |
-| `KOMP_SEARCH_HYDE_ENABLED` | `search.hyde.enabled` |
-| `KOMP_SEARCH_CONTEXTUAL_ENABLED` | `search.contextual.enabled` |
-| `KOMP_SEARCH_CONTEXTUAL_MODEL` | `search.contextual.model` |
-
-### Layer 3: Project config (hierarchical)
+### Layer 2: Project config (hierarchical)
 
 kompend searches for project config files by walking up from the current directory to the filesystem root. Two committed filenames are recognized:
 
@@ -73,12 +50,38 @@ Example hierarchy:
 
 Running `kompend compile` from `my-wiki/` resolves both files; the child's keys win.
 
-### Layer 4: User config
+### Layer 3: User config
 
 A user-wide config file at `~/.config/kompend/config.toml` (honouring an
 absolute `$XDG_CONFIG_HOME`). `config.local.toml` and `conf.d/*.toml`
 drop-ins in the same directory are applied as lower-precedence overlays. Use
 this layer for machine-wide defaults like LLM model selection.
+
+### Layer 4: Environment variables
+
+Environment variables are the fallback below both the project and user config
+files. A key set in either config file wins; when neither sets it, the
+`KOMP_*` variable applies. All environment variables use the `KOMP_` prefix and
+map to dotted config keys:
+
+| Variable | Config Key |
+|----------|------------|
+| `KOMP_WIKI_DIR` | `paths.wiki_dir` |
+| `KOMP_SOURCES_DIR` | `paths.sources_dir` |
+| `KOMP_OUTPUT_DIR` | `paths.output_dir` |
+| `KOMP_NOTES_FILE` | `notes.file` |
+| `KOMP_LLM_DEFAULT_MODEL` | `compile.llm.default_model` |
+| `KOMP_VLM_MODEL` | `compile.llm.vlm_model` |
+| `KOMP_SEARCH_EXPANSION_ENABLED` | `search.expansion.enabled` |
+| `KOMP_SEARCH_EXPANSION_VARIANTS` | `search.expansion.variants` |
+| `KOMP_SEARCH_CRAG_ENABLED` | `search.crag.enabled` |
+| `KOMP_SEARCH_CRAG_THRESHOLD` | `search.crag.threshold` |
+| `KOMP_SEARCH_RERANKER_ENABLED` | `search.reranker.enabled` |
+| `KOMP_SEARCH_RERANKER_MODEL` | `search.reranker.model` |
+| `KOMP_SEARCH_RERANKER_TOP_K` | `search.reranker.top_k` |
+| `KOMP_SEARCH_HYDE_ENABLED` | `search.hyde.enabled` |
+| `KOMP_SEARCH_CONTEXTUAL_ENABLED` | `search.contextual.enabled` |
+| `KOMP_SEARCH_CONTEXTUAL_MODEL` | `search.contextual.model` |
 
 ### Layer 5: System config
 

@@ -2,14 +2,14 @@
 
 Precedence (highest wins):
 
-1. CLI flags           — explicit per-invocation overrides
-2. Shell env vars      — ``KOMP_*`` per-session overrides
-3. Project config      — per ancestor, ``.kompend/config.local.toml``,
+1. CLI flags           - explicit per-invocation overrides
+2. Project config      - per ancestor, ``.kompend/config.local.toml``,
                          ``.kompend/config.toml``, ``kompend.local.toml``,
                          ``kompend.toml``, walking up from the start directory
-4. User config         — ``~/.config/kompend/config.toml`` (honours ``XDG_CONFIG_HOME``)
-5. System config       — ``/etc/kompend/config.toml`` when present
-6. Built-in defaults   — hard-coded in :data:`DEFAULTS`
+3. User config         - ``~/.config/kompend/config.toml`` (honours ``XDG_CONFIG_HOME``)
+4. Shell env vars      - ``KOMP_*`` fallback below project and user config
+5. System config       - ``/etc/kompend/config.toml`` when present
+6. Built-in defaults   - hard-coded in :data:`DEFAULTS`
 
 Config files are TOML; discovery and merging come from ``config_hierarchy``.
 All implementation lives in :mod:`kompend.core.config.engine`; this module

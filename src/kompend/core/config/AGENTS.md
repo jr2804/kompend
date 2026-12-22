@@ -94,12 +94,12 @@ included — raises `HierarchyError`; a broken config is never silently empty.
 ### Precedence order (memorize this)
 
 ```text
-CLI args  >  env vars (KOMP_*)  >  project hierarchy  >  user config  >  system config  >  defaults
+CLI args  >  project hierarchy  >  user config  >  env vars (KOMP_*)  >  system config  >  defaults
 ```
 
 When adding a new config key, **all six layers must work**. Test each.
 
-### Project config discovery (Layer 3)
+### Project config discovery (Layer 2)
 
 `resolve_config` locates the project config file by walking **up** from a
 start dir. The start dir is:

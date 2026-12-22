@@ -17,7 +17,7 @@ from kompend.core.templates import TemplateLoader
 
 
 class TestNotesConfig:
-    """Verify ``notes.file`` follows the 5-layer config precedence."""
+    """Verify ``notes.file`` follows the 6-layer config precedence."""
 
     def test_default_value(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.chdir(tmp_path)

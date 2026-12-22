@@ -81,7 +81,7 @@ kompend query "How does attention scale with sequence length?"
 | `kompend parse FILES...`                      | Debug: parse documents and print structure (`--elements`) |
 | `kompend doctor`                              | Validate dirs, parsers, LLM/VLM connectivity              |
 | `kompend status`                              | Show source/article/word counts and last compile time     |
-| `kompend config get/set/list/path`            | Inspect and edit configuration (5-layer precedence)       |
+| `kompend config get/set/list/path`            | Inspect and edit configuration (6-layer precedence)       |
 | `kompend lint check`                          | Structural lint only — 13 deterministic rules, no LLM (`--fix` on by default) |
 | `kompend lint all`                            | Every lint step — check, rumdl format, semantic, gaps, remediation       |
 | `kompend lint semantic`                       | LLM rules only — factual consistency, clarity, coverage gaps, contradictions |
@@ -105,7 +105,7 @@ Full option reference: `kompend <command> --help`
 | **Review queue**     | Route compiled pages through approve/reject/lock before publishing.                                                                                       |
 | **MCP server**       | Stdio server exposing 57 tools (`wiki_parse`, `wiki_compile`, `wiki_query`, `wiki_capture`, `memory_*`, `lint_*`, …) to Claude Code, Cursor, etc.            |
 | **ACP agent**        | Agent Client Protocol server: editors drive kompend's own tools over stdio; the LLM model comes from your config.                                            |
-| **Configuration**    | 5-layer precedence: CLI > env (`KOMP_*`) > project (`.kompend/config.toml`, walks up) > global (`~/.config/kompend/`) > defaults.                               |
+| **Configuration**    | 6-layer precedence: CLI > project (`.kompend/config.toml`, walks up) > global (`~/.config/kompend/`) > env (`KOMP_*`) > system > defaults.                               |
 
 ## LLM configuration
 
