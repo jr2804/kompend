@@ -12,7 +12,7 @@ extraction intact. [Read the full motivation →](https://jr2804.github.io/kompe
 
 > **OKF v0.2 compliant** — produces [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) bundles by default.
 > **ACP agent** — implements the [Agent Client Protocol](https://agentclientprotocol.com) for credential-free LLM injection via `kompend agent`.
-> **PydanticAI-native** — every LLM call routes through typed agents with failover chains; [models.dev](https://models.dev) catalog resolves any provider.
+> **PydanticAI-native** — every LLM call routes through typed agents with failover chains on native pydantic-ai models and providers.
 
 ## Contents
 
@@ -112,10 +112,9 @@ Full option reference: `kompend <command> --help`
 kompend uses `provider/model` strings resolved by `build_model()`, in this order:
 
 1. **pydantic-ai native** — standard providers (`ollama/`, `openai/`, `anthropic/`, `google/`) via `infer_model()`.
-2. **User-defined providers** — a `[providers.<name>]` block with a `base_url` (plus optional `api_key`, `api_type`, `context_window`). A user block wins over the catalog for the same provider id.
-3. **models.dev catalog** — custom providers with known API URLs (`claudinio/`, `opencode/`, `deepseek/`) construct OpenAI-compatible models.
+2. **User-defined providers** — a `[providers.<name>]` block with a `base_url` (plus optional `api_key`, `api_type`, `context_window`, and per-model endpoint/protocol overrides under one key). A user block wins for its provider id.
 
-Native and catalog providers read the API key from the env var each provider advertises — no key in config. A user-defined `[providers.<name>]` block is the exception: it takes `api_key` directly, or a `${VAR_NAME}` reference.
+Native providers read the API key from the env var each provider advertises by default; a `[providers.<name>]` block overrides it (literal or `${VAR_NAME}`), including for native providers such as Google.
 
 ```toml
 [compile.llm]
@@ -180,4 +179,3 @@ MIT. See [LICENSE](./LICENSE).
 - [Docling](https://github.com/docling-project/docling) (IBM) — structure-preserving parsing
 - [Chonkie](https://github.com/feyninc/chonkie) — multi-strategy chunking
 - [pydantic-ai](https://ai.pydantic.dev) — typed agent framework
-- [models.dev](https://models.dev) — provider/model catalog

@@ -157,8 +157,7 @@ not a merge setting.
 | `compile.budget.segment_shrink_attempts` | `2` | how often an overflowing unit halves (text or batch) before failing | `2`; `0` restores the old loud failure |
 | `compile.budget.generation_research_share` | `0.7` | share of a pass's request budget that corpus-wide research may spend (0.0–1.0; `0` unbounded) | leave `0.7`; lower to `0.3`–`0.5` when passes die on their request budget, raise only for a strong tool model — see [Research share](#research-share) |
 | `compile.llm.context_manager` | `default` | compaction preset: `default`, `aggressive`, `sliding`, `false` | `default` everywhere; `sliding` only for models whose summarizer calls fail repeatedly |
-| `compile.llm.compaction.judge` | unset (from `[decision]`) | relevance tier inside compaction | leave unset — it inherits the decision model |
-| `compile.llm.compaction.keep_tokens` | `8000` | recent tail the judge tier may never touch | raise for agents that thread long histories |
+| `compile.llm.compaction.keep_tokens` | `8000` | recent tail the summary/sliding trim keeps unchanged | raise for agents that thread long histories |
 | `compile.llm.compaction.min_growth_tokens` | `2048` | growth that re-arms a compaction pass | leave |
 | `compile.llm.compaction.fallback_step_after` / `_fraction` | `2` / `0.9` | trigger steps down after consecutive summarizer failures | leave |
 
@@ -322,8 +321,7 @@ timeout = 10.0
 
 With a model named, it decides: error triage (`RETRY` / `SKIP` / `ABORT`)
 after a failed pass, whether a declined unit earns one more split, reference
-navigation, the source-search judge tier, the VLM relevance gate, and — by
-default — the compaction relevance judge (`compile.llm.compaction.judge`).
+navigation, the source-search judge tier, and the VLM relevance gate.
 
 It deliberately does **not** decide arithmetic: halving a batch or a payload
 after a spent budget or an overflow is deterministic and never consults the

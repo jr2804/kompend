@@ -484,7 +484,7 @@ Checks are grouped, and each result prints as soon as it completes:
 
 | Group | Checks |
 |-------|--------|
-| Catalogue & providers | models.dev snapshot, `[providers.<name>]` cross-check, Ollama device |
+| Providers | `[providers.<name>]` cross-check, Ollama device |
 | Workspace | source directory, output directory, parsers, git repository, disk space |
 | Decision model | offline result-type grammar, live SystemOne ping |
 | Model · `<llm>` | connectivity, capability probes, context window and source, window fit, server window, output ceiling |
@@ -511,8 +511,7 @@ Last run
   slowest: parse 21.4s (source_root)
   log: D:\wiki\.kompend\logs\run-09abe43d.log
 
-Catalogue & providers
-  ok      0.4s  catalogue                         models.dev snapshot: 2140 models
+Providers
   ok      0.9s  ollama-device                     gpu offload 100%
 
 Workspace

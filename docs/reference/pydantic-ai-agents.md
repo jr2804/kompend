@@ -55,8 +55,8 @@ result = agent.run(PipelineAgentDeps(text=chunk, source_id=stem))
 All agents inherit from `KompendAgentBase[ResultT, DepsT]` — a kompend wrapper around
 `pydantic_ai.Agent` that adds:
 
-- **Model bridge** — builds a [`KompendModel`](#kompendmodel) from a
-  `provider/model` string.
+- **Model bridge** — builds the native pydantic-ai model via `build_model()`
+  from a `provider:model` (or legacy `provider/model`) string.
 - **Typed result and deps** — the `AgentSpec` supplies the output schema
   (`result_type`) and the run-context dataclass (`deps_type`); the base hands
   them to pydantic-ai as `output_type`. PydanticAI validates and retries on
@@ -166,21 +166,16 @@ asked in windows of 64 children. See
 | `vlm` | `str` | `VlmDeps` |
 | `lint_rule` | `BaseModel \| str` | `PipelineAgentDeps` |
 
-### KompendModel
+### Model runtime hooks
 
-`KompendModel` is a thin delegate that wraps any native pydantic-ai `Model`
-and adds kompend-specific concerns:
-
-- **Reasoning effort mapping** — `_merge_reasoning()` translates the
-  config string (`"none"`, `"low"`, `"medium"`, `"high"`, …) into the
-  provider's thinking settings at request time.
-- **Context compaction** — `_compact_messages()` drops prior
-  `ModelResponse` messages before each retry, preserving full validation
-  feedback while reducing token cost.
-- **Usage tracking** — `_track_usage()` records input/output tokens for
-  observability and budget enforcement.
-- **Debug dumps** — `_save_debug()` writes the full request/response
-  pair to the LLM debug log when enabled.
+Native models run unwrapped. A pydantic-ai capability
+(`ModelRuntimeHooks`, `agents/base/model_hooks.py`) records usage and debug
+dumps, repairs malformed structured output (`json_repair` salvage via
+`kompend.llm.postprocess`), and resamples a blank structured chat answer
+once before `EmptyAnswerError`. Decision models are never intercepted as
+chat JSON. Direct model calls (RLM) record through the native
+`WrapperModel`-based `UsageTrackingModel`. Reasoning effort maps to
+pydantic-ai's native `thinking` model setting.
 
 ---
 

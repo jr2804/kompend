@@ -14,100 +14,58 @@ system > defaults`: a value in the user's global config outranks a `KOMP_*`
 environment variable, and the environment is only the fallback when neither
 config file sets the key.
 
-## Model construction — `kompend.llm.models`
+## Model construction - `kompend.llm.models`
 
-`build_model(model_string)` is the single entry point from
-`provider/model` strings to native pydantic-ai `Model` instances.
+`build_model(model_string)` is the single entry point to native pydantic-ai
+`Model` instances. Strings are pydantic-ai `<prefix>:<model>` or legacy
+`<provider>/<model>` (one normalizer splits by first separator). Built-in
+providers resolve via `infer_model` (ollama, openai, anthropic, google,
+groq, mistral, cohere, bedrock, deepseek, openrouter, decisions, ...), with
+`[providers.<name>]` overrides forwarded to the native provider constructor
+(`[providers.google] api_key` works without `GOOGLE_API_KEY`).
 
-Resolution order:
+Custom endpoints are `[providers.<name>]` blocks with `base_url`, built by
+`kompend.llm.providers.build_endpoint_provider` on native classes:
+`OpenAICompatibleProvider` for `openai-chat`/`openai-responses` (never
+`OpenAIProvider`), `AnthropicProvider`, `GoogleProvider`, `SystemOneProvider`,
+`TypeSafeProvider`. One block spans endpoints under one key via per-model
+overrides (`models."<model>"`: `base_url`, `api_key`, `api_type`,
+`context_window`, `profile`) - no `<provider>-<subprovider>` aliases.
+`api_type` is a model-class prefix (`openai-chat`, `openai-responses`,
+`anthropic`, `google`, `system-one`, `typesafe`, `openai-decisions`,
+`google-decisions`). `${VAR}` resolves in every protocol; unknown strings
+raise `ValueError`. Provider configs arrive via a `ContextVar` from
+`resolve_config` - no global registry, no `os.environ` mutation.
 
-1. Look up the provider in the **models.dev catalogue** (`kompend.llm.catalog`,
-   backed by `llmdb` and a local cache). A provider with a known `api` base URL
-   (e.g. `claudinio`, `opencode-zen`, `deepseek`) becomes an OpenAI-compatible
-   `OpenAIChatModel` with the discovered endpoint and API key env var;
-   otherwise fall through to pydantic-ai native resolution.
-2. If the catalogue has no entry for the provider either, try pydantic-ai's
-   `infer_model()` (ollama, openai, anthropic, google-gla, groq, mistral,
-   cohere, bedrock, etc.).
-3. If all resolution paths fail, raise `ValueError`.
+## Model string parsing - `kompend.llm.model_id`
 
-| Prefix | Native model | Source |
-|--------|--------------|-------|
-| `claudinio/` | `OpenAIChatModel` at `api.claudin.io/v1` | catalogue |
-| `ollama-cloud/` | `OpenAIChatModel` at `ollama.com/v1` | catalogue |
-| `opencode-zen/`, `opencode-go/` | `OpenAIChatModel` at the catalogue's `api` URL | catalogue |
-| `deepseek/` | `OpenAIChatModel` at `api.deepseek.com/v1` | catalogue |
-| `ollama/` | `OllamaModel` | pydantic-ai `infer_model` |
-| `openai/` | `OpenAIResponsesModel` | pydantic-ai `infer_model` |
-| `anthropic/` | `AnthropicModel` | pydantic-ai `infer_model` |
-| `google/` | `GoogleModel` | pydantic-ai `infer_model` |
-
-`_split(model_string)` applies the `kompend.llm.model_id` rule (first `/` or `:` wins). Provider
-aliases live in `_PROVIDER_ALIASES`, the module's only hardcoded mapping. `resolve_model_limits`
-raises `KeyError` for an unlisted model and `LookupError` without limit data; discovery handles both.
-
-## Model string parsing — `kompend.llm.model_id`
-
-`provider_id_of(model_string)` → provider, `None` when bare; `model_slug(model_string)` → model part.
-One rule for every consumer (`user_providers`, `debug`, `diagnostics`, `rag.vector_store`): first `/`
-or `:` wins (never position 0); the model part may hold further separators (`ollama/hf.co/qwen3.6:latest`
-→ `ollama`, `hf.co/qwen3.6:latest`). No call site keeps its own split.
+`provider_id_of` -> provider or `None`; `model_slug` -> model part;
+`to_native_model_string` -> colon form. First `/` or `:` wins (never
+position 0); the remainder is verbatim. No call site keeps its own split.
 
 ## Context-window discovery
 
-`discover_context_window()` (in `context_window.py`) resolves a model's
-token limits through a first-hit chain: `[providers.<name>]` override (from
-kompend.toml; per-model → provider-level → legacy `context_window_cap`) →
-Ollama `/api/show` → `models.dev` catalog → `[compile.llm]` fallback → global
-cap. A catalogue model id absent exactly resolves to its base id when the
-trailing `:tag` is a version/build tag (`:1214`, `:latest`), never a size or
-format tag; a catalogue provider that still misses logs a WARNING naming the
-model before the fallback window is used (refresh with `kompend doctor` or pin
-`context_window`). Before the fallback, pydantic-ai's model profile
-(`infer_model_profile`, including genai-prices metadata such as TypeSafe Jev's
-32k decision window) supplies the window for native models the catalogue omits
-(`ContextSource.MODEL_PROFILE`). A `base_url` provider is also probed for its served `meta.n_ctx`: a
-served window smaller than the configured one is a hard configuration error
-(`LLMConfigurationError`, naming both numbers and the fixes), while a larger
-one never raises the config; `ContextSource` names the tier.
-An override-only `[providers.<name>]` block (no `base_url`) is
-valid for any provider resolvable natively or via the catalog -
-`is_known_provider()` (exported from `models.py`) tells such blocks from typo'd ids.
+`discover_context_window()` takes a string or built `Model`: per-model or
+provider `context_window` override -> `model.context_window` (native profile
+merging provider profiles + bundled genai-prices, matched by base URL) ->
+`[compile.llm]` fallback -> `LookupError`; optional cap bounds the result.
+`ContextWindow`/`ContextSource` name the planning tier. Unbuildable strings
+use the fallback when configured. Ollama served `num_ctx` is probed once per
+model (cached), never per request; doctor compares it to the config.
 
-### Answer room — `ContextWindow`
+### Answer room - `ContextWindow`
 
-A response is bounded by the window, not by a setting: kompend sends **no
-`max_tokens`** anywhere. `ContextWindow.answer_reserve`
-(`answer_reserve_tokens(window)`) is the *planning* assumption a caller uses
-when it decides how much input to pack: a quarter of the window, clamped to
-512…8192 tokens. `input_budget(reserved_tokens=0)` is the rest; threaded
-history is bounded by `agents.context.history_target_tokens`, derived from
-`RequestBudget`. These values never travel to a provider — they only split work into
-requests that fit. `kompend doctor` reports them in its `window-fit` check.
-**One exception, and it is not a cap.** The Anthropic protocol rejects a
-request without `max_tokens` (pydantic-ai then substitutes 4096, capping every
-reply, thinking included). For that protocol only, the agent passes a callable
-`model_settings` that computes the value per request - window minus estimated
-prompt minus a 5% margin, clamped by the model's own catalog output limit.
-`requires_output_ceiling(model)` marks such models (it unwraps wrappers and
-fallback chains); OpenAI-compatible endpoints and Ollama get no ceiling, and
-`kompend doctor` prints which rule applies in its `output-ceiling` check.
+No kompend output ceiling exists: answers are bounded by window minus prompt;
+protocols requiring `max_tokens` (Anthropic) use pydantic-ai's native profile
+default. `answer_reserve` (quarter window, 512..8192) sizes the prompt;
+values only split work into fitting requests (`window-fit` doctor check).
 
-**Catalog freshness.** The models.dev payload is downloaded, not shipped, and
-cached at `~/.cache/kompend/models.json`; reads never touch the network and
-`kompend doctor` refreshes a cache older than `catalog.CACHE_TTL_HOURS`
-(168 h). A model missing from the payload makes kompend send the computed
-ceiling without a clamp and take the window from `[providers.<name>]`.
+## Reasoning levels
 
-## Reasoning levels — `kompend.llm.reasoning`
-
-`compile.llm.reasoning_effort` is five rungs - `none` (off), `low`, `medium`,
-`high`, `max` - plus `default`; `ReasoningEffort` owns the vocabulary.
-`wire_for` interpolates the rung onto the backend's declared ladder and
-`render_wire` emits the native settings, degrading **downward only**; `none` is
-the gate every backend must express. `explicit_reasoning_effort` under
-`[providers.<name>.models."<model>"]` is forwarded verbatim - an adapter, not a catalogue; tables and
-budget fractions: `docs/concepts/reasoning.md`.
+`compile.llm.reasoning_effort` maps to native `thinking` (`none` -> `False`,
+`default`/unset -> omit; `thinking_setting` in `agents/base/models.py`).
+pydantic-ai maps levels per backend/profile. Per-model
+`explicit_reasoning_effort` maps to native `thinking`/`openai_reasoning_effort`.
 
 ## Request-fit planner — `kompend.llm.request_budget`
 
@@ -170,7 +128,7 @@ and decode rates from recorded calls, `timeout_for()` prices one request and
 clamps it to `compile.llm.request_ceiling_s`, and `time_bounded_chars()` turns
 that into a payload size; below `MIN_SAMPLES` the ceiling stands.
 
-## Provider overflow — `kompend.llm.overflow`
+## Provider overflow — `kompend.llm.errors`
 
 Discovery reports what a model *can* do; a server may enforce less. The
 server says so in the rejection, and it usually names its own limit: `request
@@ -179,7 +137,7 @@ increasing it`.
 
 | Member | Meaning |
 |--------|---------|
-| `OVERFLOW_MARKERS` | The provider wordings of "this does not fit" |
+| native category | `ModelContextWindowExceededError`, plus the llama.cpp phrase fallback pydantic-ai reports as request-rejected |
 | `is_context_overflow(exc)` | Whether *exc* is that failure (walks the `raise … from …` chain) |
 | `stated_context_size(exc)` | The limit the provider named, or `None` |
 
@@ -244,43 +202,47 @@ the literal. `kompend doctor` probes each format on the configured model
 
 ## Failure classification and the decision sidecar
 
-`kompend.llm.errors` answers **transient or semantic?** `is_transient_error`
-matches exception *types* and HTTP *status codes* only (`TRANSIENT_STATUS_CODES`
-= 408/409/425/429/5xx/529, `httpx`/`httpx2`); `KompendAgentBase` raises
-`LLMTransientError` (an `LLMOutputError`) for a transient cause, the rest is
-unretryable. Sanctioned exception: `is_quota_refusal` — quota death and throttle
-share 429, so the body's quota vocabulary (`QUOTA_BODY_MARKERS`, narrower than
-"rate limit") tells "do not send again this run" from "retry in a minute".
+`kompend.llm.errors` classifies failures by pydantic-ai's native error
+categories: `is_transient_error` matches `TRANSIENT_MODEL_ERRORS` (rate limit,
+unavailable, server, connection, empty response) plus overload/timeout,
+walking the cause chain; `is_quota_refusal` is `ModelQuotaExceededError`
+(exhausted allowance - never transient, dead-model failover applies);
+`is_context_overflow` is `ModelContextWindowExceededError` plus the llama.cpp
+phrase fallback pydantic-ai reports as request-rejected, and
+`stated_context_size` reads the limit a provider named. `KompendAgentBase`
+raises `LLMTransientError` for transient causes and passes dead-quota
+refusals through unchanged so stages stop instead of retrying every unit.
+A size verdict (`CONTEXT_OVERFLOW` / `OUTPUT_LIMIT`) is request-sizing
+feedback: the stage halves the payload or lowers the window and re-plans.
+A spent session budget (`REQUEST_BUDGET`) is the same shape - arithmetic
+about the session, not a model fault.
 
-`kompend.llm.breaker` is the per-model circuit breaker: one `ModelBreaker` per
-run, consulted atop every `invoke_agent` attempt (quota trips unconditionally,
-identical failures past one full retry cycle — `transient_retries`, at least a pair,
-refusing with `BreakerOpenError`, never transient, one WARNING on the trip).
-A refusal is run-wide state, not a unit failure: stages re-raise it so they stop
-instead of retrying every remaining unit against an open breaker.
-A size verdict (`CONTEXT_OVERFLOW` / `OUTPUT_LIMIT`) is excluded from that
-failure run: it is request-sizing feedback, and the stage halves the payload
-or lowers the window before it plans again. A spent session budget
-(`REQUEST_BUDGET`) is excluded the same way — arithmetic about the session,
-not a model fault (run ddbe3efc tripped the model on three spent budgets and
-ended the compile).
+Failover uses pydantic-ai's `ModelFallback` capability (`sticky` off by
+default at the agent seam); transient whole-request retries stay in
+`kompend.agents.base.retries.invoke_agent` because they are priced by
+kompend's throughput deadline, not by the provider SDK.
 
-`kompend.llm.decision` holds the **decision model** vocabulary (TypeSafe SystemOne /
-Jev): `ErrorAction`, `ErrorDecision` (action only — never free text),
+`kompend.llm.decision` holds the **decision model** vocabulary (native
+pydantic-ai `DecisionModel` families: TypeSafe Jev, SystemOne, OpenAI/Google/
+OpenRouter Decisions, or any structured-output chat model):
+`ErrorAction`, `ErrorDecision` (action only - never free text),
 `DECISION_RESULT_TYPES` (the doctor's offline schema check reads it). The model is an
-ordinary agent on the `typesafe` provider; `decision.enabled/model/timeout` name it,
-`[providers.*]` carries the credentials. `decide_query_intent` returns the verdict or
+ordinary agent; `decision.enabled/model/timeout` name it through the same
+`build_model()` as every other model, `[providers.*]` carries credentials and
+per-model endpoint overrides. `decide_query_intent` returns the verdict or
 `None`; the generation helpers return a three-state outcome (`ANSWERED`, silent
 `NOT_CONFIGURED`, `UNAVAILABLE` = degrade the run and say so). A quota-dead primary
 fails over to `compile.llm.fallback_chain` first (dead-model errors only; config errors
-stay `UNAVAILABLE`). **The endpoint follows the config, not the call order**: an
-unconfigured provider raises rather than trusting the SDK default — only `typesafe/...` may use it.
+stay `UNAVAILABLE`).
 
-`build_decision_model` sends decision payloads uncompressed
-(`compression=False`): the SDK zstd-compresses bodies of 1 KiB and more, and
-third-party endpoints do not strip `Content-Encoding` — the frame reaches them
-as JSON starting with `0x28`.
+Decision models are built by the one `build_model()`: the model string's
+prefix or `api_type` (`system-one`, `typesafe`, `openai-decisions`,
+`google-decisions`) selects the native decision class - there is no second
+factory and no agent-side `model_builder` hook. SystemOne endpoints are
+spoken by pydantic-ai's plain-`httpx2` `SystemOneModel` (no SDK zstd
+compression), and `ModelRuntimeHooks` never intercepts `DecisionModel`
+responses as chat JSON.
 
 ## Verification
 
-- `uv run pytest tests/unit/test_llm_models.py tests/unit/test_llm_context_window.py tests/unit/test_request_budget.py tests/unit/test_throughput.py tests/unit/test_llm_overflow.py tests/unit/test_doctor_decision.py tests/unit/test_llm_messages.py -q` — model construction, window discovery, request-fit planner, provider overflow, the decision result-type registry against the real grammar, the missing-model sentence
+- `uv run pytest tests/unit/test_llm_models.py tests/unit/test_llm_context_window.py tests/unit/test_request_budget.py tests/unit/test_throughput.py tests/unit/test_llm_overflow.py tests/unit/test_doctor_decision.py tests/unit/test_llm_messages.py -q` — model construction, native profile windows, request-fit planner, provider overflow, the decision result-type registry against the real grammar, the missing-model sentence

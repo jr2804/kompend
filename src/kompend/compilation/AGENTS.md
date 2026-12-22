@@ -216,7 +216,7 @@ merging and an optional iterative WiCER refinement loop.
   (`TwoPhaseCompiler._clamp_window` → `EffectiveWindow.clamp`), and the stage
   re-plans against it - the source is re-batched, the segments are re-computed,
   an agentic section is split into windows, and the content is never cropped.
-  The provider's own number (`kompend.llm.overflow.stated_context_size`) is
+  The provider's own number (`kompend.llm.errors.stated_context_size`) is
   the only thing that may lower the window; a limit kompend cannot read leaves
   the failure loud. Lowering is one-way for the run, so generation re-plans
   against every rejection that names a _lower_ limit (`_MAX_CONTEXT_CLAMPS`

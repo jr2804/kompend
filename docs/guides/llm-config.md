@@ -16,29 +16,29 @@ from a `provider/model` string. This guide covers:
 
 ## Model strings
 
-kompend uses the `provider/model` convention everywhere (e.g.
-`ollama/qwen3`, `openai/gpt-4o`, `claudinio/claude-4`). `build_model()`
-resolves a string to a native pydantic-ai `Model` in three steps:
+kompend model strings use pydantic-ai's `<provider>:<model>` form
+(`ollama:qwen3`, `openai:gpt-4o`, `google:gemini-2.5-flash`,
+`system-one:...`) - the legacy `<provider>/<model>` spelling is accepted and
+normalized to the same native model:
 
-1. **pydantic-ai native providers** — pydantic-ai's `infer_model()` handles
-   standard providers (`ollama`, `openai`, `anthropic`, `google`, `groq`,
-   `mistral`, `cohere`, …).
-2. **models-dev catalog** — if the provider has a known API base URL in the
-   [models.dev](https://models.dev) catalog (e.g. `claudinio`, `opencode`,
-   `deepseek`), an OpenAI-compatible `OpenAIChatModel` is constructed with
-   the catalog-advertised endpoint.
-3. **User-defined providers** — any OpenAI-compatible endpoint declared under
-   `[providers.<name>]` in `kompend.toml`. The name becomes the `provider/`
-   prefix, e.g. `default_model = "my-llama/mistral-nemo"`. See below.
+1. **Native pydantic-ai providers** - `infer_model()` handles standard
+   providers (`ollama`, `openai`, `anthropic`, `google`, `groq`, `mistral`,
+   `cohere`, bedrock, deepseek, openrouter, decision models, ...). Model
+   class, provider and profile (including context window from the bundled
+   genai-prices data) come from pydantic-ai.
+2. **User-defined providers** - any endpoint declared under
+   `[providers.<name>]` in `kompend.toml`, including OpenAI-compatible
+   mirrors built on `OpenAICompatibleProvider` and per-model Anthropic,
+   Google or SystemOne endpoints under the same provider key (see below).
 
 If no path resolves, `build_model()` raises `ValueError`.
 
 ## User-defined providers
 
-Use this when your model host is not a native pydantic-ai provider and not
-in the models-dev catalog — typical cases are a self-hosted `llama.cpp`
-server, vLLM, text-generation-inference, an OpenAI-compatible mirror, or
-an API-proxy that exposes multiple protocols.
+Use this when your model host is not a native pydantic-ai provider -
+typical cases are a self-hosted `llama.cpp` server, vLLM,
+text-generation-inference, an OpenAI-compatible mirror, or an API proxy
+that exposes multiple protocols under one key.
 
 **Recommended location:** define providers **globally** in
 `~/.config/kompend/config.toml` — they carry credentials and are usually
@@ -49,7 +49,7 @@ work too.
 [providers.my-llama]
 base_url = "http://localhost:8081/v1"
 api_key = "${MY_API_KEY}"            # optional; resolved from env var
-api_type = "openai-chat"             # openai-chat (default) | openai-responses | anthropic
+api_type = "openai-chat"             # openai-chat (default) | openai-responses | anthropic | google | system-one | typesafe
 context_window = 32768               # default context window for all its models
 
 # Per-model context window — finest granularity, wins over provider-level:
@@ -60,16 +60,18 @@ context_window = 131072
 default_model = "my-llama/mistral-nemo"
 ```
 
-The provider `id` (`my-llama` above) is just the TOML table key. It must
-not collide with a native or catalog provider id. The endpoint is
-referenced as `<id>/<model_name>` everywhere `build_model()` is used,
+The provider `id` (`my-llama` above) is just the TOML table key and becomes
+the `<id>/` prefix in model strings (or `<id>:` for native prefixes).
+Individual models can override endpoint or protocol via
+`[providers.<id>.models."<model>"]` - one key, several endpoints. The endpoint is
+referenced asreferenced as `<id>/<model_name>` everywhere `build_model()` is used,
 including `default_model`, `fallback_chain`, and CLI overrides.
 
 | Field | Required | Notes |
 | ----- | -------- | ---------------------------------------------------- |
 | `base_url` | no¹  | Provider base URL (e.g. `http://host:8081/v1`). Omit for an override-only block on an integrated provider (see below) |
 | `api_key` | no | Literal value or `${ENV_VAR}` reference |
-| `api_type` | no | Wire protocol: `openai-chat` (default), `openai-responses`, or `anthropic` |
+| `api_type` | no | Protocol prefix: `openai-chat` (default), `openai-responses`, `anthropic`, `google`, `system-one`, `typesafe`, `openai-decisions`, `google-decisions` |
 | `context_window` | no | Default context window length for all models on this provider |
 | `max_connections` | no | Client-side limit on parallel LLM connections to this provider; clips `compile.workers`. `None` (default) = no limit |
 | `models."<name>".context_window` | no | Per-model context window (wins over provider-level) |
@@ -97,24 +99,26 @@ build, not how much runs concurrently. See
 A plain literal works too. Omit `api_key` entirely for keyless endpoints;
 kompend sends a placeholder token because pydantic-ai/OpenAI SDK require one.
 
-**`api_type`** selects the wire protocol kompend speaks to the endpoint:
+**`api_type`** selects the pydantic-ai model class for the endpoint:
 
-- `openai-chat` — OpenAI Chat Completions (`/v1/chat/completions`); the
-  default and what virtually every OpenAI-compatible server implements.
-- `openai-responses` — OpenAI Responses API (`/v1/responses`).
-- `anthropic` — Anthropic Messages API (`/v1/messages`), for proxies that
-  expose Anthropic's protocol.
+- `openai-chat` - OpenAI Chat Completions (`/v1/chat/completions`); the
+  default for OpenAI-compatible servers (built on `OpenAICompatibleProvider`).
+- `openai-responses` - OpenAI Responses API (`/v1/responses`).
+- `anthropic` - Anthropic Messages API (`/v1/messages`; base URL without `/v1`).
+- `google` - Google Gemini API (`google:` native models by default).
+- `system-one` / `typesafe` / `openai-decisions` / `google-decisions` -
+  native decision models (typed questions, not chat text).
 
 **Context window resolution order** (finest wins):
 
 1. `[providers.X.models."<model>"] context_window`
 2. `[providers.X] context_window`
-3. models.dev catalog
+3. the model's native pydantic-ai profile (`model.context_window`, incl.
+   bundled genai-prices limits)
 4. `[compile.llm] fallback_max_input` (last resort)
 
 Set `context_window` so kompend knows the model's token budget — without it,
-kompend falls back to `fallback_max_input` from `[compile.llm]` (since
-self-hosted endpoints are not in the models.dev catalog).
+kompend uses the native profile window, then `fallback_max_input` from `[compile.llm]`.
 
 > **Deprecated:** `context_window_cap` (provider level and
 > `compile.llm.context_window_cap`) was renamed to `context_window`. A config
@@ -122,7 +126,7 @@ self-hosted endpoints are not in the models.dev catalog).
 > warning is logged - but please update it.
 
 The window is a planning target, not a hard ceiling: kompend sizes each
-request so its planned answer fits, and never sends `max_tokens`. It does not
+request so its planned answer fits; kompend configures no `max_tokens` (native providers may send their profile defaults). It does not
 inspect the answer's length either - whatever the provider returns is taken as
 delivered. The provider's own window is the hard limit; a rejection is
 classified as a context overflow and the stage splits the payload instead of
@@ -133,22 +137,19 @@ serves stops the run before any work starts (see the discovery rules above).
 
 ## API key discovery
 
-There is no `api_base` / `api_key` config field. API keys are read from
-the environment variable(s) the models-dev catalog advertises for each
-provider. For example:
+Native providers read their own advertised environment variables by default
+(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, ...). A
+`[providers.<name>]` block overrides them from config - literal or
+`${ENV_VAR}` - and applies to native providers too, so
+`[providers.google] api_key = "${GOOGLE_API_KEY}"` works without exporting
+the variable:
 
-| Provider     | Env var                                                 |
-| ------------ | ------------------------------------------------------- |
-| `claudinio/` | `CLAUDINIO_API_KEY`                                     |
-| `opencode/`  | `OPENCODE_API_KEY`                                      |
-| `deepseek/`  | `DEEPSEEK_API_KEY`                                      |
-| `openai/`    | `OPENAI_API_KEY` (pydantic-ai native)                   |
-| `anthropic/` | `ANTHROPIC_API_KEY` (pydantic-ai native)                |
-| `ollama/`    | none (local); requires `OLLAMA_BASE_URL` if not default |
-
-```bash
-export OPENCODE_API_KEY="oc-..."
+```toml
+[providers.google]
+api_key = "${GOOGLE_API_KEY}"
 ```
+
+Custom endpoints take `api_key` the same way.
 
 ## Configuring the primary model
 
@@ -166,9 +167,9 @@ request_ceiling_s = 120.0            # upper bound for one request, in seconds
 A chain is an ordered list of models. The primary is tried first; each
 subsequent model is tried only when the previous one fails.
 
-Fallback is implemented by wrapping the primary and fallback `KompendModel`
-instances in `pydantic_ai.models.fallback.FallbackModel` at agent
-construction time.
+Fallback is implemented with pydantic-ai's native `ModelFallback`
+capability at agent construction time, so each attempt re-resolves the
+serving model's profile and preparation.
 
 ### CLI
 
@@ -198,9 +199,8 @@ fallback_chain = ["openai/gpt-4o", "anthropic/claude-3-haiku-20240307"]
 
 ## Context window requirements
 
-kompend auto-detects each model's context window (Ollama `num_ctx` →
-[models.dev](https://models.dev) catalog → `fallback_max_input`) and sizes
-every LLM call to fit. So there is **no hard minimum** that the pipeline
+kompend takes each model's context window from its native pydantic-ai profile (Ollama `num_ctx` included at build time) -> `fallback_max_input` and sizes
+every LLM call to fit.every LLM call to fit. So there is **no hard minimum** that the pipeline
 enforces — but a model that's too small produces tiny, low-quality chunks.
 
 ### How input is budgeted
@@ -225,21 +225,10 @@ run never truncates or aborts a response for its length; if the provider
 rejects a request because the prompt plus answer does not fit, that failure is
 a size verdict and the stage splits the payload.
 
-**The Anthropic protocol is the exception.** Anthropic-compatible endpoints
-(e.g. a `[providers.minimax]` block with `api_type = "anthropic"`) reject a
-request that carries no `max_tokens`; left unset, the SDK fills in 4096 and
-silently caps every reply. For those models only, kompend sends a value
-computed per request — window − estimated prompt − a 5% margin, clamped by the
-model's own output limit from the models.dev catalog when it knows the model.
-`kompend doctor` reports which rule applies (`output-ceiling-llm`).
-
-The catalog comes from [models.dev](https://models.dev) through `llmdb`.
-kompend caches the payload (`~/.cache/kompend/models.json`, TTL 168 h) so a
-run never waits for a download, and `kompend doctor` refreshes it when it is
-stale - a model released this week therefore appears after a doctor run, not
-after a package upgrade. While the model is still missing, kompend sends the
-computed value without the clamp and takes the window from
-`[providers.<name>].context_window`.
+**Protocol-required output limits stay native.** Anthropic-compatible
+endpoints are served by pydantic-ai's `AnthropicModel`, which sends the
+model profile's maximum output as `max_tokens` by default (capped when a
+setting is present). Kompend computes no ceiling of its own.
 
 Practical effect by window (generation, the binding stage):
 
@@ -304,7 +293,7 @@ chunk_size_min (2 048) + answer_reserve (window / 4, at most 8 192)
 ```
 
 For best results use a model with **≥ 32 K** context. Set
-`fallback_max_input` if your provider isn't in the catalog:
+`fallback_max_input` if your model has no native profile window:
 
 ```toml
 [compile.llm]
@@ -564,7 +553,7 @@ disabled or unreachable, the deterministic classification applies and the
 pipeline behaves exactly as it does without it.
 
 `[decision]` is the one place a decision model is configured. The per-feature
-keys - `compile.llm.compaction.judge`, `splitting.judge_model`,
+keys - `splitting.judge_model`,
 `compile.budget.summary_traversal_model` - only override it for their own
 feature, so a vault that enabled `[decision]` never repeats the model name. A
 per-feature value that does not build (a missing `[providers.*]` block, a bare
@@ -779,7 +768,7 @@ different one.
 
 Set `KOMP_DEBUG_LLM_DIR` and re-run. The dumped request/response files
 show exactly what was sent and returned. Common causes: wrong provider
-prefix (check the [models.dev catalog](https://models.dev) for the
+prefix (check pydantic-ai's provider directory for the
 exact name), missing API key env var, or a model too small to produce
 valid structured output.
 
@@ -790,7 +779,8 @@ failures, but there is no secondary model to fall back to.
 
 ### How do I use a custom OpenAI-compatible provider?
 
-If the provider is in the [models.dev catalog](https://models.dev),
-just use its `provider/model` string and set the advertised API key env
-var. If it isn't in the catalog, kompend cannot route to it — file an issue
-to get the provider added to models.dev upstream.
+Declare it under `[providers.<name>]` with its `base_url` (and `api_key` when
+it needs one) and reference it as `<name>/<model>` or `<name>:<model>`.
+Per-model `api_type`/`base_url` overrides route individual models to
+Anthropic, Google or SystemOne endpoints under the same key. Native
+pydantic-ai providers need no block at all - just the `<prefix>:<model>` string.

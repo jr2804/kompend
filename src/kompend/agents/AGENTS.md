@@ -12,7 +12,7 @@ this package is the **only** layer that talks to pydantic-ai `Agent` directly.
 ## Ownership
 
 - `src/kompend/agents/` — all PydanticAI agent classes, their dependency
-  dataclasses, and the `KompendModel` wrapper
+  dataclasses, and the native model runtime hooks
 - No pipeline orchestration belongs here — agents are built from their spec
   at the call site (e.g. `compilation/two_phase.py`)
 
@@ -44,7 +44,7 @@ surface, so importers never name a submodule:
 | `factory.py` | shared agent construction: `build_harness` and `build_session_agent` (used by every agent factory) |
 | `base/spec.py` | `AgentSpec` (data-only agent definition), `agent_class()`, `install_hooks()` and `build_agent()`; the agent modules' `SPEC` constants are the definitions |
 | `base/deps.py` | `AgentDeps` protocol, `ResultT`/`DepsT` typevars, `resolve_retry_budget()`, the `UNSET_*` sentinels |
-| `base/models.py` | top-level model assembly (failover chain), output-ceiling arithmetic, the request-fit price (`estimate_prompt_tokens`, the harness estimate compaction uses) plus the raw text measure (`request_text_chars`), and the streamed-response repair hook (`make_response_repair_hook`) |
+| `base/models.py` | native top-level model assembly (`build_capped_model`, `thinking_setting`), the request-fit price (`estimate_prompt_tokens`) plus `request_text_chars` |
 | `base/context.py` | context-manager and RLM capability assembly, judge resolution, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
 | `base/retries.py` | pre-send input-fit gate (with `base/input_fit.py`, which prices every request of a run - a retry carries the failed answer), transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
@@ -92,8 +92,8 @@ model back to the source and spent the pass's request budget on recovery
 
 The base class provides:
 
-- **Model bridge** — `KompendModel` wraps a native pydantic-ai `Model` from a
-  `provider/model` string; the `pydantic_ai.Agent` is built on first `run()`, so
+- **Model bridge** — `build_model()` builds the native pydantic-ai `Model` (chat or decision)
+  from the model string; the `pydantic_ai.Agent` is built on first `run()`, so
 - **Context management** — `build_fallback_compaction()`
   (`context_manager.py`) comes from the `context_manager` preset
   (`"default"`/`"aggressive"`/`"sliding"`/`false`), tuned by
@@ -125,7 +125,7 @@ The base class provides:
   but only down to the *usable window*, not down to the compaction target: the
   target is an optimisation point, and dropping the summary to reach it cost
   the model its digest on every pass (run 9a57ec80).
-  The current request is owned by `RequestBudget`, never the history cap: if alone over budget it raises typed `context_overflow` for the caller to re-plan. The summarizer and its optional relevance judge run on nested agents the pre-send gate cannot see: a transcript above the usable window is summarized window by window and the summaries are merged, while a single message that alone exceeds the window is refused (`UnexpectedModelBehavior`: tier skipped, nothing cropped); each caps its own bounds by the window it runs against. `compaction.judge` overrides `[decision]`; an unbuildable judge is logged and its tier skipped.
+  The current request is owned by `RequestBudget`, never the history cap: if alone over budget it raises typed `context_overflow` for the caller to re-plan. The summarizer runs on a nested agent the pre-send gate cannot see: a transcript above the usable window is summarized window by window and the summaries are merged, while a single message that alone exceeds the window is refused (`UnexpectedModelBehavior`: tier skipped, nothing cropped).
   Never add a path that skips the pin, crops instead of folding, or fires on message count alone.
   `compact_on_request: ClassVar[bool]` adds model-triggered `CompactOnRequest`
   for history-threading agents; `auto_compaction = False` (extraction) drops
@@ -135,7 +135,7 @@ The base class provides:
   `enable` is the only switch; explicit fields override the preset
   baseline). It registers an `execute_code` tool (sandboxed REPL, deps
   context from `rlm_context_field`) plus RLM instructions, usage-tracked
-  via `KompendModel`. With `max_depth > 0` the REPL also exposes
+  via `ModelRuntimeHooks` / `UsageTrackingModel`. With `max_depth > 0` the REPL also exposes
   `rlm_query(prompt, slice)` — a child agent recursing to the depth budget,
   guarded by a per-root-run node budget (default 16) and cycle detection on (depth,
   prompt, context fingerprint). The per-run REPL cache is keyed by `id(deps)`
@@ -175,7 +175,8 @@ twin (the tool/output retry split collapses to 0 when `output_retries_enabled` i
 false); an explicitly passed value always wins.
 
 There is no `max_tokens`/`budget` kwarg: an answer is bounded by the window
-minus its prompt; Anthropic is the one protocol exception (`llm/AGENTS.md`).
+minus its prompt; providers that require `max_tokens` (Anthropic) use their
+native profile default inside pydantic-ai (`llm/AGENTS.md`).
   A template that branches on a configuration value declares the variable in its
   frontmatter and the agent supplies it through `_prompt_vars`; both renderers
   pass only declared names, so a template that declares nothing renders exactly
@@ -209,7 +210,7 @@ turns) logs at `INFO` - a smaller session is the remedy, never a re-ask.
 `run_with_messages()` always raise `LLMOutputError` (or
 `LLMTransientError`/`LLMContextOverflowError`) with `__cause__` set; the broad
 catches in `base/agent.py` and `base/retries.py` are THE boundary. An empty
-answer never spends the budget: `KompendModel` resamples a blank response once,
+answer never spends the budget: `ModelRuntimeHooks` resamples a blank response once (chat only),
 then raises `EmptyAnswerError` (all but `text`). Stages call
 `record_unit_failure(...)` per failed unit (one log line naming unit, kind and
 count) and `UnitFailureLog.check()` raises once more than
@@ -244,28 +245,21 @@ The delta-retry salvage hook (`base/delta_retry.py`) is opt-in per class via
 `supports_delta_retry: ClassVar[bool] = True` (a plain attribute would `__init__`
 and never take effect) and fires only with `llm.delta_retry_enabled`.
 
-### KompendModel (`kompend_model.py`)
+### Model runtime hooks (`base/model_hooks.py`)
 
-Thin delegate around any native pydantic-ai `Model`. Adds `_merge_reasoning()`
-(reasoning effort → provider settings), `_track_usage()` (input/output tokens),
-`_fail_on_empty_answer()` (`EmptyAnswerError` instead of letting a blank
-response burn four output retries), `_save_debug()` (LLM debug log), and
-`_repair_tool_call_args()`/`_repair_text_part()` (`json_repair` before the
-strict validator, for malformed JSON from small local models). Repair is
-request-scoped: `_schema_resolver_for()` reads the current request's
-`output_mode`, so a nested plain-text caller (the compaction summarizer
-sharing this model) never inherits the parent's structured `result_type` —
-only a structured request runs structured repair.
-`request_stream()` mirrors the delegate's stream (pydantic-ai 2.70 routes any run
-whose agent has an `@on_event` listener — the usage gauge — through it): reasoning
-is merged and usage lands in the tracker, but the wrapper's response *repairs*
-cannot reach the graph's own assembly on that path (`FallbackModel` documents the
-same limitation). So every structured agent carries `make_response_repair_hook`
-(`base/models.py`): an `after_model_request` hook that applies
-`kompend.llm.postprocess.repair_pipeline` to the copy the graph validates, after
-the delta-retry hook. Without it a LaTeX backslash inside a JSON answer reached
-pydantic-ai's strict parser and was asked for again (run ae07d945).
-History compression lives on the Agent layer; the doctrine lives in `templates/compaction/`.
+`ModelRuntimeHooks` is a pydantic-ai `AbstractCapability` (never a `Model`
+subclass, so native `prepare_request`/`profile`/`context_window` stay intact
+and `DecisionModel` requests are never intercepted as chat JSON). It records
+usage into `UsageTracker` (with prompt chars for the density fit), writes the
+optional debug dump, applies `kompend.llm.postprocess.repair_structured_response`
+(surrogates, `json_repair` salvage, text-to-tool-call conversion) to the
+response the graph validates - stream or not - and resamples a blank
+structured chat answer once via `RetryModelRequest` before raising
+`EmptyAnswerError`. Repair and the blank guard are skipped for `DecisionModel`
+instances and text output mode. Direct model calls that bypass an agent
+(RLM `llm_query`, child agents) record through `UsageTrackingModel`, a native
+`WrapperModel` that forwards profile/window unchanged. History compression
+lives on the Agent layer; the doctrine lives in `templates/compaction/`.
 
 ### Dependency types (`types.py`, `deps.py`)
 
@@ -275,7 +269,7 @@ History compression lives on the Agent layer; the doctrine lives in `templates/c
 | `QueryAgentDeps`    | QueryAgent session (question, context, retriever, sub-questions, findings)            |
 | `Wicer*` deps       | the three WICER agents (probe, evaluate, diagnose)                                    |
 | `DoctorDeps`        | DoctorAgent                                                                           |
-| `DecisionProbeDeps` | DecisionProbeAgent (`decision_probe.py`, the `connectivity-decision` doctor ping: one typed yes/no through the SystemOne endpoint) |
+| `DecisionProbeDeps` | DecisionProbeAgent (`decision_probe.py`, the `connectivity-decision` doctor ping: one typed yes/no through the configured decision model) |
 | `SummarizerDeps`    | SummarizerAgent session (payload: `SummaryNode`)                                      |
 | `MemoryConsolidationDeps` | MemoryConsolidationAgent (`previous` + delta digest, `target_tokens`)      |
 | `ContextChunkDeps`  | ContextChunkAgent session (chunks, current chunk, collected contexts)                     |

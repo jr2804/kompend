@@ -15,57 +15,20 @@ between small/local and large/remote models.
 ## How kompend Discovers the Context Window
 
 At startup, [`discover_context_window()`](https://github.com/jr2804/kompend/src/branch/main/src/kompend/llm/context_window.py)
-in `kompend.llm.context_window` resolves the model's real input and output token
-capacity through the chain below — the first tier that answers wins:
-
-```mermaid
-flowchart TD
-    A[Model name] --> B{"[providers.*]<br/>context_window?"}
-    B -- yes --> S{"served /models<br/>meta.n_ctx smaller?"}
-    S -- yes --> C2["Use the served window<br/>(mismatch is logged)"]
-    S -- no --> C[Use as-is]
-    C2 --> H
-    B -- no --> D{Ollama model?}
-    D -- yes --> E["min of OLLAMA_CONTEXT_LENGTH,<br/>loaded slot (ollama.ps),<br/>Modelfile num_ctx,<br/>GGUF context_length"]
-    E --> C
-    D -- no --> F{models.dev catalog?}
-    F -- yes --> C
-    F -- no --> P{"model profile /<br/>genai-prices?"}
-    P -- yes --> C
-    P -- no --> G["[compile.llm]<br/>fallback_max_input / _output"]
-    G --> C
-    C --> H{"compile.llm.context_window<br/>cap set?"}
-    H -- yes --> I["min(discovered, cap)"]
-    H -- no --> J[Final ContextWindow]
-    I --> J
-    G -.->|nothing resolved| K["LookupError —<br/>wrong model name,<br/>unreachable provider,<br/>or config missing"]
-```
+in `kompend.llm.context_window` resolves the model's input and output token
+capacity - the first tier that answers wins:
 
 | Tier | Source | Typical models |
 |------|--------|----------------|
-| 1 — User config | `context_window` in `[providers.<name>]`, or finer-grained in `[providers.<name>.models."<model>"]` | Self-hosted OpenAI-compatible endpoints (llama.cpp, vLLM, TGI); any provider you want to pin explicitly |
-| 1b — Served window | `GET /models` → `meta.n_ctx` of a `[providers.<name>]` endpoint that has a `base_url`; a smaller served window wins, a larger one never raises the config | Self-hosted OpenAI-compatible servers (llama.cpp, vLLM) whose slot is smaller than the configured window |
-| 2 — Ollama | most restrictive of `OLLAMA_CONTEXT_LENGTH`, the context the server actually loaded the model with (`ollama.ps()`), Modelfile `parameters.num_ctx`, and GGUF metadata (`ollama.show()`) | Local Ollama models |
-| 3 — models.dev | [models.dev](https://models.dev) catalog via `kompend.llm.models.resolve_model_limits()` | Hosted models and custom-provider mirrors present in the catalog |
-| 3b — Model profile | pydantic-ai's model profile (`infer_model_profile`, including genai-prices limits) | Native models missing from the catalog, e.g. TypeSafe Jev's 32k decision window |
-| 4 — Fallback | `[compile.llm] fallback_max_input` / `fallback_max_output` | Models nothing else knows about |
-| — | none of the above | raises `LookupError` — an unresolved window usually means a wrong model name or an unreachable provider |
+| 1 - User config | `context_window` in `[providers.<name>]`, or finer-grained in `[providers.<name>.models."<model>"]` | Self-hosted endpoints; any provider you want to pin explicitly |
+| 2 - Native profile | pydantic-ai's model profile (`model.context_window`, including bundled genai-prices limits; Ollama served `num_ctx` is probed once at build) | Native and hosted models, e.g. TypeSafe Jev's 32k decision window |
+| 3 - Fallback | `[compile.llm] fallback_max_input` / `fallback_max_output` | Models nothing else knows about |
+| - | none of the above | raises `LookupError` - an unresolved window usually means a wrong model name or an unreachable provider |
 
-When the exact model id is not in the catalogue, a version/build tag such as
-`deepseek-v4.1-flash:1214` or `model:latest` falls back to the base entry;
-size/format tags such as `:0.6b` or `:free` never do. If a catalogue provider
-still misses, discovery logs a warning naming the model before using the
-fallback window - refresh the catalogue with `kompend doctor` or pin
-`context_window` on the provider/model block.
-
-Tiers 1–2 are used **as-is** — never clamped (except by the explicit cap) —
-with one correction: an endpoint with a `base_url` may serve a *smaller*
-window than the config declares, and the server wins because it enforces
-it — run 191e31e6 configured 64 000 tokens against a 4 096-token slot and
-every summarizer request died on `prompt of 36656 tokens fills the
-context`. When several Ollama values exist the most restrictive wins: if
-GGUF metadata claims 128K but the server loaded the model with 65536
-tokens, kompend sizes against 65536.
+Tiers are used **as-is** - never clamped except by the explicit
+`compile.llm.context_window` cap. When several Ollama values exist the most
+restrictive wins: if GGUF metadata claims 128K but the server loaded the
+model with 65536 tokens, kompend sizes against 65536.
 
 You can enforce a hard ceiling with `compile.llm.context_window`:
 
@@ -312,7 +275,7 @@ forced to split semantic units that belong together.
 
 ## How Far the Answer May Go
 
-kompend sends **no output ceiling**. There is no `max_tokens` in any request:
+kompend configures **no output ceiling**. Native providers may send their own profile `max_tokens` defaults where their protocol requires one:
 an answer is bounded by physics - the context window minus its prompt - so a
 configured number could only make it shorter than the model allows, and a
 number larger than the window fails the request outright
@@ -489,12 +452,7 @@ The stack runs cheapest first and stops as soon as the history fits:
    (`read_source`, `read_segment`, `search_sources`, …) with identical
    arguments is blanked once a later identical call exists. Writes and
    queue-style tools are never touched: their results differ per call.
-3. **Judge-ranked relevance** (only when `compile.llm.compaction.judge` is
-   set) — a decision model scores each step for "must stay verbatim" and
-   "still matters", keeps the highest-ranked steps until the target fits,
-   and routes the rest to the summarizer. The most recent
-   `keep_tokens` tokens are never judged.
-4. **Summary** — the remaining steps are folded into one summary written
+3. **Summary** — the remaining steps are folded into one summary written
    from the project doctrine (`templates/compaction/doctrine.md.j2`), which
    names what must survive (the goal and how it evolved, decisions and why,
    exact paths with line numbers, signatures, config keys, error strings,
@@ -562,7 +520,7 @@ cost-sensitive projects, rapid prototyping.
 ```toml
 [compile.llm]
 default_model = "openai/gpt-4o"
-# models.dev auto-detects 128K context.
+# the native profile reports a 128K context.
 fallback_chain = ["anthropic/claude-3.5-sonnet"]
 
 [compile.budget]
@@ -579,7 +537,7 @@ quality-to-cost ratio.
 ```toml
 [compile.llm]
 default_model = "gemini/gemini-1.5-pro"
-# the catalog reports 1M; kompend clamps chunks to chunk_size_max=131072.
+# the profile reports 1M; kompend clamps chunks to chunk_size_max=131072.
 fallback_chain = ["anthropic/claude-3.5-sonnet", "openai/gpt-4o"]
 
 [compile.budget]

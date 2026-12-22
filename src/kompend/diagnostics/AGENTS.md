@@ -48,9 +48,8 @@ never raises.
   every probe builds its agent through `_agent` (no probe owns its own
   `Agent`), `run_doctor` discovers a model's window once and passes it to the
   three window checks, `check_window_fit` reads `RequestBudget` instead of
-  recomputing `window - reserve`, and the output-ceiling check asks the
-  provider's protocol (`provider_api_type`) instead of building a model to
-  inspect it. A second place that derives the same number is a second answer.
+  recomputing `window - reserve`. A second place that derives the same number
+  is a second answer.
 - **The ping measures one call** (`models.py`): no warm-up generation to
   flatter the reported rate; the label says "first call" because that is what
   the number is. Warm throughput belongs to the run logs, where later calls
@@ -83,10 +82,9 @@ never raises.
   into this package would be the first thing to go stale. If the pydantic-ai
   internals it reads move, it reports that as a warning instead of passing
   silently, and an unimportable splitting package is a warning too.
-- **One side effect, one place.** `providers.check_catalogue()` calls
-  `catalog.ensure_fresh()` (TTL-gated) and is the only refresher of the
-  models.dev cache in the process; no other check writes anything, and none
-  writes into the vault.
+- **No catalogue side effects.** Context windows come from pydantic-ai
+  model profiles (``model.context_window``); no check downloads or caches a
+  model catalogue, and none writes into the vault.
 - Model-string parsing (`provider_id_of`/`model_slug`) is not owned here — it lives
   in `../llm/model_id.py` (see `../llm/AGENTS.md`). The doctor imports it, so its
   provider lookups and Ollama calls cannot disagree with the build path.

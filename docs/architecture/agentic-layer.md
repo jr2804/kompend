@@ -30,7 +30,7 @@ flowchart TD
     SPEC["AgentSpec registry<br/>32 specs · typed result + deps · template"]
     BASE["KompendAgentBase<br/>window planning · transient retry · failure classes<br/>compact input formats · output ceiling"]
     CAP["Harness capabilities<br/>compaction · step persistence · memory<br/>RLM · conversation search · system reminders"]
-    KM["KompendModel<br/>json_repair · usage tracking · reasoning merge"]
+    KM["ModelRuntimeHooks<br/>json_repair · usage tracking · native thinking"]
     LLM["Provider<br/>Ollama · OpenAI-compatible · Anthropic-protocol"]
 
     STAGE --> SPEC --> BASE --> KM --> LLM
@@ -222,9 +222,9 @@ flowchart TD
     T1 --> F1{"fits now?"}
     F1 -- "no" --> T2["tier 2 · dedupe idempotent reads<br/>same tool, same arguments → keep the newest"]
     T2 --> F2{"fits now?"}
-    F2 -- "no" --> T3["tier 3 · judge-ranked relevance<br/>optional decision model ranks steps"]
+    F2 -- "no" --> T3["tier 3 · doctrine summary<br/>one summary written from the project doctrine"]
     T3 --> F3{"fits now?"}
-    F3 -- "no" --> T4["tier 4 · doctrine summary<br/>one summary written from the project doctrine"]
+    F3 -- "no" --> T4["tier 4 · windowed fold<br/>oversized transcripts summarized window by window"]
     T4 --> SOK{"summarizer answered?"}
     SOK -- "no" --> SLIDE["sliding-window fallback<br/>trim to a token tail · no LLM call"]
 

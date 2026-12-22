@@ -68,7 +68,7 @@ is one markdown writer, no exempt variants.
 ### LLM agents
 
 Every LLM call routes through the PydanticAI agents in `agents/` — class
-hierarchy, `KompendAgentBase` responsibilities, `KompendModel`, deps types, and the
+hierarchy, `KompendAgentBase` responsibilities, model runtime hooks, deps types, and the
 rules for adding an agent — **see `agents/AGENTS.md`**. Model construction goes
 through `kompend.llm.models.build_model()`; see `llm/AGENTS.md`.
 
@@ -104,7 +104,7 @@ Commands — see `.agents/CHECKS.md`. For this subtree the relevant ones are
 | Path | Scope |
 | ---- | ----- |
 | `acp/` | ACP adapter — TOML-defined conversational agents, tool set, provider store |
-| `agents/` | PydanticAI agents for every LLM call; `KompendAgentBase`, `KompendModel`, deps |
+| `agents/` | PydanticAI agents for every LLM call; `KompendAgentBase`, model runtime hooks, deps |
 | `capture/` | Capture/distill/learn pipeline for URLs, files, stdin |
 | `chunking/` | Tier 2 — split parsed documents into context-window-sized `ChunkTree` |
 | `cli/` | CLI shell over the core library — Cyclopts commands, argument declarations |
