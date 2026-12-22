@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from pydantic_ai import RunContext
+from pydantic_ai.exceptions import ModelQuotaExceededError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord, SnapshotState, SqliteStepStore
 
@@ -67,7 +68,6 @@ from kompend.core.pipeline.state import (
 from kompend.core.store import open_store
 from kompend.core.store.schema import PRIVATE_PAGES_TABLE, PROVENANCE_TABLE, VERIFICATION_TABLE
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import RequestBudget
 from kompend.provenance import annotate_wiki_with_provenance
@@ -1534,12 +1534,12 @@ class TestStepStoreRecovery:
 
             def _run(_deps: object, **run_kwargs: object) -> GenerationOutput:
                 calls.append(dict(run_kwargs))
-                raise BreakerOpenError("Model 'test/model' is circuit-broken for this run (empty answer)")
+                raise ModelQuotaExceededError("model", "Model 'test/model' is circuit-broken for this run (empty answer)")
 
             agent.run = _run
             return agent
 
-        with pytest.raises(BreakerOpenError, match="circuit-broken"):
+        with pytest.raises(ModelQuotaExceededError, match="circuit-broken"):
             self._run_generation(compiler, _refusing_factory)
         assert len(calls) == 1
 

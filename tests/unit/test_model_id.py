@@ -20,9 +20,9 @@ import pytest
 from kompend.core.env import EnvVar
 from kompend.llm import model_slug, provider_id_of
 from kompend.llm.debug import save_debug_prompt
-from kompend.llm.models import _split
-from kompend.llm.user_providers import effective_workers, set_user_providers
-from kompend.rag.vector_store import to_pydantic_ai_embedding_string
+from kompend.llm.model_id import to_native_model_string
+from kompend.llm.models import _split_ref
+from kompend.llm.providers import effective_workers, set_provider_configs
 
 #: Filename layout of a debug dump: ``llm_<YYYYmmdd>_<HHMMSS>_<ffffff>_<slug>.json``.
 _DEBUG_NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^llm_\d{8}_\d{6}_\d{6}_(.*)\.json$")
@@ -93,27 +93,28 @@ class TestModelId:
 
     @pytest.mark.parametrize("model_string", _SEPARATED_FORMS)
     def test_agrees_with_build_path_split(self, model_string: str) -> None:
-        assert (provider_id_of(model_string), model_slug(model_string)) == _split(model_string)
+        provider, slug, _colon = _split_ref(model_string)
+        assert (provider_id_of(model_string), model_slug(model_string)) == (provider, slug)
 
 
 class TestEffectiveWorkersColonForm:
     """``effective_workers`` must clip for both spellings (recorded disagreement D1)."""
 
     def test_clips_colon_and_slash_spellings_identically(self) -> None:
-        set_user_providers({"ollama": {"max_connections": 2}})
+        set_provider_configs({"ollama": {"max_connections": 2}})
         assert effective_workers("ollama:qwen3:latest", 8) == 2
         assert effective_workers("ollama/qwen3:latest", 8) == 2
 
     def test_bare_and_unknown_providers_untouched(self) -> None:
-        set_user_providers({"ollama": {"max_connections": 2}})
+        set_provider_configs({"ollama": {"max_connections": 2}})
         assert effective_workers("llama3", 8) == 8
         assert effective_workers("mistral/x", 8) == 8
 
     @pytest.fixture(autouse=True)
-    def _clean_user_providers(self) -> Iterator[None]:
-        set_user_providers({})
+    def _clean_providers(self) -> Iterator[None]:
+        set_provider_configs({})
         yield
-        set_user_providers({})
+        set_provider_configs({})
 
 
 class _FakeAgent:
@@ -153,7 +154,7 @@ class TestDebugSlugSpellingIndependence:
 
 
 class TestEmbeddingStringTranslation:
-    """``to_pydantic_ai_embedding_string`` accepts exactly the known-provider prefixes."""
+    """``to_native_model_string`` converts ``provider/model`` to ``provider:model``."""
 
     @pytest.mark.parametrize(
         ("model_string", "expected"),
@@ -164,15 +165,16 @@ class TestEmbeddingStringTranslation:
             ("ollama/hf.co/Qwen/Qwen3-Embedding-0.6B", "ollama:hf.co/Qwen/Qwen3-Embedding-0.6B"),
             ("ollama:hf.co/Qwen/Qwen3-Embedding-0.6B", "ollama:hf.co/Qwen/Qwen3-Embedding-0.6B"),
             ("openai/gpt-4o:2024-11-20", "openai:gpt-4o:2024-11-20"),
+            ("voyageai/voyage-3", "voyageai:voyage-3"),
         ],
     )
-    def test_translates_known_providers(self, model_string: str, expected: str) -> None:
-        assert to_pydantic_ai_embedding_string(model_string) == expected
+    def test_translates_any_prefixed_provider(self, model_string: str, expected: str) -> None:
+        assert to_native_model_string(model_string) == expected
 
     @pytest.mark.parametrize(
         "model_string",
-        ["granite-embedding:278m", "llama3", "hf.co/Qwen/Qwen3-4B", "unknown/model"],
+        ["llama3", "all-MiniLM-L6-v2"],
     )
-    def test_rejects_unknown_or_bare_providers(self, model_string: str) -> None:
-        with pytest.raises(ValueError, match="no known provider prefix"):
-            to_pydantic_ai_embedding_string(model_string)
+    def test_rejects_bare_models(self, model_string: str) -> None:
+        with pytest.raises(ValueError, match="no provider prefix"):
+            to_native_model_string(model_string)

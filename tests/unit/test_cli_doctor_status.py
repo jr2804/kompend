@@ -146,8 +146,7 @@ class TestDoctorWikiContext:
         default model and pings Ollama through the transient-retry loop. With
         the global layer gone, the empty vault config and the stripped
         environment resolve to no model at all — every connectivity check takes
-        its skip path, and the catalogue refresh stays pinned to the local
-        cache.
+        its skip path, and the user/global config layer is stripped.
         """
         discover = _precedence.discover_configs
         monkeypatch.setattr(
@@ -155,7 +154,6 @@ class TestDoctorWikiContext:
             "discover_configs",
             lambda start_dir=None: [loc for loc in discover(start_dir) if loc.scope == "project"],
         )
-        monkeypatch.setattr(providers.catalog, "ensure_fresh", lambda ttl_hours=None: False)
 
 
 class TestCollectStats:
@@ -309,60 +307,6 @@ class TestRunDoctorOrder:
             assert names.index("connectivity-llm") < names.index("context-window-llm")
         if "connectivity-vlm" in names and "context-window-vlm" in names:
             assert names.index("connectivity-vlm") < names.index("context-window-vlm")
-
-    def test_output_ceiling_reports_the_protocol_rule(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(models, "provider_api_type", lambda model: "anthropic")
-        monkeypatch.setattr(models, "resolve_model_limits", lambda model: (1_000_000, 524_288))
-
-        result = models.check_output_ceiling("minimax/MiniMax-M3.1-Flash", "llm")
-
-        assert result.name == "output-ceiling-llm"
-        assert result.passed
-        assert "524288-token output limit" in result.message
-
-    def test_output_ceiling_absent_for_openai_protocols(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(models, "provider_api_type", lambda model: "openai-chat")
-
-        result = models.check_output_ceiling("ollama/qwen3", "llm")
-
-        assert result.passed
-        assert "provider default" in result.message
-
-    def test_catalog_reports_the_cached_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A usable cache is reported with its age and TTL."""
-        snapshot = _catalog_snapshot()
-        monkeypatch.setattr(providers.catalog, "ensure_fresh", lambda ttl_hours=None: False)
-        monkeypatch.setattr(providers.catalog, "snapshot", lambda refresh=False: snapshot)
-
-        result = providers.check_catalogue()
-
-        assert result.passed
-        assert "1 providers" in result.message
-        assert "cached" in result.message
-
-    def test_catalog_refreshes_a_stale_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A stale cache is refreshed once and reported as refreshed."""
-        snapshot = _catalog_snapshot()
-        called: list[bool] = []
-        monkeypatch.setattr(providers.catalog, "ensure_fresh", lambda ttl_hours=None: called.append(True) or True)
-        monkeypatch.setattr(providers.catalog, "snapshot", lambda refresh=False: snapshot)
-
-        result = providers.check_catalogue()
-
-        assert called == [True]
-        assert result.passed
-        assert "refreshed" in result.message
-
-    def test_catalog_without_snapshot_is_a_warning(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """No cache and a failed download must not fail the doctor run."""
-        monkeypatch.setattr(providers.catalog, "ensure_fresh", lambda ttl_hours=None: False)
-        monkeypatch.setattr(providers.catalog, "snapshot", lambda refresh=False: None)
-
-        result = providers.check_catalogue()
-
-        assert not result.passed
-        assert result.warning
-        assert "no cached copy" in result.message
 
     def test_window_fit_reports_a_usable_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
@@ -894,18 +838,13 @@ class TestRunDoctorStreaming:
             on_result=lambda result: events.append(result.name),
         )
 
-        assert events[0] == "Catalogue & providers"
+        assert events[0] == "Providers"
         assert "Workspace" in events
         assert "Decision model" in events
         assert events.index("Workspace") < events.index("sources-directory")
         assert results[-1].name == events[-1]
         source_check = next(result for result in results if result.name == "sources-directory")
         assert source_check.duration_s is not None
-
-
-def _catalog_snapshot() -> SimpleNamespace:
-    """A minimal catalogue snapshot for the doctor's reporting check."""
-    return SimpleNamespace(providers={"acme": object()}, fetched_at=None)
 
 
 def _fake_embedder(dims: int = 768) -> SimpleNamespace:

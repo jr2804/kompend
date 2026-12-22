@@ -18,8 +18,8 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.settings import ModelSettings
 
 from kompend.agents.base import KompendAgentBase
+from kompend.agents.base.model_hooks import UsageTrackingModel
 from kompend.agents.extraction import ExtractionAgent
-from kompend.agents.kompend_model import KompendModel
 from kompend.agents.query import QueryAgent
 from kompend.agents.rlm import (
     RLMCapability,
@@ -201,12 +201,12 @@ class TestRlmCapabilityToolset:
 
 class TestRlmLlMQuery:
     def test_llm_query_routes_through_sub_model_and_tracks_usage(self) -> None:
-        """llm_query() calls the sub-model and records usage via KompendModel."""
+        """llm_query() calls the sub-model and records usage via the tracking model."""
         usage = RequestUsage(input_tokens=7, output_tokens=3)
         main = ScriptedModel(code="print(llm_query('summarize'))", final="DONE")
         sub = TextOnlyModel("sub-answer", usage=usage)
         tracker = UsageTracker()
-        kompend_sub = KompendModel(sub, usage_tracker=tracker)
+        kompend_sub = UsageTrackingModel(sub, usage_tracker=tracker)
 
         agent = Agent(
             main,
@@ -341,7 +341,7 @@ class TestRlmRecursion:
         assert "cycle" in returns
 
     def test_recursion_usage_tracked_through_kompend_model(self) -> None:
-        """Child agent runs through the (KompendModel-wrapped) main model, so
+        """Child agent runs through the usage-tracking main model, so
         every request in the tree lands in the usage tracker.
         """
         inner = QueuedModel(
@@ -352,7 +352,7 @@ class TestRlmRecursion:
             ]
         )
         tracker = UsageTracker()
-        kompend = KompendModel(inner, usage_tracker=tracker)
+        kompend = UsageTrackingModel(inner, usage_tracker=tracker)
         agent = Agent(
             kompend,
             output_type=str,

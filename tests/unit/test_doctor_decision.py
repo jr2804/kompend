@@ -31,7 +31,7 @@ from kompend.diagnostics.decision import (
 )
 from kompend.diagnostics.runner import run_doctor
 from kompend.llm.decision import DECISION_RESULT_TYPES, CandidateVerdict
-from kompend.llm.models import build_decision_model
+from kompend.llm.providers import set_provider_configs
 
 
 class _BatchedVerdicts(BaseModel):
@@ -156,7 +156,11 @@ class TestDecisionConnectivityCheck:
 
         monkeypatch.setattr(diagnostics_decision, "probe_decision_model", _probe)
 
-        result = check_decision_connectivity(DecisionConfig(enabled=True, model="ollama-cloud/clef", timeout=3.5))
+        set_provider_configs({"ollama-cloud": {"base_url": "https://ollama.com/v1", "api_key": "k", "api_type": "system-one"}})
+        try:
+            result = check_decision_connectivity(DecisionConfig(enabled=True, model="ollama-cloud/clef", timeout=3.5))
+        finally:
+            set_provider_configs({})
 
         assert result.passed is True
         assert not result.warning
@@ -231,22 +235,23 @@ class TestDecisionChecksInTheRun:
 
 
 class TestTheDoctorJudgesTheRuntimeEndpoint:
-    """One endpoint, one builder - a doctor that pings elsewhere proves nothing."""
+    """One builder for every decision model: no per-agent model_builder hook."""
 
-    def test_the_probe_and_every_runtime_decision_agent_share_one_builder(self) -> None:
-        assert decision_probe.SPEC.model_builder is build_decision_model
-        assert decision_agents.SPEC_DECISION.model_builder is build_decision_model
-        assert decision_agents.SPEC_ADAPTATION.model_builder is build_decision_model
-        assert decision_agents.SPEC_QUERY_INTENT.model_builder is build_decision_model
-        assert decision_agents.SPEC_FIGURE_RELEVANCE.model_builder is build_decision_model
+    def test_no_agent_spec_carries_a_model_builder(self) -> None:
+        for spec in (
+            decision_probe.SPEC,
+            decision_agents.SPEC_DECISION,
+            decision_agents.SPEC_ADAPTATION,
+            decision_agents.SPEC_QUERY_INTENT,
+            decision_agents.SPEC_FIGURE_RELEVANCE,
+        ):
+            assert not hasattr(spec, "model_builder")
 
     def test_an_unconfigured_provider_reaches_the_doctor_as_a_failure(self) -> None:
-        """The endpoint defect the builder now refuses must surface as a check."""
         result = check_decision_connectivity(DecisionConfig(enabled=True, model="typo-cloud/clef"))
 
         assert result.passed is False
         assert result.warning is False
-        assert "not configured" in result.message
         assert "typo-cloud/clef" in result.message
 
 

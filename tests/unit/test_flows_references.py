@@ -17,6 +17,7 @@ from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
+from pydantic_ai.exceptions import ModelQuotaExceededError
 
 from kompend.agents.reference_extraction import ReferenceExtractionAgent
 from kompend.compilation.flows import references as ref_flow
@@ -30,7 +31,6 @@ from kompend.core.models.references import Reference
 from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.text.windows import split_text_windows
 from kompend.core.utils.exceptions import LLMOutputError
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import RequestBudget
 
@@ -259,14 +259,14 @@ def test_a_breaker_refusal_stops_the_whole_stage(
     class _RefusingAgent(FakeAgent):
         def run(self, deps) -> FakeOutput:  # noqa: ANN001 — test stub
             self.calls += 1
-            raise BreakerOpenError("Model 'ollama/test' is circuit-broken for this run (empty answer)")
+            raise ModelQuotaExceededError("model", "Model 'ollama/test' is circuit-broken for this run (empty answer)")
 
     agent = _RefusingAgent()
     store = flow_env(agent)
     text = "\n".join(f"Reference entry number {i} with some detail." for i in range(400))
     compiler = _compiler(max_input=8_192)
 
-    with pytest.raises(BreakerOpenError):
+    with pytest.raises(ModelQuotaExceededError):
         run_reference_extraction(compiler, _chunks(text), store)
 
     assert agent.calls == 1

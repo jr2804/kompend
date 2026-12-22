@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
-from pydantic_ai_harness.compaction import ClearToolResults, FallbackCompaction
+from pydantic_ai_harness.compaction import ClearToolResults, TieredCompaction
 
 from kompend.agents.base.context import resolve_context_capability
 from kompend.agents.context_manager import GrowthGatedCompaction
@@ -68,10 +68,10 @@ class TestGenerationProtectsItsWorkingSet:
         )
         capability = resolve_context_capability(agent, TestModel())
 
-        assert isinstance(capability, FallbackCompaction)
-        gated = capability.fallback_chain[0]
-        assert isinstance(gated, GrowthGatedCompaction)
-        clear = gated.strategy.tiers[0]
+        assert isinstance(capability, GrowthGatedCompaction)
+        tiered = capability.strategy
+        assert isinstance(tiered, TieredCompaction)
+        clear = tiered.tiers[0]
         assert isinstance(clear, ClearToolResults)
         assert clear.exclude_tools == frozenset({"fetch_concepts", "read_segment"})
 

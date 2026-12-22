@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
-from pydantic_ai.exceptions import OutputTokenLimitExceeded
+from pydantic_ai.exceptions import ModelQuotaExceededError, OutputTokenLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 
 from kompend.agents.context import estimate_history_tokens
@@ -48,7 +48,6 @@ from kompend.core.config._configs import (
 from kompend.core.models.enums import CacheDeps
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.utils.exceptions import LLMContextOverflowError, LLMOutputError, LLMTransientError, OutputBudgetExceeded
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
 from tests.conftest import make_tmp_vault
@@ -507,11 +506,11 @@ class TestExtractIncrementalHistoryCompaction:
                 message_history: list[ModelMessage] | None = None,
             ) -> tuple[ExtractionOutput, list[ModelMessage]]:
                 calls.append(str(getattr(deps, "text", "")))
-                raise BreakerOpenError("Model 'm' is circuit-broken")
+                raise ModelQuotaExceededError("model", "Model 'm' is circuit-broken")
 
         monkeypatch.setattr(units_module, "ExtractionAgent", _RefusingAgent)
 
-        with pytest.raises(BreakerOpenError):
+        with pytest.raises(ModelQuotaExceededError):
             units_module.extract_incremental(
                 compiler,
                 source="doc.md",
@@ -1306,9 +1305,9 @@ class TestExtractionFailurePolicy:
         """The model is tripped for the run: a batch retry cannot succeed."""
         compiler = self._compiler(batch_retries=2)
         calls: list[str] = []
-        self._stub_agent(monkeypatch, BreakerOpenError("Model 'm' is circuit-broken"), calls)
+        self._stub_agent(monkeypatch, ModelQuotaExceededError("model", "Model 'm' is circuit-broken"), calls)
 
-        with pytest.raises(BreakerOpenError):
+        with pytest.raises(ModelQuotaExceededError):
             units_module.extract_one(compiler, "doc.md", "body text", "sys")
 
         assert len(calls) == 1

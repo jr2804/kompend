@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic_ai.exceptions import ModelQuotaExceededError
 from pydantic_ai.models.test import TestModel
 
 from kompend.agents.base import models as agent_models
@@ -43,7 +44,6 @@ from kompend.core.models import Chunk, ChunkTree, CompiledWiki, ElementType, Met
 from kompend.core.models.enums import NodeType
 from kompend.core.models.metadata import meta_dict, meta_str, meta_str_list
 from kompend.core.pipeline.config import PipelineConfig
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.context_window import ContextSource, ContextWindow
 from tests.conftest import make_tmp_vault
 
@@ -817,7 +817,7 @@ class TestWiCERCompilerWithMock:
 
     def test_a_breaker_refusal_ends_the_loop(self, mock_llm: MagicMock) -> None:
         """A tripped model fails the loop instead of "converging" on zero probes."""
-        mock_llm.probe.side_effect = BreakerOpenError("Model 'ollama/test' is circuit-broken for this run (empty answer)")
+        mock_llm.probe.side_effect = ModelQuotaExceededError("model", "Model 'ollama/test' is circuit-broken for this run (empty answer)")
         chunks = _make_chunks(count=1, heading="Test")
         config = PipelineConfig(
             source_dir=make_tmp_vault(),
@@ -828,7 +828,7 @@ class TestWiCERCompilerWithMock:
         config.budget.wicer_max_iterations = 1
         compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
         compiler._has_llm = True
-        with pytest.raises(BreakerOpenError, match="circuit-broken"):
+        with pytest.raises(ModelQuotaExceededError, match="circuit-broken"):
             compiler.compile(chunks)
 
     def test_llm_evaluation_detects_failures(self, mock_llm: MagicMock) -> None:

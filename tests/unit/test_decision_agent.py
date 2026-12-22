@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic_ai.exceptions import ModelQuotaExceededError
 
 from kompend.agents import decision as decision_module
 from kompend.agents.decision import DecisionAgent, DecisionDeps, decide_error_action, decide_unit_adaptation
@@ -10,7 +11,6 @@ from kompend.agents.failure import AgentFailureKind
 from kompend.compilation.adaptation import AdaptationSignal
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.utils.exceptions import LLMTransientError
-from kompend.llm.breaker import BreakerOpenError
 from kompend.llm.decision import (
     DecisionState,
     ErrorAction,
@@ -70,7 +70,7 @@ class TestDecideErrorAction:
         def _run(self: DecisionAgent, deps: DecisionDeps) -> ErrorDecision:
             seen.append(self.model_string or "?")
             if "primary" in (self.model_string or ""):
-                raise BreakerOpenError("primary is quota-dead")
+                raise ModelQuotaExceededError("model", "primary is quota-dead")
             return ErrorDecision(action=ErrorAction.SKIP)
 
         monkeypatch.setattr(DecisionAgent, "run", _run)
@@ -128,7 +128,7 @@ class TestDecideUnitAdaptation:
         def _run(self: DecisionAgent, deps: DecisionDeps) -> ErrorDecision:
             seen.append(self.model_string or "?")
             if "primary" in (self.model_string or ""):
-                raise BreakerOpenError("primary is quota-dead")
+                raise ModelQuotaExceededError("model", "primary is quota-dead")
             return ErrorDecision(action=ErrorAction.RETRY, shrink=True)
 
         monkeypatch.setattr(decision_module.AdaptationAgent, "run", _run)

@@ -7,13 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
+from kompend.llm.model_id import to_native_model_string
 from kompend.preprocessing.dedup.base import DedupVerdict, classify_score
 from kompend.preprocessing.dedup.embedding_matcher import EmbeddingMatcher
 from kompend.preprocessing.dedup.minhash_matcher import MinhashMatcher
 from kompend.preprocessing.dedup.orchestrator import DedupOrchestrator
 from kompend.preprocessing.dedup.store import DedupStore, StoreEntry
 from kompend.rag.embedding_pydantic import PydanticAIEmbeddingProvider, make_provider
-from kompend.rag.vector_store import to_pydantic_ai_embedding_string
 from kompend.types import JSONDict
 from tests.conftest import DeterministicTestEmbeddingProvider
 
@@ -259,7 +259,7 @@ class TestDedupOrchestrator:
         and the factory wiring (with a known ``dim`` shortcut, so no probe
         embed is required) directly.
         """
-        translated = to_pydantic_ai_embedding_string("ollama/granite-embedding:278m")
+        translated = to_native_model_string("ollama/granite-embedding:278m")
         assert translated == "ollama:granite-embedding:278m"
         provider = make_provider("ollama/granite-embedding:278m", dim=384)
         assert isinstance(provider, PydanticAIEmbeddingProvider)

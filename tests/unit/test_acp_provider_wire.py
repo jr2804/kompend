@@ -31,7 +31,7 @@ class TestProviderList:
 
         response = await wire.providers_list()
 
-        assert [provider.id for provider in response.providers] == [PROVIDER_ID]
+        assert [provider.provider_id for provider in response.providers] == [PROVIDER_ID]
         provider = response.providers[0]
         assert provider.current is None
         assert provider.required is False
@@ -53,7 +53,7 @@ class TestProviderSet:
         store = ProviderCredentials()
 
         await ProviderWire(store).providers_set(
-            id=PROVIDER_ID,
+            provider_id=PROVIDER_ID,
             api_type=LlmApiType.OPENAI.value,
             base_url="https://endpoint.test/v1",
             headers={"Authorization": "Bearer sk-test"},
@@ -67,7 +67,7 @@ class TestProviderSet:
     async def test_an_unknown_provider_id_is_rejected(self) -> None:
         with pytest.raises(acp.RequestError):
             await ProviderWire(ProviderCredentials()).providers_set(
-                id="other",
+                provider_id="other",
                 api_type=LlmApiType.OPENAI.value,
                 base_url="https://endpoint.test/v1",
             )
@@ -75,7 +75,7 @@ class TestProviderSet:
     async def test_a_missing_base_url_is_rejected(self) -> None:
         with pytest.raises(acp.RequestError):
             await ProviderWire(ProviderCredentials()).providers_set(
-                id=PROVIDER_ID,
+                provider_id=PROVIDER_ID,
                 api_type=LlmApiType.OPENAI.value,
                 base_url="",
             )
@@ -86,13 +86,13 @@ class TestProviderDisable:
         store = ProviderCredentials()
         store.set(ProviderConfig(api_type=LlmApiType.OPENAI.value, base_url="https://endpoint.test"))
 
-        await ProviderWire(store).providers_disable(id=PROVIDER_ID)
+        await ProviderWire(store).providers_disable(provider_id=PROVIDER_ID)
 
         assert store.get() is None
 
     async def test_disable_rejects_an_unknown_id(self) -> None:
         with pytest.raises(acp.RequestError):
-            await ProviderWire(ProviderCredentials()).providers_disable(id="other")
+            await ProviderWire(ProviderCredentials()).providers_disable(provider_id="other")
 
 
 class TestRoutes:
@@ -100,11 +100,11 @@ class TestRoutes:
         store = ProviderCredentials()
         router = build_provider_router(cast(Any, SimpleNamespace()), ProviderWire(store))
 
-        await router("providers/set", {"id": PROVIDER_ID, "apiType": "openai", "baseUrl": "https://x.test"}, False)
+        await router("providers/set", {"providerId": PROVIDER_ID, "apiType": "openai", "baseUrl": "https://x.test"}, False)
         listed = await router("providers/list", {}, False)
 
         assert listed["providers"][0]["current"] == {"apiType": "openai", "baseUrl": "https://x.test"}
-        await router("providers/disable", {"id": PROVIDER_ID}, False)
+        await router("providers/disable", {"providerId": PROVIDER_ID}, False)
         assert store.get() is None
 
     async def test_an_unrouted_provider_method_still_404s(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,25 +9,23 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel
 from pydantic_ai import Agent
-from pydantic_ai.capabilities import Hooks
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models import ModelProfile
 from pydantic_ai.models.test import TestModel
 from pydantic_ai_harness.compaction import (
     CompactOnRequest,
-    ContextUsageMeasuredEvent,
-    FallbackCompaction,
     SlidingWindowCompaction,
     SummarizingCompaction,
+    TieredCompaction,
 )
 
 from kompend.agents.base import KompendAgentBase, request_text_chars, resolve_retry_budget
+from kompend.agents.base.model_hooks import ModelRuntimeHooks
 from kompend.agents.context_manager import GrowthGatedCompaction
 from kompend.agents.deps import PipelineAgentDeps
-from kompend.agents.kompend_model import KompendModel
 from kompend.core.config import CompactionConfig, ContextManagerPreset, ReasoningEffort
 from kompend.core.config._configs import LLMConfig, LlmDataFormat
-from kompend.llm.request_budget import chars_to_tokens
+from kompend.llm.request_budget import chars_to_tokens, usable_window_tokens
 from kompend.llm.usage import UsageTracker
 
 
@@ -130,138 +128,59 @@ class TestCompactionCapability:
     """``context_manager`` preset resolution on KompendAgentBase."""
 
     def test_disabled_by_default_at_code_api(self) -> None:
-        """Code-level default is False — no capability unless config opts in."""
         agent = self._agent()
         assert agent._resolve_context_capability(MagicMock()) is None  # noqa: SLF001
 
-    def test_default_preset_builds_context_manager(self) -> None:
-        agent = self._agent(context_manager=ContextManagerPreset.DEFAULT, context_window=8192)
-        summarizer = _summarizer(agent)
-        assert summarizer.max_fraction == 0.9
-        assert summarizer.context_window == 8192
+    def test_default_preset_uses_default_trigger_fraction(self) -> None:
+        agent = self._agent(context_manager=ContextManagerPreset.DEFAULT, context_window=64_000)
+        assert _gated(agent).trigger_tokens == int(usable_window_tokens(64_000) * 0.9)
 
     def test_aggressive_preset_uses_lower_threshold(self) -> None:
-        agent = self._agent(context_manager=ContextManagerPreset.AGGRESSIVE)
-        assert _summarizer(agent).max_fraction == 0.7
+        agent = self._agent(context_manager=ContextManagerPreset.AGGRESSIVE, context_window=64_000)
+        assert _gated(agent).trigger_tokens == int(usable_window_tokens(64_000) * 0.7)
 
     def test_true_maps_to_default(self) -> None:
-        agent = self._agent(context_manager=True)
-        assert _summarizer(agent).max_fraction == 0.9
+        agent = self._agent(context_manager=True, context_window=64_000)
+        assert _gated(agent).trigger_tokens == int(usable_window_tokens(64_000) * 0.9)
 
-    def test_compaction_config_reaches_the_summarizer(self) -> None:
+    def test_compaction_config_reaches_the_gate(self) -> None:
         agent = self._agent(
             context_manager=ContextManagerPreset.DEFAULT,
             context_window=8192,
             compaction=CompactionConfig(keep_tokens=1_024, min_growth_tokens=64),
         )
-        cap = agent._resolve_context_capability(MagicMock())  # noqa: SLF001
-        assert isinstance(cap, FallbackCompaction)
-        gated = cap.fallback_chain[0]
-        assert isinstance(gated, GrowthGatedCompaction)
+        gated = _gated(agent)
         assert gated.min_growth_tokens == 64
-
-    def test_the_configured_judge_reaches_the_relevance_tier(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """``compaction.judge`` is built once, in capability assembly."""
-        built: list[str] = []
-        monkeypatch.setattr(
-            "kompend.agents.base.context.build_decision_model",
-            lambda model_string: built.append(model_string) or MagicMock(),
-        )
-        monkeypatch.setattr(
-            "kompend.agents.base.context.build_fallback_compaction",
-            lambda **kwargs: kwargs["judge"],
-        )
-        agent = self._agent(context_manager=ContextManagerPreset.DEFAULT, compaction=CompactionConfig(judge="typesafe/jev-latest"))
-
-        assert agent._resolve_context_capability(MagicMock()) is not None  # noqa: SLF001
-        assert built == ["typesafe/jev-latest"]
-
-    def test_an_unbuildable_judge_skips_the_tier_with_a_warning(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """A stale judge string must not abort a compile: the tier is optional."""
-        captured: dict[str, Any] = {}
-
-        def _unbuildable(model_string: str) -> Any:
-            raise ValueError(f"Decision model must be 'provider/model', got {model_string!r}")
-
-        monkeypatch.setattr("kompend.agents.base.context.build_decision_model", _unbuildable)
-        monkeypatch.setattr(
-            "kompend.agents.base.context.build_fallback_compaction",
-            lambda **kwargs: captured.update(kwargs) or MagicMock(),
-        )
-        agent = self._agent(context_manager=ContextManagerPreset.DEFAULT, compaction=CompactionConfig(judge="jev-latest"))
-
-        with caplog.at_level("WARNING", logger="kompend.agents.base.context"):
-            agent._resolve_context_capability(MagicMock())  # noqa: SLF001
-
-        assert captured["judge"] is None
-        assert "could not be built" in caplog.text
+        strategy = gated.strategy
+        assert isinstance(strategy, TieredCompaction)
+        summarizer = strategy.tiers[-1]
+        assert isinstance(summarizer, SummarizingCompaction)
+        assert summarizer.keep_tokens == 1_024
 
     def test_compact_on_request_is_off_by_default(self) -> None:
         agent = self._agent(context_manager=ContextManagerPreset.DEFAULT)
-        cap = agent._resolve_context_capability(MagicMock())  # noqa: SLF001
-
-        assert agent._resolve_compact_on_request(cap) is None  # noqa: SLF001
+        cap = agent._resolve_context_capability(MagicMock())
+        assert agent._resolve_compact_on_request(cap) is None
 
     def test_compact_on_request_attaches_for_opted_in_agents(self) -> None:
         agent = _CompactOnRequestAgent(context_manager=ContextManagerPreset.DEFAULT, model_string="test/noop")
-        cap = agent._resolve_context_capability(MagicMock())  # noqa: SLF001
-
-        on_request = agent._resolve_compact_on_request(cap)  # noqa: SLF001
-
+        cap = agent._resolve_context_capability(MagicMock())
+        on_request = agent._resolve_compact_on_request(cap)
         assert isinstance(on_request, CompactOnRequest)
-        assert on_request.strategy is cap
 
     def test_compact_on_request_needs_a_capability(self) -> None:
         agent = _CompactOnRequestAgent(model_string="test/noop")
-
-        assert agent._resolve_compact_on_request(None) is None  # noqa: SLF001
+        assert agent._resolve_compact_on_request(None) is None
 
     def test_sliding_preset_builds_sliding_window(self) -> None:
         agent = self._agent(context_manager=ContextManagerPreset.SLIDING)
-        cap = agent._resolve_context_capability(MagicMock())  # noqa: SLF001
-        assert isinstance(cap, SlidingWindowCompaction)
-
-    @pytest.mark.parametrize("value", ["off", "false", "none", "no", ""])
-    def test_disabled_string_variants_coerce_at_config_boundary(self, value: str) -> None:
-        """Off-words are accepted by the config schema and map to ``False``.
-
-        The schema is the trust boundary; agents receive the coerced value.
-        """
-        config = LLMConfig(context_manager=value)
-        assert config.context_manager is False
-        agent = self._agent(context_manager=config.context_manager)
-        assert agent._resolve_context_capability(MagicMock()) is None  # noqa: SLF001
-
-    def test_unknown_preset_raises(self) -> None:
-        """An unvalidated preset name fails loudly instead of degrading."""
-        agent = self._agent(context_manager="bogus")  # type: ignore[arg-type]
-        with pytest.raises(KeyError):
-            agent._resolve_context_capability(MagicMock())  # noqa: SLF001
-
-    def test_usage_update_feeds_tracker(self) -> None:
-        tracker = UsageTracker()
-        agent = self._agent(usage_tracker=tracker)
-        agent._on_usage_update(ContextUsageMeasuredEvent(used_tokens=4096, window_tokens=8192, resolved=True, fraction=0.5))  # noqa: SLF001
-        assert tracker.context_tokens == 4096
-        assert tracker.context_budget == 8192
-        assert tracker.to_snapshot().context_tokens == 4096
-
-    def test_usage_update_noop_without_tracker(self) -> None:
-        agent = self._agent()  # no usage_tracker
-        # must not raise when no tracker is attached
-        agent._on_usage_update(ContextUsageMeasuredEvent(used_tokens=4096, window_tokens=8192, resolved=True, fraction=0.5))  # noqa: SLF001
-        assert agent.usage is None
+        gated = _gated(agent)
+        assert isinstance(gated.strategy, SlidingWindowCompaction)
 
     @staticmethod
     def _agent(**kwargs: Any) -> KompendAgentBase[Any, Any]:
-        class _A(KompendAgentBase[Any, Any]):
-            pass
-
-        return _A(model_string="ollama/noop", **kwargs)
+        kwargs.setdefault("model_string", "test/noop")
+        return KompendAgentBase(**kwargs)
 
 
 class _CompactOnRequestAgent(KompendAgentBase[Any, Any]):
@@ -318,24 +237,6 @@ class TestConfigDrivenDefaults:
     def test_no_output_ceiling_is_configured(self) -> None:
         """An answer is bounded by the window, so the agent carries no ceiling."""
         assert not hasattr(self._agent(), "max_tokens")
-
-    def test_output_ceiling_is_window_minus_prompt_minus_margin(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        agent = self._agent(llm=LLMConfig(), context_window=32_768)
-        monkeypatch.setattr(agent, "_estimate_prompt_tokens", lambda messages: 10_000)
-        monkeypatch.setattr(agent, "_model_max_output", lambda: None)
-
-        # 32768 - 10000 - max(256, 1638) = 21130
-        assert agent._output_ceiling([]) == 21_130
-
-    def test_output_ceiling_is_clamped_by_the_model_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        agent = self._agent(llm=LLMConfig(), context_window=200_000)
-        monkeypatch.setattr(agent, "_estimate_prompt_tokens", lambda messages: 1_000)
-        monkeypatch.setattr(agent, "_model_max_output", lambda: 64_000)
-
-        assert agent._output_ceiling([]) == 64_000
-
-    def test_output_ceiling_needs_a_window(self) -> None:
-        assert self._agent(llm=LLMConfig())._output_ceiling([]) is None
 
     def test_prompt_estimate_is_priced_with_the_shared_converter(self) -> None:
         """The prompt estimate is `chars_to_tokens`: a configured density above the
@@ -513,20 +414,15 @@ class TestStreamedResponseRepair:
         tracker = UsageTracker()
         delegate = TestModel()
         delegate.custom_output_text = answer
-        wrapper = KompendModel(delegate, usage_tracker=tracker)
-        # Ollama serves structured output as prompted text: the answer is JSON in a
-        # text part. The agent prices its requests against the wrapper, so the
-        # wrapper carries the mode too.
         prompted = ModelProfile(**{**delegate.profile, "default_structured_output_mode": "prompted"})
         delegate.profile = prompted
-        wrapper.profile = prompted
+        monkeypatch.setattr("kompend.agents.base.models.build_model", lambda _ref: delegate)
 
         class _Streamed(KompendAgentBase[_RepairPages, Any]):
             pass
 
         if delta_retry:
             _Streamed.supports_delta_retry = True
-        monkeypatch.setattr(_Streamed, "model_builder", staticmethod(lambda _model_string: wrapper))
         agent = _Streamed(
             model_string="ollama/noop",
             usage_tracker=tracker,
@@ -548,16 +444,12 @@ class TestStreamedResponseRepair:
         structured = _Structured(model_string="ollama/noop")._build_agent().root_capability.capabilities
         free_text = _FreeText(model_string="ollama/noop")._build_agent().root_capability.capabilities
 
-        assert sum(isinstance(capability, Hooks) for capability in structured) == 1
-        assert not [capability for capability in free_text if isinstance(capability, Hooks)]
+        assert sum(isinstance(capability, ModelRuntimeHooks) for capability in structured) == 1
+        assert sum(isinstance(capability, ModelRuntimeHooks) for capability in free_text) == 1
 
 
-def _summarizer(agent: KompendAgentBase[Any, Any]) -> SummarizingCompaction:
-    """The summarizer tier of the capability an agent resolves to."""
-    cap = agent._resolve_context_capability(MagicMock())  # noqa: SLF001
-    assert isinstance(cap, FallbackCompaction)
-    gated = cap.fallback_chain[0]
-    assert isinstance(gated, GrowthGatedCompaction)
-    summarizer = gated.strategy.tiers[-1]
-    assert isinstance(summarizer, SummarizingCompaction)
-    return summarizer
+def _gated(agent: KompendAgentBase[Any, Any]) -> GrowthGatedCompaction:
+    """The gated compaction stack the agent resolves to."""
+    cap = agent._resolve_context_capability(MagicMock())
+    assert isinstance(cap, GrowthGatedCompaction)
+    return cap

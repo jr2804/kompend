@@ -22,7 +22,7 @@ from pydantic_ai_harness.experimental.acp import ACPSession
 from kompend.acp import harness_adapter, model_selection
 from kompend.acp.endpoint_model import EndpointOverrideSelector
 from kompend.acp.model_selection import NO_MODEL_MESSAGE, ConfigModelSelector
-from kompend.llm.user_providers import set_user_providers
+from kompend.llm.providers import set_provider_configs
 
 
 class TestBuildKompendAgent:
@@ -138,7 +138,7 @@ class TestKompendSessionConfig:
 class TestConfiguredEndpoint:
     def test_the_model_points_at_the_configured_provider(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """The built model talks to the endpoint named by ``[providers.*]``."""
-        set_user_providers({"kompendtest": {"base_url": "https://endpoint.test/v1", "api_key": "sk-test"}})
+        set_provider_configs({"kompendtest": {"base_url": "https://endpoint.test/v1", "api_key": "sk-test"}})
         try:
             _patch_config(monkeypatch, default_model="kompendtest/some-model")
 
@@ -148,7 +148,7 @@ class TestConfiguredEndpoint:
             assert provider is not None
             assert provider.base_url.rstrip("/") == "https://endpoint.test/v1"
         finally:
-            set_user_providers({})
+            set_provider_configs({})
 
 
 class TestPromptWithoutAModel:

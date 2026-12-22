@@ -7,8 +7,8 @@ from collections.abc import Iterator
 
 import pytest
 
+from kompend.llm.providers import effective_workers, provider_max_connections, set_provider_configs
 from kompend.llm.usage import UsageTracker, tokens_per_second
-from kompend.llm.user_providers import effective_workers, explicit_reasoning_effort, provider_max_connections, set_user_providers
 
 
 class TestTokensPerSecond:
@@ -148,19 +148,19 @@ class TestMeasuredDensity:
 
 class TestProviderMaxConnections:
     def test_no_limit_by_default(self) -> None:
-        set_user_providers({"my-llm": {"base_url": "http://x", "max_connections": None}})
+        set_provider_configs({"my-llm": {"base_url": "http://x", "max_connections": None}})
         assert provider_max_connections("my-llm") is None
         assert effective_workers("my-llm/model", 4) == 4
 
     def test_limit_clips_workers(self) -> None:
-        set_user_providers({"my-llm": {"base_url": "http://x", "max_connections": 2}})
+        set_provider_configs({"my-llm": {"base_url": "http://x", "max_connections": 2}})
         assert provider_max_connections("my-llm") == 2
         assert effective_workers("my-llm/model", 1) == 1  # under limit untouched
         assert effective_workers("my-llm/model", 4) == 2  # clipped
 
     def test_override_only_block_for_integrated_provider(self) -> None:
         # [providers.ollama] with no base_url — override-only block.
-        set_user_providers({"ollama": {"max_connections": 1, "base_url": None}})
+        set_provider_configs({"ollama": {"max_connections": 1, "base_url": None}})
         assert provider_max_connections("ollama") == 1
         assert effective_workers("ollama/gemma", 8) == 1
 
@@ -169,33 +169,12 @@ class TestProviderMaxConnections:
         assert effective_workers("nope/model", 5) == 5
 
     def test_no_slash_model_string(self) -> None:
-        set_user_providers({"foo": {"max_connections": 1}})
+        set_provider_configs({"foo": {"max_connections": 1}})
         assert effective_workers("foo", 3) == 1
 
 
-class TestExplicitReasoningEffort:
-    """``providers.<name>.models.<model>.explicit_reasoning_effort`` lookup."""
-
-    def test_reads_the_per_model_value(self) -> None:
-        set_user_providers({"local": {"base_url": "http://x", "models": {"m.gguf": {"explicit_reasoning_effort": "medium"}}}})
-        assert explicit_reasoning_effort("local/m.gguf") == "medium"
-
-    def test_no_entry_means_none(self) -> None:
-        set_user_providers({"local": {"base_url": "http://x"}})
-        assert explicit_reasoning_effort("local/other") is None
-        assert explicit_reasoning_effort("bare-model") is None
-
-    def test_blank_value_is_ignored(self) -> None:
-        set_user_providers({"local": {"models": {"m": {"explicit_reasoning_effort": "  "}}}})
-        assert explicit_reasoning_effort("local/m") is None
-
-    @pytest.fixture(autouse=True)
-    def _reset_providers(self) -> Iterator[None]:
-        yield
-        set_user_providers({})
-
-    @pytest.fixture(autouse=True)
-    def _clean(self) -> Iterator[None]:
-        set_user_providers({})
-        yield
-        set_user_providers({})
+@pytest.fixture(autouse=True)
+def _reset_providers() -> Iterator[None]:
+    set_provider_configs({})
+    yield
+    set_provider_configs({})

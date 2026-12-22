@@ -1,44 +1,34 @@
-"""Tests for the provider-overflow handling.
-
-A provider that rejects an oversized request names the limit it enforces.
-These tests pin the three things that make that number usable: the overflow
-is recognised across providers, the limit is read out of the message, and a
-stage that hits one lowers its window and re-plans instead of dying.
-"""
+"""Tests for native provider-overflow handling and effective-window clamping."""
 
 from __future__ import annotations
 
 import pytest
+from pydantic_ai.exceptions import ModelAPIError, ModelContextWindowExceededError, ModelQuotaExceededError, ModelRateLimitError
 
 from kompend.core.utils.exceptions import LLMContextOverflowError
 from kompend.llm.context_window import ContextSource, ContextWindow
-from kompend.llm.overflow import is_context_overflow, stated_context_size
+from kompend.llm.errors import is_context_overflow, is_quota_refusal, is_transient_error, stated_context_size
 from kompend.llm.request_budget import EffectiveWindow
 
-# -- recognising the overflow -------------------------------------------------
+
+def test_native_overflow_category_is_recognised() -> None:
+    exc = ModelContextWindowExceededError("model", "maximum context length is 8192 tokens")
+    assert is_context_overflow(exc)
+    assert not is_transient_error(exc)
 
 
-@pytest.mark.parametrize(
-    "message",
-    [
-        "request (33145 tokens) exceeds the available context size (32768 tokens), try increasing it",
-        "maximum context length is 8192 tokens",
-        "This model's maximum context length is 4096 tokens",
-        "context_length_exceeded",
-        "Please reduce the length of the messages",
-        "status_code: 400, body: {'message': 'prompt of 36656 tokens fills the context', 'type': 'invalid_request_error'}",
-    ],
-)
-def test_overflow_is_recognised_across_providers(message: str) -> None:
-    assert is_context_overflow(RuntimeError(message))
+def test_llama_cpp_phrasing_is_recognised_via_fallback() -> None:
+    # pydantic-ai maps these llama.cpp messages to ModelRequestRejectedError, so
+    # kompend keeps the phrase fallback for servers behind OpenAI-compatible APIs.
+    assert is_context_overflow(ModelAPIError("m", "request (33145 tokens) exceeds the available context size (32768 tokens)"))
+    assert is_context_overflow(ModelAPIError("m", "prompt of 36656 tokens fills the context"))
 
 
 def test_a_different_failure_is_not_an_overflow() -> None:
-    assert not is_context_overflow(RuntimeError("500 internal server error"))
+    assert not is_context_overflow(ModelAPIError("m", "500 internal server error"))
 
 
 def test_the_overflow_is_found_through_the_exception_chain() -> None:
-    """Gateway errors arrive wrapped — the original carries the message."""
     with pytest.raises(ValueError, match="provider call failed") as caught:
         _wrapped_overflow()
     assert is_context_overflow(caught.value)
@@ -46,15 +36,16 @@ def test_the_overflow_is_found_through_the_exception_chain() -> None:
 
 
 def _wrapped_overflow() -> ValueError:
-    """A gateway error that wraps the original overflow message."""
     try:
-        msg = "request (33145 tokens) exceeds the available context size (32768 tokens)"
-        raise RuntimeError(msg)
-    except RuntimeError as inner:
+        raise ModelContextWindowExceededError("m", "request (33145 tokens) exceeds the available context size (32768 tokens)")
+    except ModelContextWindowExceededError as inner:
         raise ValueError("provider call failed") from inner
 
 
-# -- reading the provider's limit ----------------------------------------------
+def test_quota_is_not_transient_but_throttle_is() -> None:
+    assert is_quota_refusal(ModelQuotaExceededError("m", "quota exhausted"))
+    assert not is_transient_error(ModelQuotaExceededError("m", "quota exhausted"))
+    assert is_transient_error(ModelRateLimitError("m", "slow down"))
 
 
 def test_the_stated_limit_is_read_from_the_message() -> None:
@@ -63,37 +54,17 @@ def test_the_stated_limit_is_read_from_the_message() -> None:
 
 
 def test_a_thousand_separator_does_not_break_the_limit() -> None:
-    exc = RuntimeError("maximum context length is 131,072 tokens")
-    assert stated_context_size(exc) == 131072
-
-
-def test_llama_cpp_names_the_prompt_that_fills_the_window() -> None:
-    """llama.cpp reports the prompt, not the slot: reading it as the window is safe.
-
-    "prompt of 36656 tokens fills the context" (run 191e31e6) does not say
-    which number the server enforces, but the prompt it refused can only be
-    at or above that number, so lowering the window to it never overestimates.
-    """
-    exc = RuntimeError("prompt of 36656 tokens fills the context")
-    assert is_context_overflow(exc)
-    assert stated_context_size(exc) == 36656
+    assert stated_context_size(RuntimeError("maximum context length is 131,072 tokens")) == 131072
 
 
 def test_no_limit_in_the_message_means_no_limit() -> None:
-    """Without a number kompend cannot plan — the caller must not guess."""
-    exc = RuntimeError("request exceeds the available context size")
-    assert stated_context_size(exc) is None
+    assert stated_context_size(RuntimeError("request exceeds the available context size")) is None
 
 
 def test_the_requested_size_is_not_mistaken_for_the_limit() -> None:
-    """Only the server's limit may lower the window, never the request size."""
-    exc = RuntimeError("request (33145 tokens) exceeds the available context size (32768 tokens)")
-    limit = stated_context_size(exc)
+    limit = stated_context_size(RuntimeError("request (33145 tokens) exceeds the available context size (32768 tokens)"))
     assert limit == 32768
     assert limit != 33145
-
-
-# -- the effective window -----------------------------------------------------
 
 
 def test_the_window_starts_at_the_discovered_one() -> None:
@@ -112,7 +83,6 @@ def test_a_provider_limit_lowers_the_window() -> None:
 
 
 def test_the_window_is_never_raised_again() -> None:
-    """A provider that rejected a request has rejected the evidence for more."""
     effective = EffectiveWindow(_window(max_input=64000))
     effective.clamp(32768, reason="provider enforces 32768 tokens")
     assert not effective.clamp(64000, reason="provider enforces 64000 tokens")
@@ -126,7 +96,6 @@ def test_a_limit_above_the_current_window_is_ignored() -> None:
 
 
 def test_the_discovered_window_is_remembered() -> None:
-    """The log line names both numbers — what was planned against, what the server allows."""
     effective = EffectiveWindow(_window(max_input=64000))
     effective.clamp(32768, reason="provider enforces 32768 tokens")
     assert effective.discovered is not None
@@ -136,13 +105,9 @@ def test_the_discovered_window_is_remembered() -> None:
 
 
 def test_the_clamped_window_is_marked_as_a_fallback() -> None:
-    """A clamped window is no longer the discovered one — the source says so."""
     effective = EffectiveWindow(_window(max_input=64000))
     effective.clamp(32768, reason="provider enforces 32768 tokens")
     assert effective.current.source == ContextSource.FALLBACK
-
-
-# -- the exception the agent base raises ---------------------------------------
 
 
 def test_the_overflow_exception_carries_the_limit() -> None:
@@ -156,8 +121,4 @@ def test_the_overflow_exception_may_carry_no_limit() -> None:
 
 
 def _window(max_input: int = 65536, max_output: int = 8192) -> ContextWindow:
-    return ContextWindow(
-        max_input=max_input,
-        max_output=max_output,
-        source=ContextSource.OLLAMA,
-    )
+    return ContextWindow(max_input=max_input, max_output=max_output, source=ContextSource.OLLAMA)

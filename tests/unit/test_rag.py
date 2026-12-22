@@ -12,9 +12,9 @@ import pytest
 
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
+from kompend.llm.model_id import to_native_model_string
 from kompend.rag import SqliteVecWikiStore
 from kompend.rag.embedding_pydantic import PydanticAIEmbeddingProvider, make_provider
-from kompend.rag.vector_store import to_pydantic_ai_embedding_string
 from tests.conftest import DeterministicTestEmbeddingProvider
 
 _TEST_PROVIDER = DeterministicTestEmbeddingProvider(dim=384)
@@ -184,30 +184,32 @@ class TestSqliteVecWikiStore:
 
 
 class TestEmbeddingStringConversion:
-    """Tests for _to_pydantic_ai_embedding_string format translation."""
+    """Tests for _to_native_model_string format translation."""
 
     def test_provider_slash_format_translated_to_colon(self) -> None:
-        assert to_pydantic_ai_embedding_string("openai/text-embedding-3-small") == "openai:text-embedding-3-small"
+        assert to_native_model_string("openai/text-embedding-3-small") == "openai:text-embedding-3-small"
 
     def test_ollama_slash_format_translated(self) -> None:
-        assert to_pydantic_ai_embedding_string("ollama/nomic-embed-text") == "ollama:nomic-embed-text"
+        assert to_native_model_string("ollama/nomic-embed-text") == "ollama:nomic-embed-text"
 
     def test_provider_colon_format_unchanged(self) -> None:
-        assert to_pydantic_ai_embedding_string("openai:text-embedding-3-small") == "openai:text-embedding-3-small"
+        assert to_native_model_string("openai:text-embedding-3-small") == "openai:text-embedding-3-small"
 
-    def test_bare_hf_name_rejected_without_provider(self) -> None:
+    def test_bare_name_rejected_without_provider(self) -> None:
         """A model without an explicit provider prefix is rejected (no local fallback)."""
         with pytest.raises(ValueError, match="provider"):
-            to_pydantic_ai_embedding_string("BAAI/bge-small-en")
-        with pytest.raises(ValueError, match="provider"):
-            to_pydantic_ai_embedding_string("all-MiniLM-L6-v2")
+            to_native_model_string("all-MiniLM-L6-v2")
+
+    def test_hf_repo_id_translates_with_its_prefix(self) -> None:
+        assert to_native_model_string("BAAI/bge-small-en") == "BAAI:bge-small-en"
 
 
 class TestPydanticAIEmbeddingProvider:
     """Tests for PydanticAIEmbeddingProvider dimension handling."""
 
-    def test_auto_detects_dimension_on_first_embed(self) -> None:
+    def test_auto_detects_dimension_on_first_embed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Provider should auto-detect dimension after the first embed call."""
+        monkeypatch.setattr("kompend.rag.embedding_pydantic.build_embedder", lambda _s: object())
         provider = PydanticAIEmbeddingProvider(model_string="test:test-model")
         mock_result = MagicMock()
         mock_result.embeddings = [[0.1] * 768]
@@ -217,8 +219,9 @@ class TestPydanticAIEmbeddingProvider:
         assert len(vec) == 768
         assert provider.dim == 768
 
-    def test_dim_probe_triggers_embed(self) -> None:
+    def test_dim_probe_triggers_embed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Accessing dim before any embed call triggers a probe embed."""
+        monkeypatch.setattr("kompend.rag.embedding_pydantic.build_embedder", lambda _s: object())
         provider = PydanticAIEmbeddingProvider(model_string="test:test-model")
         mock_result = MagicMock()
         mock_result.embeddings = [[0.1] * 384]
@@ -226,10 +229,11 @@ class TestPydanticAIEmbeddingProvider:
             mock_embedder.embed_documents_sync.return_value = mock_result
             assert provider.dim == 384
 
-    def test_dim_shortcut_skips_probe(self) -> None:
+    def test_dim_shortcut_skips_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A known ``dim`` makes ``.dim`` daemon-free — the probe embed must
         not be issued when the caller already supplies the dimension.
         """
+        monkeypatch.setattr("kompend.rag.embedding_pydantic.build_embedder", lambda _s: object())
         provider = PydanticAIEmbeddingProvider(model_string="test:test-model", dim=768)
         with patch.object(provider, "_embedder") as mock_embedder:
             assert provider.dim == 768
