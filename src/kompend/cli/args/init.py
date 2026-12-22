@@ -60,8 +60,9 @@ InitConfig = Annotated[
         name="--seed-config",
         help=(
             "Path to a TOML config to install as the vault's .kompend/config.toml "
-            "instead of the generated default. Use to seed a vault with a chosen "
-            "LLM/budget/profile (e.g. scripts/configs/demo.toml). The file is "
+            "instead of the generated default. Use to seed a vault with specific "
+            "model, budget and runtime settings (e.g. "
+            "scripts/configs/demo.toml). The file is "
             "copied verbatim."
         ),
     ),

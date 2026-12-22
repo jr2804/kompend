@@ -1,38 +1,30 @@
-# build-wiki.ps1 --- Build the demo wiki for A/B model comparison
+# build-wiki.ps1 --- Build the demo wiki from the bundled demo corpus
 #
 # Prerequisites:
-#   - Ollama running with models pulled (see the profile table below)
 #   - uv installed (https://docs.astral.sh/uv/)
+#   - an LLM provider/model configured in your global config
+#     (~/.config/kompend/config.toml) or in the seeded vault config
 #
 # Usage (paths relative to the repo root):
-#   .\scripts\build\build-wiki.ps1 -Profile local              # small models on this box
-#   .\scripts\build\build-wiki.ps1 -Profile cloud              # hosted models
-#   .\scripts\build\build-wiki.ps1 -Profile local -LLMModel "ollama/llama3.2"
-#   .\scripts\build\build-wiki.ps1 -Profile cloud -VLMModel "ollama-cloud/gemma4:cloud"
-#   .\scripts\build\build-wiki.ps1 -Profile local -EmbedModel "ollama/granite-embedding:278m"
-#   .\scripts\build\build-wiki.ps1 -Profile cloud -Preview
+#   .\scripts\build\build-wiki.ps1
+#   .\scripts\build\build-wiki.ps1 -Preview
+#   .\scripts\build\build-wiki.ps1 -OutputPath demo-wiki-model-a
+#
+# The script is config-agnostic about the model: the same demo corpus and the
+# same single demo config are used for every model. Point your global config at
+# another model (or edit the vault config) and rebuild into a separate output
+# directory to compare generation quality.
 #
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
-    [ValidateSet("local", "cloud")]
-    [string]$Profile = "local",
+    [string]$OutputPath = "demo-wiki",
 
     [Parameter(Mandatory = $false)]
     [string]$ConfigFile = "scripts\configs\demo.toml",
 
-    [Parameter(Mandatory = $false)]
-    [string]$LLMModel,
-
-    [Parameter(Mandatory = $false)]
-    [string]$VLMModel,
-
-    [Parameter(Mandatory = $false)]
-    [string]$EmbedModel,
-
     [switch]$Preview
 )
-
 $ErrorActionPreference = "Stop"
 
 # ------ Sync environment (ensure latest source is installed) ------------------------------------------------
@@ -50,7 +42,7 @@ Set-Location $ProjectRoot
 if (-not $Preview) {
     # Locked environment, not the newest one: `uv sync -U` would pull a newer
     # parsecraft/typer combination than the docling pin allows, and a silently
-    # upgraded parse toolset is not what an A/B demo should measure.
+    # upgraded parse toolset is not what a demo build should measure.
     & uv sync
     if ($LASTEXITCODE -ne 0) {
         Write-Error "uv sync failed with exit code $LASTEXITCODE"
@@ -67,55 +59,6 @@ $null = Resolve-Path $ConfigFile -ErrorAction Stop
 $ConfigPath = $ConfigFile
 Write-Host "Using config: $ConfigPath" -ForegroundColor Cyan
 
-# ------ Demo profiles (the single source of truth for both profiles) ------------------------------------------------
-# The shared config (scripts/configs/demo.toml) holds what both profiles have in
-# common. Everything that differs is an env var: the env layer (Layer 2)
-# outranks the project config (Layer 3), so the profile always wins.
-#
-# Prefer script parameter > existing env var > profile default.
-$Profiles = @{
-    local = @{
-        Output     = "demo-wiki-local"
-        LLM        = "ollama/hf.co/google/gemma-4-E4B-it-qat-q4_0-gguf:latest"
-        VLM        = "ollama/hf.co/google/gemma-4-E4B-it-qat-q4_0-gguf:latest"
-        Embedding  = "ollama/granite-embedding:278m"
-        CtxCap     = "160000"
-        Timeout    = "600"
-        Retries    = "4"
-        Reasoning  = "none"
-        Iterations = "2"
-        DataFormat = "json"   # the small model cannot emit a compact format
-    }
-    cloud = @{
-        Output     = "demo-wiki-cloud"
-        LLM        = "ollama-cloud/deepseek-v4.1-flash"
-        VLM        = "ollama-cloud/deepseek-v4.1-flash"
-        Embedding  = "ollama/granite-embedding:278m"
-        CtxCap     = "256000"
-        Timeout    = "300"
-        Retries    = "2"
-        Reasoning  = "low"
-        Iterations = "0"
-        DataFormat = "ison"
-    }
-}
-$Active = $Profiles[$Profile]
-
-$env:KOMP_LLM_DEFAULT_MODEL          = if ([string]::IsNullOrWhiteSpace($LLMModel))   { $env:KOMP_LLM_DEFAULT_MODEL          ?? $Active.LLM }        else { $LLMModel }
-$env:KOMP_VLM_MODEL                  = if ([string]::IsNullOrWhiteSpace($VLMModel))   { $env:KOMP_VLM_MODEL                  ?? $Active.VLM }        else { $VLMModel }
-$env:KOMP_EMBEDDING_MODEL            = if ([string]::IsNullOrWhiteSpace($EmbedModel)) { $env:KOMP_EMBEDDING_MODEL            ?? $Active.Embedding }  else { $EmbedModel }
-$env:KOMP_LLM_CONTEXT_WINDOW         = if ([string]::IsNullOrWhiteSpace($env:KOMP_LLM_CONTEXT_WINDOW)) { $Active.CtxCap } else { $env:KOMP_LLM_CONTEXT_WINDOW }
-$env:KOMP_LLM_TIMEOUT                = if ([string]::IsNullOrWhiteSpace($env:KOMP_LLM_TIMEOUT)) { $Active.Timeout } else { $env:KOMP_LLM_TIMEOUT }
-$env:KOMP_LLM_OUTPUT_RETRIES         = if ([string]::IsNullOrWhiteSpace($env:KOMP_LLM_OUTPUT_RETRIES)) { $Active.Retries } else { $env:KOMP_LLM_OUTPUT_RETRIES }
-$env:KOMP_LLM_REASONING_EFFORT       = if ([string]::IsNullOrWhiteSpace($env:KOMP_LLM_REASONING_EFFORT)) { $Active.Reasoning } else { $env:KOMP_LLM_REASONING_EFFORT }
-$env:KOMP_BUDGET_WICER_MAX_ITERATIONS = if ([string]::IsNullOrWhiteSpace($env:KOMP_BUDGET_WICER_MAX_ITERATIONS)) { $Active.Iterations } else { $env:KOMP_BUDGET_WICER_MAX_ITERATIONS }
-$env:KOMP_LLM_DATA_FORMAT            = if ([string]::IsNullOrWhiteSpace($env:KOMP_LLM_DATA_FORMAT)) { $Active.DataFormat } else { $env:KOMP_LLM_DATA_FORMAT }
-
-# Relative to cwd ($ProjectRoot) — avoids backslash-mangling when passed to
-# native commands via `--wiki-dir`. kompend resolves it against cwd.
-$OutputPath = $Active.Output
-
-Write-Host "  Profile: $Profile" -ForegroundColor DarkGray
 Write-Host "  Output: $OutputPath" -ForegroundColor DarkGray
 
 # Input sources are relative to cwd as well.
@@ -389,14 +332,40 @@ if (-not $Preview) {
     & $HistoryArgs[0] $HistoryArgs[1..($HistoryArgs.Length - 1)]
 }
 
-# ------ Load demo content from TOML (learn/capture/write/query phrases) ------------
-$DemoContentFile = Join-Path $PSScriptRoot "..\configs\demo-content.toml"
-$DemoContent = $null
-if (Test-Path $DemoContentFile) {
-    $json = & uv run python -c "import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], 'rb'))))" $DemoContentFile
-    $DemoContent = $json | ConvertFrom-Json
-} else {
-    Write-Host "  No demo-content.toml found --- skipping capture/query stages" -ForegroundColor DarkGray
+# ------ Demo content (learn/capture/write/query phrases) ------------------------------------
+$DemoContent = [ordered]@{
+    learn = @(
+        [ordered]@{
+            text = "perceived listening effort is obtained by an opinion-based subjective test (there is no right/wrong), while speech intelligibility is measured on test subjects (there is a right/wrong answer)"
+            tags = @("listening effort", "speech intelligibility")
+        },
+        [ordered]@{
+            text = "perceived listening effort and speech quality are somewhat orthogonal attributes but are also always correlated."
+            tags = @("listening effort", "speech quality")
+        }
+    )
+    capture = @(
+        [ordered]@{
+            text = "We decided to look rather into perceived listening effort rather than speech intelligibility."
+        }
+    )
+    write = @(
+        [ordered]@{
+            title = "Artificial Ears & Head-and-Torso-simulators"
+            sources = @(
+                "T-REC-P.57-202106-I!!PDF-E.pdf",
+                "T-REC-P.58-202303-I!!PDF-E.pdf"
+            )
+        }
+    )
+    query = @(
+        [ordered]@{
+            question = "What is the difference between listening effort and speech intelligibility?"
+        },
+        [ordered]@{
+            question = "Which test equipment is needed to measure listening effort and/or speech intelligibility as objectively as possible?"
+        }
+    )
 }
 
 # ------ Helper: format a command line for display, quoting args with spaces ------

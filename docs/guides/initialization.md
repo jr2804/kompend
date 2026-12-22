@@ -10,8 +10,8 @@ kompend init [DIR]
 
 If `DIR` is omitted, the current directory is used.
 
-To seed the vault with a chosen config (e.g. the shared demo config), pass it
-— the file is copied verbatim into `<dir>/.kompend/config.toml`:
+To seed the vault with a chosen config (e.g. the shared demo config), pass its
+path - the file is copied verbatim into `<dir>/.kompend/config.toml`:
 
 ```bash
 kompend init ./my-vault --seed-config scripts/configs/demo.toml
@@ -106,8 +106,8 @@ kompend init --force --keep-cache ./existing-project
 ### `--seed-config`
 
 Install a chosen TOML config as the vault's `.kompend/config.toml` instead of the
-generated default. Use this to seed a vault with a specific LLM/budget/profile
-(e.g. the shared demo config). The file is copied verbatim.
+generated default. Use this to seed a vault with specific model, budget and
+runtime settings (e.g. the shared demo config). The file is copied verbatim.
 
 ```bash
 kompend init ./my-vault --seed-config scripts/configs/demo.toml
