@@ -111,7 +111,7 @@ Full option reference: `kompend <command> --help`
 
 kompend uses `provider/model` strings resolved by `build_model()`, in this order:
 
-1. **pydantic-ai native** — standard providers (`ollama/`, `openai/`, `anthropic/`, `google/`) via `infer_model()`.
+1. **pydantic-ai native** — built-in providers (`ollama/`, `openai/`, `anthropic/`, `google/`, and more — see pydantic-ai's [provider directory](https://pydantic.dev/docs/ai/models/overview/)) via `infer_model()`.
 2. **User-defined providers** — a `[providers.<name>]` block with a `base_url` (plus optional `api_key`, `api_type`, `context_window`, and per-model endpoint/protocol overrides under one key). A user block wins for its provider id.
 
 Native providers read the API key from the env var each provider advertises by default; a `[providers.<name>]` block overrides it (literal or `${VAR_NAME}`), including for native providers such as Google.

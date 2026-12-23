@@ -23,7 +23,9 @@ normalized to the same native model:
 
 1. **Native pydantic-ai providers** - `infer_model()` handles standard
    providers (`ollama`, `openai`, `anthropic`, `google`, `groq`, `mistral`,
-   `cohere`, bedrock, deepseek, openrouter, decision models, ...). Model
+   `cohere`, bedrock, deepseek, openrouter, decision models, ... - the
+   authoritative prefix list is pydantic-ai's
+   [provider directory](https://pydantic.dev/docs/ai/models/overview/)). Model
    class, provider and profile (including context window from the bundled
    genai-prices data) come from pydantic-ai.
 2. **User-defined providers** - any endpoint declared under
@@ -78,7 +80,7 @@ including `default_model`, `fallback_chain`, and CLI overrides.
 
 ¹ `base_url` is required to _define_ a custom endpoint; omit it to write an
 **override-only block** that only tunes settings for an existing provider
-(integrated like `ollama` or catalog-based), e.g.:
+(integrated like `ollama` or native), e.g.:
 
 ```toml
 [providers.ollama]        # no base_url — override-only
