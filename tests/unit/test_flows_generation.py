@@ -72,6 +72,8 @@ class TestAgenticPassLoop:
 
         assert agent.run.call_count == 2
         assert any(node.title == "Listening Effort" for node in wiki.nodes)
+        # One batch outcome per unit, not one per pass.
+        assert compiler._batch_tracker.total == 1
 
     def test_a_spent_session_budget_does_not_abort_the_segment(self) -> None:
         """A fresh pass gets a fresh request budget; the concepts still wait."""

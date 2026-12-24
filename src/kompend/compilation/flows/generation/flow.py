@@ -952,8 +952,6 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     retry_pass = passes < cap
             debug_file = getattr(agent, "_last_debug_file", None)
 
-            compiler._batch_tracker.record(failed=gen_output is None)
-
             if gen_output is None:
                 if last_kind is AgentFailureKind.REQUEST_BUDGET:
                     # Reaching here means the batch could not be halved (a
@@ -1056,6 +1054,11 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         caller_progress[seg_id] = list(dict.fromkeys(seg_consumed_names))  # dedupe, preserve order
 
         uncovered = broker.remaining(seg_id)
+        # One batch outcome per unit, not per pass: a failed attempt whose
+        # retry succeeds is not a failed batch, and must neither block the
+        # generation cache nor trip the model failure-rate stop. Only a unit
+        # that finished with uncovered concepts is recorded as failed.
+        compiler._batch_tracker.record(failed=uncovered > 0)
         if uncovered > 0:
             len(nodes) - seg_start_nodes
             sample = _format_uncovered_concepts(broker, seg_id, limit=10)

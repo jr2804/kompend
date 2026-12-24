@@ -33,8 +33,8 @@ from kompend.cli.runtime.esc_watch import EscDoublePressWatcher
 from kompend.core.cancel import CancelState
 from kompend.logging import get_err_console
 
-_COUNT_PREFIX_RE = re.compile(r"^\[\d+/\d+\]\s*")
-_COUNT_SUFFIX_RE = re.compile(r"\s*\[\d+/\d+\]$")
+_COUNT_RE = re.compile(r"\s*\[\d+/\d+\]\s*")
+_RATE_SUFFIX_RE = re.compile(r"\s*\u00b7\s*(?:avg\s+)?\d+(?:\.\d+)?\s*tok/s\s*$")
 
 
 @dataclass
@@ -234,8 +234,14 @@ class PipelineProgress:
         return rate if rate and rate > 0 else None
 
     def _normalize_description(self, description: str) -> str:
-        """Uniform ``<phase> \u00b7 <detail>`` text without bracket counts."""
-        detail = _COUNT_SUFFIX_RE.sub("", _COUNT_PREFIX_RE.sub("", description.strip()))
+        """Uniform ``<phase> \u00b7 <detail>`` text without bracket counts or rates.
+
+        The bar already shows the count, percentage, ETA and tok/s column, so
+        bracket counters and the old trailing rate suffix are stripped from
+        the detail text wherever they appear.
+        """
+        detail = _RATE_SUFFIX_RE.sub("", _COUNT_RE.sub(" ", description.strip()))
+        detail = re.sub(r"\s+", " ", detail).strip()
         if self._phase_label and detail and not detail.lower().startswith(self._phase_label.lower()):
             return f"{self._phase_label} \u00b7 {detail}"
         return detail or self._phase_label

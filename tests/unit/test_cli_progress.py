@@ -240,6 +240,22 @@ class TestUnifiedDescription:
         finally:
             pp.stop()
 
+    def test_embedded_counts_and_rate_suffix_are_stripped(self) -> None:
+        pp = PipelineProgress.create(total_files=2, force_progress=True)
+        pp.start()
+        try:
+            pp.reset_for_phase(229, "Compiling wiki\u2026")
+            pp.update_progress(57, "generating [57/338] (4/12) \u00b7 12.3 tok/s")
+            ft = pp._file_tracker
+            assert ft is not None
+            assert ft._progress is not None
+            description = ft._progress.tasks[0].description
+            assert "[" not in description
+            assert "tok/s" not in description
+            assert description.startswith("Compiling wiki \u00b7")
+        finally:
+            pp.stop()
+
     def test_rate_provider_flows_into_task_fields(self) -> None:
         pp = PipelineProgress.create(total_files=2, force_progress=True)
         pp.set_token_rate_provider(lambda: 12.5)
