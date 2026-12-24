@@ -68,11 +68,18 @@ class RequestDeadline(AbstractCapability[AgentDepsT]):
         ctx: RunContext[AgentDepsT] | None,
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
-        """Replace this request's timeout with the fitted, deadline-bounded one."""
+        """Replace this request's timeouts with the fitted, deadline-bounded ones.
+
+        Both keys are set: ``timeout`` is pydantic-ai's per-attempt SDK timeout
+        (an inactivity bound on streamed chunks), while ``request_timeout`` is
+        the hard wall-clock deadline for the whole request. Without the latter a
+        slowly generating stream is never cut off, however long it runs.
+        """
         del ctx  # the estimate depends on the messages, not on the deps
         timeout = self.timeout_for(list(request_context.messages))
         if timeout is None:
             return request_context
         settings = dict(request_context.model_settings or {})
         settings["timeout"] = timeout
+        settings["request_timeout"] = timeout
         return replace(request_context, model_settings=settings)

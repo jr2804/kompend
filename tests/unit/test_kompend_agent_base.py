@@ -10,7 +10,7 @@ import pytest
 from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
-from pydantic_ai.models import ModelProfile
+from pydantic_ai.models import ModelProfile, ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models.test import TestModel
 from pydantic_ai_harness.compaction import (
     CompactOnRequest,
@@ -20,6 +20,7 @@ from pydantic_ai_harness.compaction import (
 )
 
 from kompend.agents.base import KompendAgentBase, request_text_chars, resolve_retry_budget
+from kompend.agents.base.deadline import RequestDeadline
 from kompend.agents.base.model_hooks import ModelRuntimeHooks
 from kompend.agents.context_manager import GrowthGatedCompaction
 from kompend.agents.deps import PipelineAgentDeps
@@ -446,6 +447,31 @@ class TestStreamedResponseRepair:
 
         assert sum(isinstance(capability, ModelRuntimeHooks) for capability in structured) == 1
         assert sum(isinstance(capability, ModelRuntimeHooks) for capability in free_text) == 1
+
+
+class TestRequestDeadlineHardBound:
+    """The fitted timeout must bound the whole request, not just SDK inactivity.
+
+    ``timeout`` alone is reset by every streamed chunk, so a slowly generating
+    model runs past any ceiling; ``request_timeout`` is pydantic-ai's hard
+    wall-clock deadline for the request.
+    """
+
+    async def test_request_deadline_sets_hard_request_timeout(self) -> None:
+
+        capability = RequestDeadline(lambda _messages: 42.0)
+        request_context = ModelRequestContext(
+            model=TestModel(),
+            messages=[],
+            model_settings={"timeout": 3600.0},
+            model_request_parameters=ModelRequestParameters(),
+        )
+
+        updated = await capability.before_model_request(None, request_context)
+
+        assert updated.model_settings is not None
+        assert updated.model_settings["timeout"] == 42.0
+        assert updated.model_settings["request_timeout"] == 42.0
 
 
 def _gated(agent: KompendAgentBase[Any, Any]) -> GrowthGatedCompaction:

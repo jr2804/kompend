@@ -611,7 +611,7 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         # KOMP_OTEL_ENABLED is set; guarded internally so it only runs once.
         configure_observability()
 
-        model_settings: ModelSettings = {"timeout": self.timeout}
+        model_settings: ModelSettings = {"timeout": self.timeout, "request_timeout": self.timeout}
         if self.temperature is not None:
             model_settings["temperature"] = self.temperature
 
