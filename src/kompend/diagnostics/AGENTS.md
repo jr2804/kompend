@@ -50,6 +50,11 @@ never raises.
   three window checks, `check_window_fit` reads `RequestBudget` instead of
   recomputing `window - reserve`. A second place that derives the same number
   is a second answer.
+- **Workload probes are opt-in and time-boxed** (`capabilities.probe_workload`,
+  behind `--extended-model-check`): prefill rate on a large prompt, a
+  bibliography extraction at realistic output size, a dependent tool loop and
+  a projection verdict, each single-attempt under its own timeout cap so a
+  slow model fails fast instead of stalling the doctor.
 - **The ping measures one call** (`models.py`): no warm-up generation to
   flatter the reported rate; the label says "first call" because that is what
   the number is. Warm throughput belongs to the run logs, where later calls

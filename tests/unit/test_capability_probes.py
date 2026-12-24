@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 
@@ -199,6 +200,95 @@ class TestFormatRoundTrip:
         assert decode_from_llm("}{ not a format", LlmDataFormat.TOON) is None
         assert decode_from_llm("}{ not a format", LlmDataFormat.ISON) is None
         assert decode_from_llm("", LlmDataFormat.JSON) is None
+
+
+class _UsageRun:
+    """Run result carrying usage, for workload probe tests."""
+
+    def __init__(self, output: object, *, input_tokens: int = 16_000, output_tokens: int = 500) -> None:
+        self.output = output
+        self._usage = SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens)
+
+    @property
+    def usage(self) -> object:
+        return self._usage
+
+
+class _LoopAgent:
+    """Agent stand-in that chains the two registered tools dependently."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, Callable[..., str]] = {}
+
+    def tool_plain(self, fn: Callable[..., str]) -> Callable[..., str]:
+        self._tools[getattr(fn, "__name__", "tool")] = fn
+        return fn
+
+    def run_sync(self, _prompt: str, **_kwargs: object) -> _UsageRun:
+        value = self._tools["_first_value"]()
+        echoed = self._tools["_echo_value"](value)
+        return _UsageRun(echoed)
+
+
+class TestWorkloadProbes:
+    """Extended workload probes: rates, validity, and the projection verdict."""
+
+    def test_prefill_probe_reports_rate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        class _PrefillAgent:
+            def run_sync(self, _prompt: str, **_kwargs: object) -> _UsageRun:
+                return _UsageRun("ok", input_tokens=16_000, output_tokens=1)
+
+        monkeypatch.setattr(_capabilities, "_agent", lambda *a, **k: _PrefillAgent())
+        probe, rate = _capabilities._prefill_measurement(_MODEL)
+        assert probe.ok
+        assert rate > 0
+        assert "tok/s" in probe.detail
+
+    def test_extraction_probe_accepts_complete_bibliography(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        entries = [_capabilities._BibliographyEntry(title=f"Signal study {i}", authors=f"Author{i}, A.", year=2020) for i in range(40)]
+
+        class _ExtractionAgent:
+            def run_sync(self, _prompt: str, **_kwargs: object) -> _UsageRun:
+                return _UsageRun(_capabilities._Bibliography(references=entries), output_tokens=400)
+
+        monkeypatch.setattr(_capabilities, "_agent", lambda *a, **k: _ExtractionAgent())
+        probe, rate = _capabilities._extraction_measurement(_MODEL)
+        assert probe.ok
+        assert rate > 0
+
+    def test_extraction_probe_rejects_missing_entries(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        class _ThinAgent:
+            def run_sync(self, _prompt: str, **_kwargs: object) -> _UsageRun:
+                return _UsageRun(_capabilities._Bibliography(references=[]), output_tokens=10)
+
+        monkeypatch.setattr(_capabilities, "_agent", lambda *a, **k: _ThinAgent())
+        probe, rate = _capabilities._extraction_measurement(_MODEL)
+        assert not probe.ok
+        assert rate == 0.0
+
+    def test_tool_loop_passes_when_chained(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_capabilities, "_agent", lambda *a, **k: _LoopAgent())
+        probe = _capabilities.probe_tool_loop(_MODEL)
+        assert probe.ok
+
+    def test_projection_fails_slow_decode(self) -> None:
+        probe = _capabilities._workload_projection(prefill_tok_s=1000.0, decode_tok_s=2.0, structured_ok=True)
+        assert not probe.ok
+        assert "decode below" in probe.detail
+
+    def test_projection_warns_on_slow_window(self) -> None:
+        probe = _capabilities._workload_projection(prefill_tok_s=1000.0, decode_tok_s=10.0, structured_ok=True)
+        assert probe.ok
+        assert probe.skipped
+
+    def test_projection_passes_fast_model(self) -> None:
+        probe = _capabilities._workload_projection(prefill_tok_s=5000.0, decode_tok_s=60.0, structured_ok=True)
+        assert probe.ok
+        assert not probe.skipped
+
+    def test_projection_fails_when_extraction_failed(self) -> None:
+        probe = _capabilities._workload_projection(prefill_tok_s=5000.0, decode_tok_s=60.0, structured_ok=False)
+        assert not probe.ok
 
 
 @pytest.fixture

@@ -9,7 +9,7 @@ completion models from Ollama's memory.
 from __future__ import annotations
 
 from time import monotonic
-from typing import Final
+from typing import Any, Final
 
 from kompend.agents.doctor import DoctorAgent, DoctorDeps
 from kompend.core.config import LLMConfig, LlmDataFormat
@@ -21,6 +21,7 @@ from kompend.diagnostics.capabilities import (
     probe_prompted_structured_output,
     probe_tool_use,
     probe_vision,
+    probe_workload,
 )
 from kompend.diagnostics.providers import OLLAMA_PROVIDER_ID, ollama_show_lookup
 from kompend.llm import model_slug, provider_id_of
@@ -188,6 +189,23 @@ def check_model_capabilities(
     return results
 
 
+def check_extended_model_check(model: str | None, label: str, *, reasoning_effort: Any = None) -> list[CheckResult]:
+    """Realistic workload probes for a long compile (opt-in, time-boxed).
+
+    The capability probes ask whether the model can answer at all; these ask
+    whether it can sustain a compile: large-prompt prefill rate, bibliography
+    extraction at realistic output size, a dependent tool loop, and a
+    projection of one reference window from the measured rates.
+    """
+    name = f"workload-{label}"
+    if not model:
+        return [CheckResult(name, True, f"No {label} model configured - skipped")]
+    results: list[CheckResult] = []
+    for probe in probe_workload(model, reasoning_effort=reasoning_effort):
+        results.append(CheckResult(f"{probe.name}-{label}", probe.ok, f"{probe.detail} (model={model})", warning=probe.skipped))
+    return results
+
+
 def check_context_window(
     model: str | None,
     label: str,
@@ -312,6 +330,7 @@ __all__ = [
     "MIN_INPUT_TOKENS",
     "PING_PROMPT",
     "check_context_window",
+    "check_extended_model_check",
     "check_model_capabilities",
     "check_server_window",
     "check_window_fit",

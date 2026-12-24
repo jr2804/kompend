@@ -44,6 +44,7 @@ from kompend.diagnostics.environment import (
 )
 from kompend.diagnostics.models import (
     check_context_window,
+    check_extended_model_check,
     check_model_capabilities,
     check_server_window,
     check_window_fit,
@@ -86,6 +87,7 @@ def run_doctor(
     recorded_embed_model: str | None = None,
     config: ResolvedConfig | None = None,
     verbose: bool = False,
+    extended_model_check: bool = False,
     on_result: Callable[[CheckResult], None] | None = None,
     on_section: Callable[[str], None] | None = None,
 ) -> list[CheckResult]:
@@ -112,6 +114,9 @@ def run_doctor(
         ``[providers.<name>]`` block is checked.
     verbose:
         Enable verbose debug logging for the connectivity checks.
+    extended_model_check:
+        Also run the time-boxed realistic workload probes (prefill rate,
+        bibliography extraction, dependent tool loop, window projection).
     on_result:
         Called with each result as it completes, before the next check starts.
     on_section:
@@ -164,6 +169,8 @@ def run_doctor(
             )
         )
     )
+    if extended_model_check:
+        results.extend(_timed_all(lambda: check_extended_model_check(default_model, "llm", reasoning_effort=llm.reasoning_effort)))
     # One discovery per model: the three window checks ask the same question,
     # and discovery walks the model catalogue (and, for Ollama, the server).
     llm_window = _discover_window(default_model, llm)

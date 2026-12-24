@@ -20,7 +20,7 @@ from pydantic_ai.messages import BinaryContent
 from pydantic_ai.output import NativeOutput, OutputSpec, PromptedOutput
 from pydantic_ai.settings import ModelSettings
 
-from kompend.core.config._configs import LlmDataFormat
+from kompend.core.config._configs import LlmDataFormat, ReasoningEffort
 from kompend.llm.format import decode_from_llm, encode_for_llm, format_note
 from kompend.llm.models import build_model
 from kompend.preprocessing.images import ImageMediaType
@@ -49,6 +49,32 @@ _TOOL_USE_ATTEMPTS = 6
 # "do not answer from memory" both provoked a malformed <tool_call> block.
 _TOOL_USE_PROMPT = "You must call the ping tool before answering. Then repeat exactly what it returned."
 
+#: Extended workload probes are time-boxed far below a compile's request
+#: ceiling: a model that needs longer than this for a few thousand tokens is
+#: exactly the model a long compile must be warned about, not waited on.
+_EXTENDED_PREFILL_TIMEOUT_S: Final[float] = 120.0
+_EXTENDED_EXTRACTION_TIMEOUT_S: Final[float] = 180.0
+_EXTENDED_TOOL_LOOP_TIMEOUT_S: Final[float] = 120.0
+
+#: Prefill probe size: roughly 16k tokens of neutral filler text.
+_PREFILL_CHARS: Final[int] = 64_000
+
+#: Representative reference-extraction window used for the projection:
+#: prompt tokens and expected output tokens of one window at the sizes the
+#: reference flow plans (a few thousand characters in, a reference list out).
+_REF_WINDOW_PROMPT_TOKENS: Final[float] = 1_700.0
+_REF_WINDOW_OUTPUT_TOKENS: Final[float] = 1_500.0
+
+#: Workload verdict thresholds (decode/prefill rates and projected window time).
+_DECODE_FAIL_TOK_S: Final[float] = 5.0
+_DECODE_WARN_TOK_S: Final[float] = 15.0
+_PREFILL_WARN_TOK_S: Final[float] = 200.0
+_PROJECTED_WARN_S: Final[float] = 180.0
+_PROJECTED_FAIL_S: Final[float] = 600.0
+
+#: Output tokens above which extraction counts as runaway generation.
+_RUNAWAY_OUTPUT_TOKENS: Final[int] = 12_000
+
 
 @dataclass(frozen=True)
 class CapabilityProbe:
@@ -65,6 +91,20 @@ class _ProbeAnswer(BaseModel):
 
     ok: bool
     message: str
+
+
+class _BibliographyEntry(BaseModel):
+    """One extracted reference in the workload extraction probe."""
+
+    title: str
+    authors: str
+    year: int
+
+
+class _Bibliography(BaseModel):
+    """Bibliography the extraction probe asks the model to fill."""
+
+    references: list[_BibliographyEntry]
 
 
 def probe_native_structured_output(model: str, *, timeout: float, retries: int) -> CapabilityProbe:
@@ -275,6 +315,222 @@ def probe_tool_use(model: str, *, timeout: float, retries: int) -> CapabilityPro
     return CapabilityProbe(name, False, f"model answered without calling the tool in {_TOOL_USE_ATTEMPTS} attempts")
 
 
+def probe_workload(model: str, *, reasoning_effort: Any = None) -> list[CapabilityProbe]:
+    """Realistic, time-boxed workload probes: speed and shape at compile scale.
+
+    The capability probes above ask whether a model can answer at all; these
+    ask whether it can sustain a long compile: prefill throughput on a large
+    prompt, a bibliography extraction of realistic output size, a dependent
+    two-step tool loop, and a projection of one reference window from the
+    measured rates. Every probe runs a single attempt under its own timeout
+    cap - retries would mask exactly the slowness and invalidity being
+    measured.
+    """
+    thinking = _thinking_setting(reasoning_effort)
+    prefill_probe, prefill_tok_s = _prefill_measurement(model, thinking=thinking)
+    extraction_probe, decode_tok_s = _extraction_measurement(model, thinking=thinking)
+    return [
+        prefill_probe,
+        extraction_probe,
+        probe_tool_loop(model, thinking=thinking),
+        _workload_projection(prefill_tok_s, decode_tok_s, structured_ok=extraction_probe.ok),
+    ]
+
+
+def _prefill_measurement(model: str, *, thinking: Any = None) -> tuple[CapabilityProbe, float]:
+    """Large-prompt prefill rate: a ~16k-token prompt, a one-word answer."""
+    name = "workload-prefill"
+    prompt = _filler_prompt(_PREFILL_CHARS)
+    try:
+        agent = _agent(
+            model,
+            str,
+            timeout=_EXTENDED_PREFILL_TIMEOUT_S,
+            retries=0,
+            name=f"doctor-{name}",
+            temperature=0.0,
+            thinking=thinking,
+        )
+        output, elapsed, usage = _run_with_usage(agent, prompt)
+    except Exception as exc:
+        return CapabilityProbe(name, False, f"large-prompt call failed: {_short(exc)}"), 0.0
+    input_tokens = _usage_tokens(usage, "input_tokens", fallback=len(prompt) // 4)
+    rate = input_tokens / elapsed if elapsed > 0 else 0.0
+    if not str(output).strip():
+        return CapabilityProbe(name, False, f"large-prompt call returned empty ({elapsed:.1f}s)"), rate
+    return CapabilityProbe(name, True, f"prefill {input_tokens} tokens in {elapsed:.1f}s ({rate:.0f} tok/s)"), rate
+
+
+def _extraction_measurement(model: str, *, thinking: Any = None) -> tuple[CapabilityProbe, float]:
+    """Bibliography extraction at realistic output size, with decode rate."""
+    name = "workload-extraction"
+    prompt = (
+        "Extract every reference in the text below as structured entries (title, authors, year). Return all of them." + chr(10) + chr(10) + _bibliography_text()
+    )
+    try:
+        agent = _agent(
+            model,
+            NativeOutput(_Bibliography),
+            timeout=_EXTENDED_EXTRACTION_TIMEOUT_S,
+            retries=0,
+            name=f"doctor-{name}",
+            temperature=0.0,
+            thinking=thinking,
+        )
+        output, elapsed, usage = _run_with_usage(agent, prompt)
+    except Exception as exc:
+        return CapabilityProbe(name, False, f"bibliography extraction failed: {_short(exc)}"), 0.0
+    if not isinstance(output, _Bibliography) or len(output.references) < 36:
+        found = len(output.references) if isinstance(output, _Bibliography) else 0
+        return CapabilityProbe(name, False, f"bibliography extraction found only {found} of 40 references ({elapsed:.1f}s)"), 0.0
+    if not any("signal" in entry.title.lower() for entry in output.references):
+        return CapabilityProbe(name, False, f"bibliography extraction missed the expected entries ({elapsed:.1f}s)"), 0.0
+    output_tokens = _usage_tokens(
+        usage,
+        "output_tokens",
+        fallback=len(json.dumps(output.model_dump(), ensure_ascii=False)) // 4,
+    )
+    rate = output_tokens / elapsed if elapsed > 0 else 0.0
+    if output_tokens > _RUNAWAY_OUTPUT_TOKENS:
+        return (
+            CapabilityProbe(
+                name,
+                False,
+                f"bibliography extraction produced {output_tokens} output tokens for 40 references ({elapsed:.1f}s) - runaway generation",
+            ),
+            0.0,
+        )
+    detail = f"extracted {len(output.references)} references in {elapsed:.1f}s ({rate:.1f} tok/s decode)"
+    return CapabilityProbe(name, True, detail), rate
+
+
+def probe_tool_loop(model: str, *, thinking: Any = None) -> CapabilityProbe:
+    """Dependent two-step tool loop: the second call needs the first result.
+
+    Session agents chain tool calls the same way (read, then act on what was
+    read); a model that only fires single independent calls stalls there.
+    """
+    name = "workload-tool-loop"
+    calls: list[str] = []
+
+    def _first_value() -> str:
+        calls.append("first")
+        return "alpha-42"
+
+    def _echo_value(value: str) -> str:
+        calls.append(f"echo:{value}")
+        return value
+
+    for _attempt in (1, 2):
+        calls.clear()
+        try:
+            agent: Agent[None, str] = _agent(
+                model,
+                str,
+                timeout=_EXTENDED_TOOL_LOOP_TIMEOUT_S,
+                retries=0,
+                name=f"doctor-{name}",
+                temperature=0.0,
+                thinking=thinking,
+            )
+            agent.tool_plain(_first_value)
+            agent.tool_plain(_echo_value)
+            answer, elapsed = _timed(
+                agent,
+                "Call first_value, then call echo_value with exactly the value it returned, then answer with the echoed value.",
+            )
+        except Exception as exc:
+            return CapabilityProbe(name, False, f"tool loop failed: {_short(exc)}")
+        if "echo:alpha-42" in calls and "alpha-42" in str(answer):
+            return CapabilityProbe(name, True, f"dependent tool loop works ({elapsed:.1f}s)")
+    return CapabilityProbe(name, False, "model did not chain the second tool call from the first result")
+
+
+def _workload_projection(prefill_tok_s: float, decode_tok_s: float, *, structured_ok: bool) -> CapabilityProbe:
+    """Verdict from measured rates: would one reference window finish in time?"""
+    name = "workload-projection"
+    projected = _REF_WINDOW_PROMPT_TOKENS / prefill_tok_s + _REF_WINDOW_OUTPUT_TOKENS / decode_tok_s if prefill_tok_s > 0 and decode_tok_s > 0 else float("inf")
+    projected_text = f"{projected:.0f}s" if projected != float("inf") else "unbounded"
+    detail_head = f"projected reference window ~{projected_text} ({decode_tok_s:.1f} tok/s decode, {prefill_tok_s:.0f} tok/s prefill)"
+    if not structured_ok:
+        return CapabilityProbe(name, False, f"{detail_head} - structured extraction failed, compile would degrade")
+    if decode_tok_s < _DECODE_FAIL_TOK_S:
+        return CapabilityProbe(name, False, f"{detail_head} - decode below {_DECODE_FAIL_TOK_S:.0f} tok/s: a long compile takes days")
+    if projected > _PROJECTED_FAIL_S:
+        return CapabilityProbe(name, False, f"{detail_head} - one window over {_PROJECTED_FAIL_S:.0f}s: pick a faster model for compile")
+    warnings: list[str] = []
+    if decode_tok_s < _DECODE_WARN_TOK_S:
+        warnings.append(f"decode below {_DECODE_WARN_TOK_S:.0f} tok/s")
+    if prefill_tok_s < _PREFILL_WARN_TOK_S:
+        warnings.append(f"prefill below {_PREFILL_WARN_TOK_S:.0f} tok/s")
+    if projected > _PROJECTED_WARN_S:
+        warnings.append(f"one window over {_PROJECTED_WARN_S:.0f}s")
+    if warnings:
+        return CapabilityProbe(name, True, f"{detail_head} - warning: {'; '.join(warnings)}", skipped=True)
+    return CapabilityProbe(name, True, f"{detail_head} - suitable for a long compile")
+
+
+def _run_with_usage(agent: Any, prompt: Any) -> tuple[Any, float, Any]:
+    """Run *prompt* and return output, elapsed seconds, and reported usage."""
+    start = monotonic()
+    result = agent.run_sync(prompt)
+    elapsed = monotonic() - start
+    # pydantic-ai 2.83: ``result.usage`` is a property (calling it warns).
+    usage_attr = getattr(result, "usage", None)
+    usage = usage_attr if hasattr(usage_attr, "input_tokens") else None
+    return result.output, elapsed, usage
+
+
+def _usage_tokens(usage: Any, attr: str, *, fallback: int) -> int:
+    """Token count *attr* from a usage object, or the caller's estimate."""
+    value = getattr(usage, attr, None) if usage is not None else None
+    return int(value) if isinstance(value, int) and value > 0 else fallback
+
+
+def _filler_prompt(chars: int) -> str:
+    """Neutral filler text of about *chars* characters, plus the instruction."""
+    sentence = "The quick brown fox jumps over the lazy dog near the river bank. "
+    repeats = max(1, chars // len(sentence))
+    return (sentence * repeats)[:chars] + "\n\nReply with exactly: ok"
+
+
+def _thinking_setting(reasoning_effort: Any) -> Any:
+    """Map configured ``reasoning_effort`` to the native ``thinking`` setting."""
+    if reasoning_effort is None:
+        return None
+    try:
+        member = reasoning_effort if isinstance(reasoning_effort, ReasoningEffort) else ReasoningEffort(str(reasoning_effort))
+    except ValueError:
+        return str(reasoning_effort)
+    if member is ReasoningEffort.DEFAULT:
+        return None
+    if member is ReasoningEffort.NONE:
+        return False
+    return member.value
+
+
+def _bibliography_text() -> str:
+    """Forty synthetic references at reference-window scale (~40 entries)."""
+    topics = [
+        "signal enhancement for hearing aids",
+        "listening effort measurement methods",
+        "speech intelligibility testing",
+        "binaural hearing models",
+        "noise reduction algorithms",
+        "auditory scene analysis",
+        "headphone calibration procedures",
+        "psychoacoustic masking experiments",
+    ]
+    lines = []
+    for index in range(1, 41):
+        topic = topics[(index - 1) % len(topics)]
+        lines.append(
+            f"[{index}] Author{index}, A. ({2018 + (index % 8)}). {topic.capitalize()} - study {index}. "
+            f"Journal of Example Studies, {index}(2), {index}0-{index}9."
+        )
+    return chr(10).join(lines)
+
+
 def _agent[OutputT](
     model: str,
     output_type: OutputSpec[OutputT],
@@ -283,6 +539,7 @@ def _agent[OutputT](
     retries: int,
     name: str,
     temperature: float | None = None,
+    thinking: Any = None,
 ) -> Agent[None, OutputT]:
     """Build a probe agent bounded only by its timeout.
 
@@ -291,9 +548,11 @@ def _agent[OutputT](
     construction path for every probe - ``probe_vision`` and ``probe_tool_use``
     included - so a probe cannot drift on timeout or sampling settings.
     """
-    settings: dict[str, Any] = {"timeout": timeout}
+    settings: dict[str, Any] = {"timeout": timeout, "request_timeout": timeout}
     if temperature is not None:
         settings["temperature"] = temperature
+    if thinking is not None:
+        settings["thinking"] = thinking
     return Agent(
         build_model(model),
         output_type=output_type,

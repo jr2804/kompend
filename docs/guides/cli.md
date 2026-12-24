@@ -479,6 +479,7 @@ kompend doctor [OPTIONS]
 |------|-------------|
 | `--verbose` | Show the full last-run block and verbose probe logging |
 | `--json` | Output in JSON format for machine readability |
+| `--extended-model-check` | Also run time-boxed workload probes (prefill rate, bibliography extraction, dependent tool loop, window projection) to judge suitability for a long compile |
 
 Checks are grouped, and each result prints as soon as it completes:
 
@@ -487,7 +488,7 @@ Checks are grouped, and each result prints as soon as it completes:
 | Providers | `[providers.<name>]` cross-check, Ollama device |
 | Workspace | source directory, output directory, parsers, git repository, disk space |
 | Decision model | offline result-type grammar, live SystemOne ping |
-| Model · `<llm>` | connectivity, capability probes, context window and source, window fit, server window, output ceiling |
+| Model · `<llm>` | connectivity, capability probes, context window and source, window fit, server window; with `--extended-model-check`, workload probes and projection |
 | Vision · `<vlm>` | connectivity, capability probes, context window |
 | Embeddings · `<embed>` | connectivity, recorded-tag mismatch |
 

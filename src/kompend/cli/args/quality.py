@@ -49,6 +49,18 @@ LintQuiet = Annotated[
     ),
 ]
 
+ExtendedModelCheck = Annotated[
+    bool,
+    Parameter(
+        name="--extended-model-check",
+        help=(
+            "Also run time-boxed realistic workload probes (prefill rate, bibliography extraction, "
+            "dependent tool loop, window projection) to judge whether the model suits a long compile."
+        ),
+        negative="",
+    ),
+]
+
 LintLlm = Annotated[
     bool,
     Parameter(

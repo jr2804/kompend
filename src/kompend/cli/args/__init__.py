@@ -143,6 +143,7 @@ from .purge import (
 # Quality commands (lint, review, provenance, doctor, status)
 from .quality import (
     BypassReview,
+    ExtendedModelCheck,
     LintDryRun,
     LintFix,
     LintFixDestructive,
@@ -249,6 +250,7 @@ __all__ = [
     "ExportInline",
     "ExportSourceId",
     "ExportSummary",
+    "ExtendedModelCheck",
     "ForceTier",
     "Frontmatter",
     "GitignoreCheck",

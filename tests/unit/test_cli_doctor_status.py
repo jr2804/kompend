@@ -847,6 +847,25 @@ class TestRunDoctorStreaming:
         assert source_check.duration_s is not None
 
 
+class TestExtendedModelCheckWiring:
+    """The workload probes run only when the doctor flag asks for them."""
+
+    def test_extended_model_check_is_opt_in(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        called: list[str] = []
+
+        def _fake_extended(model: str, label: str, **_kwargs: object) -> list[object]:
+            called.append(model or "")
+            return []
+
+        monkeypatch.setattr("kompend.diagnostics.runner.check_extended_model_check", _fake_extended)
+        names_off = [r.name for r in run_doctor()]
+        assert not any(name.startswith("workload-") for name in names_off)
+        assert called == []
+
+        run_doctor(default_model="openai/gpt-5.2", extended_model_check=True)
+        assert called == ["openai/gpt-5.2"]
+
+
 def _fake_embedder(dims: int = 768) -> SimpleNamespace:
     """An embedder double: one ping yields one ``dims``-long vector."""
     return SimpleNamespace(embed_documents_sync=lambda _text: SimpleNamespace(embeddings=[[0.1] * dims]))
