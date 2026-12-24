@@ -193,6 +193,7 @@ def compile_cmd(
         show_progress=show_progress,
         cancel=cancel,
         total_files=len(source_files),
+        pipeline=pipeline,
     )
 
     try:
@@ -264,6 +265,7 @@ def _start_progress(
     show_progress: Progress,
     cancel: CancelState,
     total_files: int,
+    pipeline: WikiPipeline | None = None,
 ) -> tuple[ProgressCallback | None, PipelineProgress | None]:
     """Start the display a compile run reports through.
 
@@ -273,15 +275,29 @@ def _start_progress(
     resolve) only this call guarantees the live display runs before any phase.
     """
     if json_progress:
-        return make_json_progress_callback(), None
+        return make_json_progress_callback(rate_provider=_pipeline_tok_rate(pipeline)), None
     tracker = PipelineProgress.create(
         total_files=total_files,
         force_progress=show_progress,
         cancel=cancel,
     )
+    tracker.set_token_rate_provider(_pipeline_tok_rate(pipeline))
     progress_cb = make_progress_callback(tracker) if tracker.enabled else None
     tracker.start()
     return progress_cb, tracker
+
+
+def _pipeline_tok_rate(pipeline: WikiPipeline | None) -> Callable[[], float | None] | None:
+    """Live tok/s provider from the pipeline's usage tracker, if it has one."""
+    tracker = getattr(pipeline, "usage_tracker", None) if pipeline is not None else None
+    if tracker is None:
+        return None
+
+    def _rate() -> float | None:
+        rate = tracker.recent_rate()
+        return rate if rate > 0 else None
+
+    return _rate
 
 
 def _run_pipeline(

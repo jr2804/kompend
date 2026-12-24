@@ -18,7 +18,7 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 
 from kompend.agents.lint import LintRuleAgent
 from kompend.agents.remediate import make_remediation_agent
-from kompend.cli.runtime.progress import EtaColumn, PercentageColumn, _should_show_progress
+from kompend.cli.runtime.progress import EtaColumn, PercentageColumn, TokenRateColumn, _should_show_progress
 from kompend.core.cache.wiki import write_wiki_cache
 from kompend.core.config._configs import LintConfig, LintOutput
 from kompend.core.config.rumdl import resolve_rumdl_config
@@ -116,7 +116,7 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
             weight = step.weight
             items = step.items
             if progress is not None and task_id is not None:
-                progress.update(task_id, description=f"lint [{name}]")
+                progress.update(task_id, description=f"lint [{name}]", tok_s=_lint_tok_s(lint_agent))
             if name == LintStep.CHECK:
                 check_report, _ = _run_pass(wiki, vp, cfg, rules=None, enable_llm=False, lint_agent=None, fix=fix, fix_destructive=fix_destructive)
             elif name == LintStep.FORMAT:
@@ -134,7 +134,7 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
                     progress.update(task_id, total=sum(step.weight * step.items for step in steps))
             completed += weight * items
             if progress is not None and task_id is not None:
-                progress.update(task_id, completed=completed, description=f"lint [{name}] done")
+                progress.update(task_id, completed=completed, description=f"lint [{name}] done", tok_s=_lint_tok_s(lint_agent))
     finally:
         if progress is not None and task_id is not None:
             progress.update(
@@ -355,6 +355,18 @@ def persist_lint_fixes(wiki: CompiledWiki, vp: VaultPaths) -> int:
     return updated
 
 
+def _lint_tok_s(lint_agent: Any) -> float | None:
+    """Live tok/s from the lint agent's tracker, or ``None`` (renders ``n/a``)."""
+    tracker = getattr(lint_agent, "usage_tracker", None)
+    if tracker is None:
+        return None
+    try:
+        rate = tracker.recent_rate()
+    except Exception:
+        return None
+    return rate if isinstance(rate, (int, float)) and rate > 0 else None
+
+
 def _build_progress() -> Progress:
     return Progress(
         SpinnerColumn(),
@@ -363,6 +375,7 @@ def _build_progress() -> Progress:
         PercentageColumn(),
         EtaColumn(),
         TimeElapsedColumn(),
+        TokenRateColumn(),
         console=get_err_console(),
         transient=False,
         refresh_per_second=2,

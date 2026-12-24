@@ -309,9 +309,19 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
         source_failed = False
         if not source_from_cache:
             for win_idx, window in enumerate(windows, start=1):
+                compiler._report(source_idx - 1, num_sources, f"references · {Path(source).name} — window {win_idx}/{len(windows)}")
                 failures.attempted()
                 parsed, failure = _attempt(window, f"{source}#{win_idx}", 0)
                 refs.extend(parsed)
+                logger.info(
+                    "TwoPhase: references [%d/%d] %s window %d/%d done — %d reference(s)",
+                    source_idx,
+                    num_sources,
+                    Path(source).name,
+                    win_idx,
+                    len(windows),
+                    len(parsed),
+                )
                 if failure is not None:
                     source_failed = True
                     # One failed planned window, however many retries it took.

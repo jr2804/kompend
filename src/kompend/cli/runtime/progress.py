@@ -9,8 +9,10 @@ Auto-suppresses when neither stdout nor stderr is a TTY and respects ``--quiet``
 
 from __future__ import annotations
 
+import re
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from rich.console import Console
@@ -30,6 +32,9 @@ from rich.text import Text
 from kompend.cli.runtime.esc_watch import EscDoublePressWatcher
 from kompend.core.cancel import CancelState
 from kompend.logging import get_err_console
+
+_COUNT_PREFIX_RE = re.compile(r"^\[\d+/\d+\]\s*")
+_COUNT_SUFFIX_RE = re.compile(r"\s*\[\d+/\d+\]$")
 
 
 @dataclass
@@ -67,6 +72,7 @@ class FileProgressTracker:
             PercentageColumn(),
             EtaColumn(),
             TimeElapsedColumn(),
+            TokenRateColumn(),
             console=self.console,
             transient=False,
             refresh_per_second=2,
@@ -116,6 +122,8 @@ class PipelineProgress:
     enabled: bool = True
     _file_tracker: FileProgressTracker | None = None
     cancel: CancelState | None = None
+    _phase_label: str = field(default="", repr=False)
+    _rate_provider: Callable[[], float | None] | None = field(default=None, repr=False)
     _esc_watcher: EscDoublePressWatcher | None = None
 
     def start(self) -> None:
@@ -127,13 +135,23 @@ class PipelineProgress:
         """
         if self._file_tracker:
             self._file_tracker.start()
+            self._phase_label = "Processing files"
         self._start_cancel_watcher()
 
+    def set_token_rate_provider(self, provider: Callable[[], float | None] | None) -> None:
+        """Set the live tok/s source (``None`` renders as ``n/a``)."""
+        self._rate_provider = provider
+
     def update_progress(self, current: int, description: str) -> None:
-        """Set the bar's completed count and description."""
+        """Set the bar's completed count and normalized description."""
         ft = self._file_tracker
         if ft and ft._progress and ft._overall_task is not None:
-            ft._progress.update(ft._overall_task, completed=current, description=description)
+            ft._progress.update(
+                ft._overall_task,
+                completed=current,
+                description=self._normalize_description(description),
+                tok_s=self._current_rate(),
+            )
             ft._progress.refresh()
 
     def reset_for_phase(self, total: int | None, description: str) -> None:
@@ -156,14 +174,15 @@ class PipelineProgress:
             ft._progress.remove_task(ft._overall_task)
             ft._overall_task = None
             ft._progress.refresh()
-            ft._overall_task = ft._progress.add_task(description, total=total)
+            self._phase_label = _phase_label_from(description)
+            ft._overall_task = ft._progress.add_task(self._phase_label or description, total=total, tok_s=self._current_rate())
             ft._progress.refresh()
 
     def message(self, msg: str) -> None:
         """Update the bar description without changing progress."""
         ft = self._file_tracker
         if ft and ft._progress and ft._overall_task is not None:
-            ft._progress.update(ft._overall_task, description=msg)
+            ft._progress.update(ft._overall_task, description=self._normalize_description(msg), tok_s=self._current_rate())
             ft._progress.refresh()
 
     def finish(self) -> None:
@@ -203,6 +222,23 @@ class PipelineProgress:
         console = _make_progress_console(force=bool(force_progress))
         file_tracker = FileProgressTracker(total=total_files, console=console)
         return cls(enabled=True, _file_tracker=file_tracker, cancel=cancel)
+
+    def _current_rate(self) -> float | None:
+        """Current tok/s from the provider, or ``None`` when unmeasurable."""
+        if self._rate_provider is None:
+            return None
+        try:
+            rate = self._rate_provider()
+        except Exception:
+            return None
+        return rate if rate and rate > 0 else None
+
+    def _normalize_description(self, description: str) -> str:
+        """Uniform ``<phase> \u00b7 <detail>`` text without bracket counts."""
+        detail = _COUNT_SUFFIX_RE.sub("", _COUNT_PREFIX_RE.sub("", description.strip()))
+        if self._phase_label and detail and not detail.lower().startswith(self._phase_label.lower()):
+            return f"{self._phase_label} \u00b7 {detail}"
+        return detail or self._phase_label
 
     def _start_cancel_watcher(self) -> None:
         if self.cancel is None or not self.enabled or self._esc_watcher is not None:
@@ -267,6 +303,26 @@ class PercentageColumn(ProgressColumn):
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────
+
+
+class TokenRateColumn(ProgressColumn):
+    """Tok/s column: live generation rate, or ``n/a`` when not measurable.
+
+    Every phase renders the column so the layout never shifts between LLM
+    and non-LLM stages; the rate comes from the task field ``tok_s`` set by
+    ``PipelineProgress`` (or the lint flow), never guessed here.
+    """
+
+    def render(self, task: Task) -> Text:  # noqa: PLR6301  # mandatory Rich ProgressColumn API
+        rate = task.fields.get("tok_s") if task.fields else None
+        if not isinstance(rate, (int, float)) or rate <= 0:
+            return Text("n/a", style="progress.percentage")
+        return Text(f"{rate:.0f} tok/s", style="progress.percentage")
+
+
+def _phase_label_from(description: str) -> str:
+    """Phase label from a reset description: text before details/parens/ellipsis."""
+    return re.split(r"[\u2026.(]", description, maxsplit=1)[0].strip()
 
 
 def _should_show_progress(force: bool | None = None) -> bool:

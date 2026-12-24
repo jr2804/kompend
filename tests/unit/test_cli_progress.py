@@ -5,10 +5,12 @@ from __future__ import annotations
 import io
 import sys
 from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
-from kompend.cli.runtime.progress import PipelineProgress, _make_progress_console, _should_show_progress
+from kompend.cli.runtime.progress import PipelineProgress, TokenRateColumn, _make_progress_console, _should_show_progress
 from kompend.cli.workflow.pipeline import make_progress_callback
 from kompend.logging import get_err_console
 
@@ -157,7 +159,7 @@ class TestMakeProgressCallbackSummary:
         tracker = _RecordingTracker()
         cb = make_progress_callback(tracker)
         cb("summary", 17, 233, "doc17.pdf")
-        assert tracker.calls == [("update", 17, "[17/233] doc17.pdf")]
+        assert tracker.calls == [("update", 17, "doc17.pdf")]
 
     def test_done_finishes_phase(self) -> None:
         tracker = _RecordingTracker()
@@ -204,6 +206,53 @@ class TestMakeProgressCallbackCompile:
         tracker.calls.clear()
         cb("compile", 1, 120, "generate")
         assert tracker.calls == [("reset", 120, "Compiling wiki…"), ("update", 1, "generate")]
+
+
+class TestTokenRateColumn:
+    """The tok/s column always renders: a rate, or n/a."""
+
+    def test_missing_rate_renders_na(self) -> None:
+
+        task = SimpleNamespace(fields=None)
+        assert TokenRateColumn().render(cast("Any", task)).plain == "n/a"
+
+    def test_rate_renders_tok_s(self) -> None:
+
+        task = SimpleNamespace(fields={"tok_s": 42.6})
+        assert TokenRateColumn().render(cast("Any", task)).plain == "43 tok/s"
+
+
+class TestUnifiedDescription:
+    """Descriptions normalize to phase-prefixed text without bracket counts."""
+
+    def test_update_prefixes_phase_and_strips_counts(self) -> None:
+        pp = PipelineProgress.create(total_files=2, force_progress=True)
+        pp.start()
+        try:
+            pp.reset_for_phase(2, "Parsing\u2026")
+            pp.update_progress(1, "[1/2] doc1.pdf")
+            ft = pp._file_tracker
+            assert ft is not None
+            assert ft._progress is not None
+            tasks = ft._progress.tasks
+            assert len(tasks) == 1
+            assert tasks[0].description == "Parsing \u00b7 doc1.pdf"
+        finally:
+            pp.stop()
+
+    def test_rate_provider_flows_into_task_fields(self) -> None:
+        pp = PipelineProgress.create(total_files=2, force_progress=True)
+        pp.set_token_rate_provider(lambda: 12.5)
+        pp.start()
+        try:
+            pp.reset_for_phase(2, "Compiling wiki\u2026")
+            pp.update_progress(1, "batch 1")
+            ft = pp._file_tracker
+            assert ft is not None
+            assert ft._progress is not None
+            assert ft._progress.tasks[0].fields.get("tok_s") == 12.5
+        finally:
+            pp.stop()
 
 
 @pytest.fixture

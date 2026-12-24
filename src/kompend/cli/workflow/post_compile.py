@@ -364,7 +364,7 @@ def run_overview_synthesis(
         if current == 0:
             synthesize_tracker.reset_for_phase(total, "Synthesizing overview…")
         else:
-            synthesize_tracker.update_progress(current, f"[{current}/{total}] Synthesizing overview…")
+            synthesize_tracker.update_progress(current, "Synthesizing overview…")
 
     try:
         overview_file = write_overview(

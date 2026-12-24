@@ -41,6 +41,7 @@ from kompend.core.store import vault_db_path
 from kompend.core.templates import get_template_loader
 from kompend.core.verbosity import is_verbose
 from kompend.llm.providers import set_provider_configs
+from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
 from kompend.memory.lifecycle import update_memory_for_compile
 from kompend.output.base import BaseOutputWriter
@@ -136,6 +137,11 @@ class WikiPipeline:
         return Tier.level_of(self.config.stop_at_tier)
 
     # ── Public API ──────────────────────────────────────────────
+
+    @property
+    def usage_tracker(self) -> UsageTracker | None:
+        """The compiler's usage tracker (live tok/s source for progress), if any."""
+        return getattr(self.compiler, "_usage_tracker", None) if self.compiler is not None else None
 
     def run(self, progress_callback: ProgressCallback | None = None) -> CompiledWiki:
         """Execute the full pipeline from sources to compiled wiki.

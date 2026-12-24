@@ -207,8 +207,7 @@ Never report through `print`/`Console` — the console is exactly what fails.
 `self._emit(phase, current, total, detail)`; the CLI handler in
 `workflow/pipeline.make_progress_callback` maps that triple to
 `tracker.reset_for_phase` / `tracker.update_progress`. A sub-phase (like the VLM
-captioning burst inside resolve) emits a sentinel `(0, n, "<phase_name>")` then
-`(i+1, n, "<detail>")` per unit; the handler must recognize both.
+captioning burst inside resolve) emits a sentinel `(0, n, "<phase_name>")` then `(i+1, n, "<detail>")` per unit; the handler must recognize both (uniform bar: `<phase> · <detail>`, percentage, ETA, elapsed, tok/s with `n/a` for non-LLM phases).
 
 **Determinate vs indeterminate:** bars with a known `total` (parse, summary,
 resolve, image-captioning) fill as units complete; the rest (compile, output)

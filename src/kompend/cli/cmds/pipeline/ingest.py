@@ -105,9 +105,9 @@ def ingest_cmd(
             if phase == 0:
                 phase = 1
                 tracker.reset_for_phase(total, f"Embedding {total} document(s)")
-            tracker.update_progress(current, f"[{current + 1}/{total}] {detail}")
+            tracker.update_progress(current, detail)
         else:
-            tracker.update_progress(current, f"[{current + 1}/{total}] {detail}")
+            tracker.update_progress(current, detail)
 
     try:
         result = ingest_documents(

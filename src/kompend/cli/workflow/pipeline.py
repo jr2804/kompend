@@ -40,7 +40,7 @@ def make_progress_callback(tracker: PipelineProgress) -> Callable[[str, int, int
         elif detail == ProgressDetail.DONE:
             tracker.update_progress(total, f"Parsed {total} file(s)")
         else:
-            tracker.update_progress(current, f"[{current}/{total}] {detail}")
+            tracker.update_progress(current, detail)
 
     def _summary(current: int, total: int, detail: str) -> None:
         if detail == ProgressDetail.STARTING:
@@ -51,7 +51,7 @@ def make_progress_callback(tracker: PipelineProgress) -> Callable[[str, int, int
             else:
                 tracker.message("No nodes to summarize")
         else:
-            tracker.update_progress(current, f"[{current}/{total}] {detail}")
+            tracker.update_progress(current, detail)
 
     def _index(current: int, total: int, detail: str) -> None:
         if current == 0:
@@ -69,9 +69,9 @@ def make_progress_callback(tracker: PipelineProgress) -> Callable[[str, int, int
         elif detail == ProgressDetail.DONE:
             tracker.update_progress(total, "Resolve complete")
         elif detail == ProgressDetail.CAPTIONING:
-            tracker.update_progress(current, f"Captioning image [{current}/{total}]")
+            tracker.update_progress(current, "Captioning image")
         else:
-            tracker.update_progress(current, f"Resolving [{current}/{total}]")
+            tracker.update_progress(current, "Resolving")
 
     def _start_done(start_msg: str, done_msg: str) -> Callable[[int, int, str], None]:
         """output: indeterminate bar driven by start/done events."""
@@ -170,7 +170,7 @@ def print_tier_listing(pipeline: WikiPipeline) -> None:
     # ── JSON progress callback ──────────────────────────────────────────────
 
 
-def make_json_progress_callback() -> Callable[[str, int, int, str], None]:
+def make_json_progress_callback(rate_provider: Callable[[], float | None] | None = None) -> Callable[[str, int, int, str], None]:
     """Build a progress callback that writes JSONL events to stdout.
     Each event is one JSON line::
         {"event": "progress", "phase": "parse", "current": 5, "total": 40, "message": "[5/40] file.pdf"}
@@ -188,6 +188,13 @@ def make_json_progress_callback() -> Callable[[str, int, int, str], None]:
         if phase == "start":
             _reset()
         elapsed = round(time.monotonic() - start_time, 2)
+        rate = None
+        if rate_provider is not None:
+            try:
+                rate_value = rate_provider()
+            except Exception:
+                rate_value = None
+            rate = round(rate_value, 1) if isinstance(rate_value, (int, float)) and rate_value > 0 else None
         payload = {
             "event": "progress",
             "phase": phase,
@@ -195,6 +202,7 @@ def make_json_progress_callback() -> Callable[[str, int, int, str], None]:
             "total": total,
             "message": detail,
             "elapsed": elapsed,
+            "tok_s": rate,
         }
         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
         sys.stdout.flush()
