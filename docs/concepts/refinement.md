@@ -90,31 +90,22 @@ actually ran with, so their transcripts persist under the refinement's own
 conversation, and a crash resumes just those units. Everything else — the
 baseline pages, their transcripts, the extraction cache — is untouched.
 
-## Experimental whole-corpus mode
+## The whole-corpus loop is gone
 
 The original WiCER loop (compile-evaluate-refine over the whole corpus, after
-[arXiv:2605.07068v1](https://arxiv.org/pdf/2605.07068v1)) remains available
-as an explicit, benchmark-only experiment:
-
-```toml
-[compile]
-compiler = "wicer"
-experimental_wicer_whole_corpus = true
-```
-
-`compiler = "wicer"` alone is refused — the factory raises and names
-`kompend refine` — because a new pin set changes the generation conversation
-id and invalidates every finished transcript. The mode's budget keys
-(`compile.budget.wicer_max_iterations`, `wicer_max_seconds`) and its probe /
-judge agents are unchanged; targeted refinement reuses the same probe,
-evaluate and diagnose steps (and their cache layers) on the selected scope.
+[arXiv:2605.07068v1](https://arxiv.org/pdf/2605.07068v1)) was removed
+(knox-m83i.4): `compile.compiler` and the experimental consent flag are gone,
+and targeted refinement is the only refinement path. Its probe, evaluate and
+diagnose steps survive as the shared refinement probe service
+(`kompend.compilation.refinement_probe`) whose cache layers this guide's gate
+reuses.
 
 ## Implementation
 
 | Component | File | Purpose |
 |-----------|------|---------|
 | `TargetedRefiner` | `compilation/refinement.py` | Scope, loop, merge, gate, metadata |
-| `WiCERCompiler` steps | `compilation/wicer.py` | Probe generation, evaluation, diagnosis (shared cache layers) |
+| `RefinementProbeLoop` steps | `compilation/refinement_probe.py` | Probe generation, evaluation, diagnosis (shared cache layers) |
 | `WicerProbeAgent` / `WicerEvaluateAgent` / `WicerDiagnoseAgent` | `agents/wicer.py` | The three loop agents |
 | `RefinementGateAgent` | `agents/decision.py` | Decision-model adjudication of the mixed band |
 | `kompend refine` | `cli/cmds/pipeline/refine.py` | Target selection, baseline load, persistence, verdict output |

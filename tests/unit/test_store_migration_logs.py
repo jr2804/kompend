@@ -119,7 +119,6 @@ def _lint_entry(ts: str, score: float) -> LintEntry:
         options=LintRunOptions(context="check", fix=False),
         llm=None,
         config_snapshot=LintConfigSnapshot(
-            compiler="graph",
             default_model="test-model",
             fallback_chain=[],
         ),

@@ -1,26 +1,26 @@
-"""WiCER: Compile-Evaluate-Refine loop for improved compilation quality.
+"""Shared probe/evaluate/diagnose mechanics for targeted refinement.
 
-Implements the iterative compilation loop described in
-arXiv:2605.07068v1: compile (blind) → generate probes → evaluate →
-diagnose → refine → repeat.
+Extracted from the removed whole-corpus WiCER compiler (knox-m83i.4): the
+probe batching, the LLM-as-judge evaluation and the failure diagnosis are
+one definition shared by :mod:`kompend.compilation.refinement`, which
+supplies the target scope, the narrowing, the merge and the gate. The
+``probe`` / ``wicer-eval`` cache layers and their prompt identities are
+unchanged, so caches written by earlier runs keep replaying.
 
-LLM calls are routed through the shared :class:`kompend.llm.LLMClient`
-which provides typed errors, failover and observability. When the
-client returns ``None`` (all models in the chain failed), the
-compiler falls back to deterministic heuristics so the pipeline never
-crashes on a single bad provider.
+LLM calls are routed through the PydanticAI agents in
+:mod:`kompend.agents.wicer`. When the model is unavailable
+(``compile.llm.default_model`` empty), every step degrades to its
+deterministic fallback instead of guessing: no probes, an unevaluated
+outcome, and diagnosed facts taken from the probes' expected answers.
 """
 
 from __future__ import annotations
 
 import functools
 import hashlib
-import time
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from itertools import count
-from typing import Any, Final, cast
+from typing import Final, cast
 
 from pydantic_ai.exceptions import ModelQuotaExceededError
 
@@ -32,45 +32,32 @@ from kompend.compilation.base import BaseCompiler
 from kompend.compilation.two_phase import chars_to_tokens, tokens_to_chars
 from kompend.core.cache.store import CacheStore
 from kompend.core.config import ContextManagerPreset
-from kompend.core.models import ChunkTree, CompiledWiki, MetadataField, ResolvedChunk, WikiField
+from kompend.core.models import CompiledWiki, MetadataField, ResolvedChunk
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.templates.loader import get_template_loader
 from kompend.llm.context_window import ContextWindow, answer_reserve_tokens, discover_context_window
 from kompend.llm.format import encode_for_llm, encode_payload
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for
-from kompend.llm.throughput import Throughput, fits_within, timeout_for
+from kompend.llm.throughput import Throughput, fits_within
 from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
 from kompend.types import JSONDict
 
 # Fraction of the available context window (after reserves) allocated to
-# WiCER probe input text.  The chars-per-token heuristic (2.5) is too
+# probe input text.  The chars-per-token heuristic (2.5) is too
 # optimistic for models like Gemma (actual ~2.0), causing the batch to
 # overshoot the real token limit.  A utilization factor leaves headroom
 # for tokenizer density variation across model families.
 _WICER_CONTEXT_UTILIZATION: Final[float] = 0.50
 
-# Absolute token reserve carved out of the context window for the WiCER probe
+# Absolute token reserve carved out of the context window for the probe
 # and evaluation prompts (system prompt + framing overhead).  Sized for the
 # compact JSON-emitting prompts used by ``probe_questions.md.j2`` and
 # ``probe_eval.md.j2``; both are short fixed envelopes.
 _WICER_PROMPT_RESERVE_TOKENS: Final[int] = 1024
 
-# Requests one refinement work unit costs: each probe batch and each eval
-# segment is covered by exactly one single-shot agent run (the diagnosis is
-# one more run on top). The count shapes the derived pass budget; the clock
-# comes from the measured throughput fit, never from this number.
-_WICER_REQUESTS_PER_UNIT: Final[int] = 1
-
-# Headroom multiplier on the derived refinement-pass budget. The per-turn
-# price already carries the throughput fit's own safety factor, so this only
-# covers pass-level spread (batches are not all average-sized, and the fit
-# is still settling in early iterations). A fraction that shapes the
-# adaptive bound, never an absolute number.
-_WICER_PASS_HEADROOM: Final[float] = 1.5
-
-# Cache layers for the refinement loop (knox-v6ff.5): a cancelled or repeated
-# pass must not re-pay for probes or judgements that nothing changed. A probe
+# Cache layers for the refinement probe/eval steps (knox-v6ff.5): a cancelled or
+# repeated pass must not re-pay for probes or judgements that nothing changed. A probe
 # key covers the batch text, the probe prompt and the model; a judge key
 # covers the wiki segment, the probes, the judge prompt and the model - so a
 # changed wiki invalidates the verdicts and leaves the probes intact.
@@ -97,46 +84,10 @@ class WicerEvalStatus(StrEnum):
 
 
 @dataclass(frozen=True)
-class WicerPassBudget:
-    """Refinement budget for one loop pass, derived — never configured.
-
-    ``pass_cap_s`` is the pass's own price: the planned agent requests (one
-    per probe batch and eval segment, plus the diagnosis) times the
-    fit-priced seconds per request, with headroom for pass-level spread,
-    plus the measured blind-compile time as the recompile allowance (a
-    refinement re-runs the same base compiler over the same corpus).
-    ``effective_s`` applies the configured ``wicer_max_seconds`` ceiling
-    (``0`` disables the ceiling, leaving the derived budget unbounded).
-    """
-
-    probe_batches: int
-    eval_segments: int
-    requests_per_unit: int
-    planned_requests: int
-    turn_s: float
-    priced_by: str
-    fit_samples: int
-    blind_s: float
-    pass_cap_s: float
-    configured_s: float
-    effective_s: float
-
-    def report(self) -> str:
-        """One-line derivation of the budget, for log lines."""
-        return (
-            f"{self.probe_batches} probe batches + {self.eval_segments} eval segments + 1 diagnose "
-            f"= {self.planned_requests} requests x {self.turn_s:.1f}s/req "
-            f"({self.priced_by}, {self.fit_samples} fit samples) x headroom {_WICER_PASS_HEADROOM} "
-            f"+ blind {self.blind_s:.1f}s recompile -> derived {self.pass_cap_s:.0f}s, "
-            f"configured cap {self.configured_s:.0f}s, effective {self.effective_s:.0f}s"
-        )
-
-
-@dataclass(frozen=True)
 class EvalOutcome:
     """What one evaluation pass produced.
 
-    ``results`` holds only probes that were actually judged — a probe no
+    ``results`` holds only probes that were actually judged - a probe no
     judge call covered is absent, never marked wrong. ``unevaluated`` counts
     those absent probes so the summary can name them.
     """
@@ -149,35 +100,23 @@ class EvalOutcome:
     failure_kinds: dict[str, int] = field(default_factory=dict)
 
 
-class WiCERCompiler(BaseCompiler):
-    """Compile-Evaluate-Refine loop for improved compilation quality.
+class RefinementProbeLoop:
+    """Probe generation, LLM-as-judge evaluation and failure diagnosis.
 
-    Implements Algorithm 1 from arXiv:2605.07068v1 (CEGAR-style):
-    runs up to *max_iterations* rounds of compilation, probe generation,
-    LLM-as-judge evaluation, failure diagnosis, and re-compilation with
-    a monotonically growing pin set of facts the prior pass dropped.
-
-    The base compiler must be synthesis-capable so the pin set can be
-    honored through the generation prompt; a compiler that drops the pin
-    set will not converge.
+    One definition of the probe batching, the eval segmentation, the
+    ``probe`` / ``wicer-eval`` cache layers and the three judge calls,
+    shared by :mod:`kompend.compilation.refinement`. The base compiler
+    supplies the run's :class:`CacheStore` (probe batches and judgements
+    are the loop's expensive work and depend only on content and prompts,
+    so a cancelled pass keeps what it finished); its ``compile()`` is never
+    invoked here.
 
     Parameters
     ----------
     base_compiler:
-        The underlying compiler used for blind and refined compilation —
-        the production pipeline passes a
-        :class:`~kompend.compilation.two_phase.TwoPhaseCompiler`. Required —
-        there is no implicit fallback compiler.
-    max_iterations:
-        Maximum number of refinement rounds. ``0`` (the default) means
-        "until the loop converges" — the loop stops on its own when it
-        finds no new facts, when all probes pass, or when the wall-clock
-        budget (``wicer_max_seconds``) is spent. A positive value is an
-        explicit user-set limit.
-    llm_client:
-        Shared LLM client. When ``None``, a default client is built
-        from the global default model. Inject a custom client (or one
-        with a fallback chain) to control model selection per stage.
+        The compiler whose cache store serves the probe/eval layers -
+        e.g. a :class:`~kompend.compilation.two_phase.TwoPhaseCompiler`.
+        Required: there is no implicit fallback compiler.
     """
 
     def __init__(
@@ -188,19 +127,13 @@ class WiCERCompiler(BaseCompiler):
     ) -> None:
         self._config = config
         if base_compiler is None:
-            msg = "WiCERCompiler needs an explicit base_compiler (e.g. a TwoPhaseCompiler)"
+            msg = "RefinementProbeLoop needs an explicit base_compiler (e.g. a TwoPhaseCompiler)"
             raise ValueError(msg)
-        self._compiler = base_compiler
-        self.max_iterations = config.budget.wicer_max_iterations
-        self._max_seconds = config.budget.wicer_max_seconds
         self._has_llm = bool(config.llm.default_model)
-        # One tracker for the three WiCER agents: every agent of the loop
-        # records into it, so the done line reports the provider's numbers
-        # instead of a sum of per-agent counters.
+        # One tracker for the three probe/eval/diagnose agents: every agent of
+        # the loop records into it, so the done line reports the provider's
+        # numbers instead of a sum of per-agent counters.
         self._usage_tracker = UsageTracker(throughput_window_tokens=config.llm.throughput_window_tokens)
-        # Tracker of whichever step is running: base compilation delegates its
-        # tokens to the wrapped compiler's tracker, probes/eval/diagnose to ours.
-        self._active_usage_tracker = self._usage_tracker
         # Measured answer size per judged probe, learned from this run's own
         # eval calls (completion-token delta per probe sent). Sizes the
         # judge's probe batches; ``None`` until an eval call succeeds.
@@ -208,12 +141,12 @@ class WiCERCompiler(BaseCompiler):
         # The base compiler's cache store, when it has one: probe batches and
         # judgements are the loop's expensive work and depend only on content
         # and prompts, so a cancelled pass keeps what it finished.
-        cache = getattr(self._compiler, "_cache_store", None)
+        cache = getattr(base_compiler, "_cache_store", None)
         self._cache_store: CacheStore | None = cache if isinstance(cache, CacheStore) else None
 
         # Input batch sizes adapt to the model's discovered context window.
         # The room left for the answer comes from the window itself
-        # (``ContextWindow.answer_reserve``) — kompend sends no ``max_tokens``.
+        # (``ContextWindow.answer_reserve``) - kompend sends no ``max_tokens``.
         cw = (
             context_window
             or discover_context_window(
@@ -253,305 +186,8 @@ class WiCERCompiler(BaseCompiler):
 
     @property
     def usage_tracker(self) -> UsageTracker:
-        """Tracker of the active step (base compile vs. WiCER probe/eval loop)."""
-        return self._active_usage_tracker
-
-    def compile(self, chunks: list[ResolvedChunk], *, trees: list[ChunkTree] | None = None, pinned_facts: list[str] | None = None) -> CompiledWiki:  # noqa: PLR0915
-        """Run the WiCER iterative-compilation loop.
-
-        Implements Algorithm 1 from arXiv:2605.07068v1:
-
-        1. ``W_0 = Compile(D)`` — blind compilation via the base compiler
-           (synthesis-capable; e.g. :class:`TwoPhaseCompiler`).
-        2. For each iteration: probe → evaluate → diagnose failures →
-           accumulate critical facts into ``F_cumulative`` →
-           ``W_{t+1} = Compile(D, pin=F_cumulative)``.
-        3. Stop on convergence (no failures or no new facts) or max iters.
-
-        Returns a :class:`CompiledWiki` — never raises.
-
-        ``pinned_facts`` is an optional caller-supplied seed for
-        ``F_cumulative`` (e.g. for chained WiCER passes or external
-        constraints). New facts diagnosed by the loop are appended to it.
-        """
-        if not chunks:
-            return CompiledWiki(
-                nodes=[],
-                edges=[],
-                toc=[],
-                metadata={
-                    WikiField.CHUNK_COUNT: 0,
-                    MetadataField.SOURCE_COUNT: 0,
-                    MetadataField.SOURCE_NAMES: [],
-                    "wicer_iterations": 0,
-                },
-            )
-
-        compile_start = time.monotonic()
-
-        # F_cumulative — facts that MUST appear in W_{t+1} (CEGAR refinement).
-        cumulative_pinned: list[str] = list(dict.fromkeys(f.strip() for f in (pinned_facts or []) if f and f.strip()))
-
-        # Count sources once to drive a determinate progress bar. The base
-        # compiler's per-source extraction (the bulk of compile time) reports
-        # against this total; WiCER's own steps hold the bar full.
-        num_sources = max(len({str(rc.chunk.source_file or "unknown") for rc in chunks}), 1)
-        # Propagate the hook to the synthesis base so its extraction counts
-        # are visible (otherwise the bar has nothing real to count).
-        self._compiler.on_progress = self.on_progress
-
-        blind_start = time.monotonic()
-        wiki = self._blind_compile(chunks, trees=trees, pinned_facts=cumulative_pinned or None)
-        blind_elapsed = time.monotonic() - blind_start
-        self._report(num_sources, num_sources, "blind compilation done")
-        logger.info(
-            "WiCER: blind compile done in %.1fs (%d nodes, %d edges)",
-            blind_elapsed,
-            len(wiki.nodes),
-            len(wiki.edges),
-        )
-
-        # The refinement clock starts here, not at compile() entry. The blind
-        # compile is the base compiler's own work; charging it to the
-        # refinement budget made iteration 1 unreachable for every model
-        # slower than the budget (run bc35f97e: 20199.5s of blind compile
-        # against an 1800s budget, so the loop stopped before its first
-        # probe).
-        refine_start = time.monotonic()
-        iteration_info: dict[str, Any] = {
-            "wicer_iterations": 0,
-            "wicer_refinements": 0,
-            "wicer_probes_generated": 0,
-            "wicer_probes_passed": 0,
-            "wicer_probes_unevaluated": 0,
-            "wicer_evaluation_unavailable": False,
-            "wicer_pinned_facts": len(cumulative_pinned),
-            "wicer_pass_cap_s": 0.0,
-            "wicer_pass_derived_s": 0.0,
-            "wicer_pass_units": 0,
-            "wicer_pass_turn_s": 0.0,
-        }
-
-        iterations: Iterable[int] = range(1, self.max_iterations + 1) if self.max_iterations > 0 else count(1)
-        for attempt in iterations:
-            iter_start = time.monotonic()
-
-            budget = self._derive_pass_budget(chunks, wiki, blind_s=blind_elapsed)
-            logger.info("WiCER: pass budget — %s", budget.report())
-            iteration_info["wicer_pass_cap_s"] = round(budget.effective_s, 1)
-            iteration_info["wicer_pass_derived_s"] = round(budget.pass_cap_s, 1)
-            iteration_info["wicer_pass_units"] = budget.probe_batches + budget.eval_segments
-            iteration_info["wicer_pass_turn_s"] = round(budget.turn_s, 2)
-
-            if (time.monotonic() - refine_start) > budget.effective_s:
-                logger.warning(
-                    "WiCER: refinement budget spent after %d iteration(s) — stopping the loop (%s; the blind compile is not charged to this budget)",
-                    attempt - 1,
-                    budget.report(),
-                )
-                iteration_info["wicer_iterations"] = attempt - 1
-                break
-
-            label = f"{attempt}/{self.max_iterations}" if self.max_iterations > 0 else str(attempt)
-
-            self._report(num_sources, num_sources, f"iter {label} — generating probes")
-            probes = self._generate_probes(wiki, chunks)
-            if not probes:
-                logger.info("WiCER: no probes generated, ending loop at iteration %d (%.1fs)", attempt, time.monotonic() - iter_start)
-                break
-            iteration_info["wicer_probes_generated"] += len(probes)
-
-            self._report(num_sources, num_sources, f"iter {label} — evaluating {len(probes)} probes")
-            eval_outcome = self._evaluate(wiki, probes)
-            eval_results = eval_outcome.results
-            failures = [r for r in eval_results if not r.get("correct", False)]
-            passed = len(eval_results) - len(failures)
-            iteration_info["wicer_probes_passed"] += passed
-            if eval_outcome.unevaluated:
-                iteration_info["wicer_probes_unevaluated"] += eval_outcome.unevaluated
-                logger.warning(
-                    "WiCER: iter %s — %d of %d probe(s) unevaluated (judge failures by kind: %s)",
-                    label,
-                    eval_outcome.unevaluated,
-                    len(probes),
-                    eval_outcome.failure_kinds or "none recorded",
-                )
-
-            if eval_outcome.status is WicerEvalStatus.UNAVAILABLE:
-                # No diagnose, no recompile: an evaluation that produced
-                # nothing is not evidence that every probe failed. Ending
-                # the pass here is what keeps a dead judge from triggering
-                # a blind recompile of the corpus.
-                logger.warning(
-                    "WiCER: iter %s — evaluation unavailable, ending the pass with no diagnose and no recompile",
-                    label,
-                )
-                iteration_info["wicer_evaluation_unavailable"] = True
-                iteration_info["wicer_iterations"] = attempt
-                break
-
-            if not failures:
-                logger.info(
-                    "WiCER: iter %s done in %.1fs — %d probes, all passed → converged",
-                    label,
-                    time.monotonic() - iter_start,
-                    len(probes),
-                )
-                iteration_info["wicer_iterations"] = attempt
-                break
-
-            self._report(num_sources, num_sources, f"iter {label} — diagnosing {len(failures)} failures")
-            new_facts = self._diagnose(failures)
-            if not new_facts:
-                logger.info(
-                    "WiCER: iter %s done in %.1fs — %d probes, %d passed, %d failed, no new facts",
-                    label,
-                    time.monotonic() - iter_start,
-                    len(probes),
-                    passed,
-                    len(failures),
-                )
-                iteration_info["wicer_iterations"] = attempt
-                break
-
-            # F_cumulative ← F_cumulative ∪ D_facts (dedup, preserve order).
-            before = len(cumulative_pinned)
-            cumulative_pinned = list(dict.fromkeys(cumulative_pinned + [f.strip() for f in new_facts if f and f.strip()]))
-            added = len(cumulative_pinned) - before
-            if added == 0:
-                logger.info(
-                    "WiCER: iter %s done in %.1fs — all %d fact(s) already pinned, ending loop",
-                    label,
-                    time.monotonic() - iter_start,
-                    len(cumulative_pinned),
-                )
-                iteration_info["wicer_iterations"] = attempt
-                break
-
-            recompile_start = time.monotonic()
-            self._report(num_sources, num_sources, f"iter {label} — recompiling with {len(cumulative_pinned)} pinned fact(s)")
-            wiki = self._blind_compile(chunks, trees=trees, pinned_facts=cumulative_pinned)
-            recompile_elapsed = time.monotonic() - recompile_start
-            iteration_info["wicer_refinements"] += 1
-            iteration_info["wicer_iterations"] = attempt
-            iteration_info["wicer_pinned_facts"] = len(cumulative_pinned)
-
-            logger.info(
-                "WiCER: iter %s done in %.1fs — probes=%d, passed=%d, failed=%d, new_facts=%d, recompile=%.1fs, pinned=%d",
-                label,
-                time.monotonic() - iter_start,
-                len(probes),
-                passed,
-                len(failures),
-                added,
-                recompile_elapsed,
-                len(cumulative_pinned),
-            )
-        else:
-            iteration_info["wicer_iterations"] = self.max_iterations
-
-        total_elapsed = time.monotonic() - compile_start
-        wiki.metadata.update(iteration_info)
-
-        if self._has_llm:
-            # One tracker for the three WiCER agents: the totals are what the
-            # provider reported, not a sum of per-agent counters.
-            tracker = self._usage_tracker
-            logger.info(
-                "WiCER: done — %d iteration(s), %d refinement(s), %.1fs total, %d agent LLM call(s), %d prompt + %d completion tokens",
-                iteration_info["wicer_iterations"],
-                iteration_info["wicer_refinements"],
-                total_elapsed,
-                tracker.call_count,
-                tracker.prompt_tokens,
-                tracker.completion_tokens,
-            )
-            wiki.metadata["wicer_llm_calls"] = tracker.call_count
-            wiki.metadata["wicer_llm_prompt_tokens"] = tracker.prompt_tokens
-            wiki.metadata["wicer_llm_completion_tokens"] = tracker.completion_tokens
-        else:
-            logger.info(
-                "WiCER: done — %d iteration(s), %d refinement(s), %.1fs total",
-                iteration_info["wicer_iterations"],
-                iteration_info["wicer_refinements"],
-                total_elapsed,
-            )
-        wiki.metadata["compile_duration_s"] = round(total_elapsed, 1)
-        return wiki
-
-    def _derive_pass_budget(self, chunks: list[ResolvedChunk], wiki: CompiledWiki, *, blind_s: float) -> WicerPassBudget:
-        """Price one refinement pass from the corpus and the measured fit.
-
-        The corpus units are the batches and segments the pass will
-        actually cover (same helpers the steps use, so the plan and the
-        work count identically); the per-unit allowance is one agent run
-        per unit plus the diagnosis; the clock per request is the
-        throughput fit once the shared tracker holds enough samples,
-        else the request ceiling — the first calls are how the fit is
-        learned, so they must not be starved by it. The measured
-        blind-compile time is the recompile allowance: a refinement
-        re-runs the same base compiler over the same corpus.
-        """
-        probe_batches = len(self._probe_batches(chunks))
-        eval_segments = len(self._eval_segments(wiki))
-        planned = (probe_batches + eval_segments) * _WICER_REQUESTS_PER_UNIT + 1
-        ceiling = self._config.llm.request_ceiling_s
-        throughput = self._usage_tracker.throughput()
-        if throughput is None:
-            turn_s = ceiling
-            priced_by = "ceiling"
-            fit_samples = 0
-        else:
-            turn_s = timeout_for(
-                throughput,
-                self._usage_tracker.average_prompt_tokens(),
-                self._usage_tracker.average_completion_tokens(),
-                ceiling_s=ceiling,
-            )
-            priced_by = "fit"
-            fit_samples = throughput.samples
-        pass_cap_s = planned * turn_s * _WICER_PASS_HEADROOM + blind_s
-        configured = self._max_seconds
-        effective = min(pass_cap_s, configured) if configured > 0 else pass_cap_s
-        return WicerPassBudget(
-            probe_batches=probe_batches,
-            eval_segments=eval_segments,
-            requests_per_unit=_WICER_REQUESTS_PER_UNIT,
-            planned_requests=planned,
-            turn_s=turn_s,
-            priced_by=priced_by,
-            fit_samples=fit_samples,
-            blind_s=blind_s,
-            pass_cap_s=pass_cap_s,
-            configured_s=configured,
-            effective_s=effective,
-        )
-
-    # ------------------------------------------------------------------
-    # WiCER steps  (each is overridable for testing)
-    # ------------------------------------------------------------------
-
-    def _blind_compile(
-        self,
-        chunks: list[ResolvedChunk],
-        *,
-        trees: list[ChunkTree] | None = None,
-        pinned_facts: list[str] | None = None,
-    ) -> CompiledWiki:
-        """Step A / D: compile via the base compiler.
-
-        Used both for the initial blind pass (``pinned_facts=None``) and
-        for refinement passes that re-run the base compiler with the
-        cumulative pin set as a preservation constraint.
-        """
-        base_tracker = getattr(self._compiler, "_usage_tracker", None)
-        previous = self._active_usage_tracker
-        if isinstance(base_tracker, UsageTracker):
-            self._active_usage_tracker = base_tracker
-        try:
-            return self._compiler.compile(chunks, trees=trees, pinned_facts=pinned_facts)
-        finally:
-            self._active_usage_tracker = previous
+        """Tracker the probe/eval/diagnose agents record into."""
+        return self._usage_tracker
 
     def _input_chars(self) -> int:
         """Characters one probe or evaluation request may carry.
@@ -575,7 +211,7 @@ class WiCERCompiler(BaseCompiler):
         Single definition of the probe batching: the budget derivation
         and probe generation count the same batches, so the plan and the
         work cannot drift apart. Every non-empty chunk lands in exactly
-        one batch — no content is dropped.
+        one batch - no content is dropped.
         """
         budget_chars = self._input_chars()
         batches: list[str] = []
@@ -630,7 +266,7 @@ class WiCERCompiler(BaseCompiler):
             return []
 
         if not self._has_llm:
-            logger.debug("WiCER has no LLM client — skipping probe generation")
+            logger.debug("WiCER has no LLM client - skipping probe generation")
             return []
 
         deps = {"batch": hashlib.sha256(combined.encode("utf-8")).hexdigest(), "policy": _probe_policy_identity()}
@@ -676,7 +312,7 @@ class WiCERCompiler(BaseCompiler):
 
         Single definition of the eval segmentation: the budget derivation
         and evaluation cover the same segments. An empty wiki yields no
-        segments — the caller marks every probe unevaluated.
+        segments - the caller marks every probe unevaluated.
         """
         wiki_text = "\n\n".join(n.content for n in wiki.nodes if n.content)
         if not wiki_text:
@@ -700,10 +336,10 @@ class WiCERCompiler(BaseCompiler):
             return EvalOutcome(results=[], status=WicerEvalStatus.UNAVAILABLE, unevaluated=len(probes))
 
         if not self._has_llm:
-            logger.debug("WiCER: no LLM client — skipping evaluation")
+            logger.debug("WiCER: no LLM client - skipping evaluation")
             return EvalOutcome(results=[], status=WicerEvalStatus.UNAVAILABLE, unevaluated=len(probes))
 
-        # Track probe correctness across segments — a probe passing in any
+        # Track probe correctness across segments - a probe passing in any
         # segment is considered passed.
         probe_results: dict[int, dict] = {}
         failure_kinds: dict[str, int] = {}
@@ -719,7 +355,7 @@ class WiCERCompiler(BaseCompiler):
         if evaluated:
             if unevaluated:
                 logger.warning(
-                    "WiCER: evaluation partly unavailable — %d of %d probe(s) judged",
+                    "WiCER: evaluation partly unavailable - %d of %d probe(s) judged",
                     len(evaluated),
                     len(probes),
                 )
@@ -730,7 +366,7 @@ class WiCERCompiler(BaseCompiler):
                 failure_kinds=failure_kinds,
             )
 
-        logger.warning("WiCER: evaluation returned no results — no probe was judged")
+        logger.warning("WiCER: evaluation returned no results - no probe was judged")
         return EvalOutcome(
             results=[],
             status=WicerEvalStatus.UNAVAILABLE,
@@ -745,7 +381,7 @@ class WiCERCompiler(BaseCompiler):
         batch is the largest leading run whose prompt plus expected answer
         still finishes inside the ceiling with slack (:func:`fits_within`).
         The per-verdict size is this run's own measured eval answer per
-        judged probe, else the probes' own priced size — a verdict restates
+        judged probe, else the probes' own priced size - a verdict restates
         its probe's question and answer plus a quote, so the probe JSON is
         the measured lower bound of that. The prompt is priced with the
         calibrated density. No fit yet judges everything in one request:
@@ -791,7 +427,7 @@ class WiCERCompiler(BaseCompiler):
         A failed batch is a size signal as well as a model failure: the
         retry covers half the probes, so a validation failure on a long
         structured answer gets a shorter answer to validate. Halves that
-        still fail stay unevaluated — a probe no judge call covered is
+        still fail stay unevaluated - a probe no judge call covered is
         absent from the outcome, never marked wrong.
         """
         judged = self._run_judge(segment, batch, failure_kinds)
@@ -811,8 +447,8 @@ class WiCERCompiler(BaseCompiler):
         """Judge one probe batch, or ``None`` when the judge call failed.
 
         Records the failure's classified kind (``AgentFailureKind``) so the
-        log names what failed — an empty answer, a schema mismatch, a
-        timeout — instead of only that the budget was spent. A successful
+        log names what failed - an empty answer, a schema mismatch, a
+        timeout - instead of only that the budget was spent. A successful
         call teaches the per-verdict answer size the next batch is sized
         from, measured off the shared tracker (a fit, not a second counter).
         """
@@ -874,7 +510,7 @@ class WiCERCompiler(BaseCompiler):
             return []
 
         if not self._has_llm:
-            logger.debug("WiCER has no LLM client — skipping diagnosis")
+            logger.debug("WiCER has no LLM client - skipping diagnosis")
             return [f.get("expected_answer", "") for f in failures if f.get("expected_answer")]
 
         try:
@@ -938,4 +574,4 @@ def _prompt_identity(templates: tuple[str, ...]) -> str:
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
-__all__ = ["WiCERCompiler"]
+__all__ = ["EvalOutcome", "RefinementProbeLoop", "WicerEvalStatus"]

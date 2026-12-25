@@ -248,21 +248,10 @@ search_snippet_chars = 300 # max chars of a search-result snippet (RAG / RRF / h
 # ── Compile settings ────────────────────────────────────────────────────
 
 [compile]
-# Compiler backend: graph (heading-based extraction) is the normal compile path.
-# It wraps the TwoPhaseCompiler, which runs bibliographic reference extraction
-# as a pre-pass before the main extraction phase.
-# "wicer" is the EXPERIMENTAL whole-corpus compile-evaluate-refine backend
-# (benchmark-only): it is refused unless experimental_wicer_whole_corpus is
-# set below, because a new pin set changes the generation conversation id and
-# invalidates every finished transcript. Use 'kompend refine' for targeted
-# refinement of selected pages/concepts/sources instead.
-compiler = "graph"  # wicer
-
-# Experimental consent for the whole-corpus WiCER backend (false by default):
-# 'compiler = "wicer"' is only honored when this is true. Kept for
-# paper-compatible benchmarks; targeted refinement ('kompend refine') is the
-# supported path and needs no flag.
-# experimental_wicer_whole_corpus = false
+# TwoPhaseCompiler (heading-based extraction) is the compile backend; it runs
+# the bibliographic reference extraction pre-pass when reference_extraction
+# is enabled. Targeted refinement of selected pages/concepts/sources lives in
+# 'kompend refine'.
 
 # Image handling: file (extract to disk) | base64 (inline) | none (skip images)
 image_mode = "file"  # base64 | none
@@ -394,12 +383,6 @@ respect_gitignore = true
 
 [compile.budget]
 # Structural controls (not token budgets)
-# WiCER refinement rounds: 0 = run until the loop converges (no probes, no
-# new facts, all probes pass) or the wall-clock budget below is spent.
-# A positive value is an explicit user-set limit.
-wicer_max_iterations = 0
-# WiCER wall-clock budget (seconds) — a timeout-class stop, not a size cap.
-wicer_max_seconds = 1800
 # 'kompend refine' (targeted refinement) rounds. The default of 1 keeps a
 # refinement a single gated candidate: probes, evaluation, diagnosis and
 # regeneration of the affected units only, accepted on strict improvement.
@@ -423,27 +406,11 @@ entity_min_sources_by_type = {}
 chunk_size_min = 2048          # floor: prevents useless tiny chunks
 chunk_size_max = 131072        # ceiling: safety rail for models claiming 1M+ context
 
-# Node summarization (hierarchical chunk tree internal nodes)
-# Characters per payload window. 0 (default) derives a window-sized payload
-# from the configured model's input budget; set a positive override only when
-# a model handles long summarizer prompts poorly. Each window costs one call;
-# content is never dropped.
-summary_window_chars = 0
-summary_skip_single_child = true
-# Max chunks before switching from two_level to multi_resolution strategy
-summary_chunk_threshold = 10
-# LLM requests budgeted per node in an agentic summarizer session
-# (one next_node() turn + one summarize_node() turn). Raise for models that
-# need extra turns before they reach a tool call.
-summary_requests_per_node = 2
 # LLM requests budgeted per tag group in one agentic distill session
 # (one get_group() turn + one save_page() turn + one turn of slack). Raise for
 # models that spend turns on prose or notebook tools. The session's configured
 # tool/output retry budgets are added on top of this factor.
 distill_requests_per_group = 3
-# Agentic summarizer sessions: nodes per session, and how many extra attempts
-# a session that records nothing gets before its nodes are left unsummarized.
-# Smaller batches bound the blast radius of a model that stops calling tools.
 # Concepts one agentic generation segment owns. Each pass re-sends the
 # segment content, so a segment that owns a whole document's concept list
 # pays one full prefill per batch of pages.
@@ -462,25 +429,6 @@ generation_research_share = 0.7
 # message, so a model batching several windows creates a message compaction
 # cannot shrink below the window. 1 keeps a turn at one window.
 generation_research_calls_per_turn = 1
-summary_session_batch_size = 20
-summary_session_stall_retries = 1
-# Consecutive successful sessions that restore one step of a batch limit a
-# provider refusal halved. 0 keeps the halved limit for the rest of the tree.
-summary_recovery_sessions = 3
-# Traversal planning for the chunk-tree summarizer: "off" summarizes the
-# whole tree; "auto" plans one level at a time with the decision model,
-# skipping branches the task does not need.
-summary_traversal = "off"  # off, auto
-# Most children one planned level may expand; most summarizer windows one
-# planned tree may spend. A plan that spends past the remaining budget is
-# sent back. Trees below summary_traversal_min_nodes skip planning — the
-# planner is pure overhead on a tree that summarizes in one pass anyway.
-summary_traversal_max_nodes = 200
-summary_traversal_max_windows = 2000
-summary_traversal_min_nodes = 50
-# Decision model override for traversal planning; falls back to
-# decision.model when unset.
-# summary_traversal_model = "${KOMP_BUDGET_SUMMARY_TRAVERSAL_MODEL}"
 
 # Capture / write-page synthesis: characters served per source window.
 # A longer source is read in several windows — it is never shortened.

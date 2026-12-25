@@ -34,7 +34,6 @@ from kompend.core.config._core import (
 from kompend.core.config.engine._check import check_config_file
 from kompend.core.config.engine._schema import REMOVED_KEYS
 from kompend.core.config.generate import enum_choices, extract_toml_keys, generate_scaffold_config, get_default_keys
-from kompend.core.config.models.root import DEFAULTS
 from kompend.core.env import EnvVar
 from kompend.core.keys import PATHS_WIKI_DIR
 from kompend.core.paths import KOMP_DIR
@@ -222,35 +221,31 @@ class TestEnvVars:
 
 
 class TestRefinementConfig:
-    """knox-yedl.1: targeted-refinement budgets + the experimental WiCER consent flag."""
+    """knox-yedl.1: targeted-refinement budgets (the whole-corpus WiCER keys are gone)."""
 
     def test_defaults(self) -> None:
         config = KompendConfig()
         assert config.compile.budget.refine_max_iterations == 1
         assert config.compile.budget.refine_max_seconds == 1800
-        assert config.compile.experimental_wicer_whole_corpus is False
 
     def test_project_config_overrides(self, tmp_path: Any, monkeypatch: Any) -> None:
         (tmp_path / "kompend.toml").write_text(
-            "[compile]\nexperimental_wicer_whole_corpus = true\n\n[compile.budget]\nrefine_max_iterations = 3\nrefine_max_seconds = 60\n",
+            "[compile.budget]\nrefine_max_iterations = 3\nrefine_max_seconds = 60\n",
             encoding="utf-8",
         )
         monkeypatch.chdir(tmp_path)
         cfg = resolve_config(base_dir=tmp_path)
-        assert cfg.get("compile.experimental_wicer_whole_corpus") is True
         assert cfg.get("compile.budget.refine_max_iterations") == 3
         assert cfg.get("compile.budget.refine_max_seconds") == 60
 
     def test_env_overrides(self, monkeypatch: Any) -> None:
         monkeypatch.setenv("KOMP_BUDGET_REFINE_MAX_ITERATIONS", "2")
-        monkeypatch.setenv("KOMP_EXPERIMENTAL_WICER_WHOLE_CORPUS", "true")
         result = read_env_vars()
         assert result["compile"]["budget"]["refine_max_iterations"] == 2
-        assert result["compile"]["experimental_wicer_whole_corpus"] is True
 
     def test_from_resolved_carries_the_refinement_keys(self, tmp_path: Any, monkeypatch: Any) -> None:
         (tmp_path / "kompend.toml").write_text(
-            "[compile]\nexperimental_wicer_whole_corpus = true\n\n[compile.budget]\nrefine_max_iterations = 2\n",
+            "[compile.budget]\nrefine_max_iterations = 2\n",
             encoding="utf-8",
         )
         monkeypatch.chdir(tmp_path)
@@ -259,7 +254,6 @@ class TestRefinementConfig:
         monkeypatch.setenv(EnvVar.LLM_DEFAULT_MODEL.value, "ollama/gpt-oss:20b")
         cfg = resolve_config(base_dir=tmp_path)
         config = PipelineConfig.from_resolved(cfg, source_dir=tmp_path / "sources", output_dir=tmp_path / "wiki", input_files=None)
-        assert config.experimental_wicer_whole_corpus is True
         assert config.budget.refine_max_iterations == 2
 
 
@@ -478,17 +472,6 @@ class TestResolveConfig:
         monkeypatch.delenv("KOMP_LLM_MEMORY_STORE", raising=False)
         monkeypatch.setenv("KOMP_LLM_MEMORY_STORE", "session")
         assert resolve_config().get("compile.llm.memory_store") == "session"
-
-    def test_summary_window_chars_is_configurable(self, tmp_path: Any, monkeypatch: Any) -> None:
-        """The agentic payload window is a config value, not a hardcoded constant."""
-        monkeypatch.chdir(tmp_path)
-        assert resolve_config().get("compile.budget.summary_window_chars") == 0
-
-        monkeypatch.setenv("KOMP_BUDGET_SUMMARY_WINDOW_CHARS", "6000")
-        assert resolve_config().get("compile.budget.summary_window_chars") == 6000
-
-        (tmp_path / "kompend.toml").write_text("[compile.budget]\nsummary_window_chars = 4000\n")
-        assert resolve_config().get("compile.budget.summary_window_chars") == 4000
 
     def test_extraction_granularity_is_configurable(self, tmp_path: Any, monkeypatch: Any) -> None:
         """Aspect vs topic is a config value, and it changes the extraction key."""
@@ -911,7 +894,33 @@ class TestRemovedConfigKeys:
             assert any(key in message for message in messages), key
         assert not hasattr(model.compile.budget, "min_concept_sources")
         assert not hasattr(model.compile.budget, "max_concept_pages")
+
+    def test_removed_compiler_and_wicer_keys_are_stripped_with_a_warning(self, tmp_path: Any, monkeypatch: Any, caplog: pytest.LogCaptureFixture) -> None:
+        """knox-m83i.4: compiler selection and the whole-corpus WiCER budgets are
+        gone - old vault configs carrying them are stripped with a warning.
+        """
+        config_file = tmp_path / "kompend.toml"
+        config_file.write_text(
+            '[compile]\ncompiler = "graph"\nexperimental_wicer_whole_corpus = true\n\n[compile.budget]\nwicer_max_iterations = 3\nwicer_max_seconds = 1800\n',
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        with caplog.at_level("WARNING"):
+            cfg = resolve_config()
+            model = cfg.kompend
+
+        messages = [r.getMessage() for r in caplog.records]
+        for key in ("compile.compiler", "compile.experimental_wicer_whole_corpus", "compile.budget.wicer_max_iterations", "compile.budget.wicer_max_seconds"):
+            assert any(key in message for message in messages), key
+        assert not hasattr(model.compile, "compiler")
+        assert not hasattr(model.compile, "experimental_wicer_whole_corpus")
+        assert not hasattr(model.compile.budget, "wicer_max_iterations")
+        assert not hasattr(model.compile.budget, "wicer_max_seconds")
         assert {"min_concept_sources", "max_concept_pages"} <= set(REMOVED_KEYS["compile.budget"])
+        assert {"summary_window_chars", "summary_traversal", "summary_session_batch_size"} <= set(REMOVED_KEYS["compile.budget"])
+        assert not hasattr(model.compile.budget, "summary_window_chars")
+        assert not hasattr(model.compile.budget, "summary_traversal")
 
     def test_display_value_reaches_the_consumer(self, tmp_path: Any, monkeypatch: Any) -> None:
         """A user-set display value must be the value the consumer sees.
@@ -1265,12 +1274,11 @@ class TestGenerateScaffoldConfig:
         """The scaffold carries work-shaping budgets, never response ceilings."""
         data = tomllib.loads(generate_scaffold_config())
         budget = data["compile"]["budget"]
-        assert budget["summary_window_chars"] == 0
+        assert "chunk_size_max" in budget
         assert not [key for key in budget if key.endswith("_output_max")]
 
     def test_annotates_enum_values_with_remaining_domain(self) -> None:
         text = generate_scaffold_config()
-        assert 'compiler = "graph"  # wicer' in text
         assert 'data_format = "json"  # toon, ison, text' in text
         assert 'annotations = "inline"  # off, asset' in text
 
@@ -1283,7 +1291,7 @@ class TestGenerateScaffoldConfig:
 
     def test_enum_annotation_keeps_toml_valid(self) -> None:
         data = tomllib.loads(generate_scaffold_config())
-        assert data["compile"]["compiler"] == "graph"
+        assert data["compile"]["image_mode"] == "file"
 
     def test_enum_choices_keys_are_valid_config_keys(self) -> None:
         known = get_default_keys()
@@ -1402,78 +1410,6 @@ class TestContextualSearchRemoved:
             cfg = resolve_config()
         assert not hasattr(cfg.kompend.search, "contextual")
         assert any("search.contextual" in r.getMessage() for r in caplog.records)
-
-
-class TestSummaryTraversal:
-    """knox-u84v.3: traversal-planning knobs under ``compile.budget``."""
-
-    def test_defaults(self) -> None:
-        budget = KompendConfig().compile.budget
-
-        assert budget.summary_traversal == "off"
-        assert budget.summary_traversal_max_nodes == 200
-        assert budget.summary_traversal_max_windows == 2000
-        assert budget.summary_traversal_min_nodes == 50
-        assert budget.summary_traversal_model is None
-
-    def test_defaults_in_defaults_dump(self) -> None:
-        assert DEFAULTS["compile"]["budget"]["summary_traversal"] == "off"
-        assert DEFAULTS["compile"]["budget"]["summary_traversal_max_nodes"] == 200
-        assert DEFAULTS["compile"]["budget"]["summary_traversal_max_windows"] == 2000
-        assert DEFAULTS["compile"]["budget"]["summary_traversal_min_nodes"] == 50
-        assert DEFAULTS["compile"]["budget"]["summary_traversal_model"] is None
-
-    def test_example_covers_the_new_keys(self) -> None:
-        text = (_PROJECT_ROOT / "kompend.toml.example").read_text(encoding="utf-8")
-        example_keys = extract_toml_keys(text)
-
-        assert "compile.budget.summary_traversal" in example_keys
-        assert "compile.budget.summary_traversal_max_nodes" in example_keys
-        assert "compile.budget.summary_traversal_max_windows" in example_keys
-        assert "compile.budget.summary_traversal_min_nodes" in example_keys
-        assert "compile.budget.summary_traversal_model" in example_keys
-
-    def test_mode_env(self, monkeypatch: Any) -> None:
-        monkeypatch.setenv("KOMP_BUDGET_SUMMARY_TRAVERSAL", "auto")
-        result = read_env_vars()
-
-        assert result["compile"]["budget"]["summary_traversal"] == "auto"
-
-    def test_max_nodes_env(self, monkeypatch: Any) -> None:
-        monkeypatch.setenv("KOMP_BUDGET_SUMMARY_TRAVERSAL_MAX_NODES", "40")
-        result = read_env_vars()
-
-        assert result["compile"]["budget"]["summary_traversal_max_nodes"] == 40
-
-    def test_max_windows_env(self, monkeypatch: Any) -> None:
-        monkeypatch.setenv("KOMP_BUDGET_SUMMARY_TRAVERSAL_MAX_WINDOWS", "60")
-        result = read_env_vars()
-
-        assert result["compile"]["budget"]["summary_traversal_max_windows"] == 60
-
-    def test_min_nodes_env(self, monkeypatch: Any) -> None:
-        monkeypatch.setenv("KOMP_BUDGET_SUMMARY_TRAVERSAL_MIN_NODES", "10")
-        result = read_env_vars()
-
-        assert result["compile"]["budget"]["summary_traversal_min_nodes"] == 10
-
-    def test_model_env(self, monkeypatch: Any) -> None:
-        monkeypatch.setenv("KOMP_BUDGET_SUMMARY_TRAVERSAL_MODEL", "openai/gpt-4o")
-        result = read_env_vars()
-
-        assert result["compile"]["budget"]["summary_traversal_model"] == "openai/gpt-4o"
-
-    def test_mode_rejects_unknown_values(self) -> None:
-        with pytest.raises(ValidationError):
-            BudgetConfig.model_validate({"summary_traversal": "sometimes"})
-
-    def test_budgets_reject_zero(self) -> None:
-        with pytest.raises(ValidationError):
-            BudgetConfig.model_validate({"summary_traversal_max_nodes": 0})
-        with pytest.raises(ValidationError):
-            BudgetConfig.model_validate({"summary_traversal_max_windows": 0})
-        with pytest.raises(ValidationError):
-            BudgetConfig.model_validate({"summary_traversal_min_nodes": 0})
 
 
 class TestConceptMergeConfig:

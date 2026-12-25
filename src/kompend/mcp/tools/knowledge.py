@@ -24,7 +24,7 @@ from kompend.core.config import (
 from kompend.core.models import MetadataField, WikiField, load_cached_wiki
 from kompend.core.models.attachments import AttachmentManifest
 from kompend.core.paths import vault_paths
-from kompend.core.pipeline.config import Compiler, ImageMode, OutputConfig, OutputFormat, PipelineConfig
+from kompend.core.pipeline.config import ImageMode, OutputConfig, OutputFormat, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.core.pipeline.stages.compile import save_compiled_wiki
 from kompend.core.pipeline.stages.factory import build_two_phase_compiler
@@ -76,27 +76,12 @@ def compile_wiki(
     output_format: str = "markdown",
     image_mode: str = "file",
     urls: list[str] | None = None,
-    compiler: str = "graph",
     vlm_model: str = "",
 ) -> dict[str, Any]:
-    """Compile sources into a knowledge wiki.
-
-    Parameters
-    ----------
-    compiler:
-        Compiler backend: ``"graph"`` (default) or ``"wicer"``.
-    """
+    """Compile sources into a knowledge wiki."""
     source_dir = Path(sources_dir)
     if not source_dir.exists():
         return {"status": ToolStatus.ERROR, "message": f"Sources directory not found: {sources_dir}"}
-
-    try:
-        compiler_enum = Compiler(compiler)
-    except ValueError:
-        return {
-            "status": ToolStatus.ERROR,
-            "message": f"Unknown compiler: {compiler!r}. Use graph or wicer.",
-        }
 
     try:
         format_enum = OutputFormat(output_format)
@@ -119,7 +104,6 @@ def compile_wiki(
         online_sources=urls or [],
         output=OutputConfig(format=format_enum),
         image_mode=image_mode_enum,
-        compiler=compiler_enum,
     )
 
     pipeline = build_pipeline(config)

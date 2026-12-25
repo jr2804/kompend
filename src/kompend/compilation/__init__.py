@@ -15,6 +15,6 @@ __getattr__, __dir__, __all__ = lazy.attach(
             "RefinementTargets",
             "TargetedRefiner",
         ],
-        "wicer": ["WiCERCompiler"],
+        "refinement_probe": ["EvalOutcome", "RefinementProbeLoop", "WicerEvalStatus"],
     },
 )

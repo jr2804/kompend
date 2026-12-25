@@ -19,7 +19,6 @@ from kompend.agents.agentic_harness import AgenticHarness
 from kompend.agents.base.context import UsageGauge
 from kompend.agents.distill import make_distill_agent
 from kompend.agents.remediate import make_remediation_agent
-from kompend.agents.summarizer import make_summarizer_agent
 from kompend.agents.vault_memory import DirectoryMemoryStore
 from kompend.agents.verification import make_verification_agent
 from kompend.core.config._configs import LLMConfig, LlmMemoryStore
@@ -85,30 +84,21 @@ class TestConversationSearchWindow:
         assert "Shorten the query" in answer
 
 
-class TestSummarizerAgentHasNoMemory:
-    def test_summarizer_agent_has_no_memory_capability(self) -> None:
-        agent = make_summarizer_agent(
-            "ollama/noop",
-            context_window=8192,
-        )
-        assert not any(cap.__class__.__name__ == "Memory" for cap in agent.extra_capabilities)
-
-
 class TestAgentMemoryConfig:
     """``compile.llm.agent_memory`` turns the notebook on for multi-output stages.
 
     The notebook is owned by one agent instance, so it only helps a stage where
-    a single instance handles many outputs (summarisation, verification,
-    remediation, distillation).
+    a single instance handles many outputs (verification, remediation,
+    distillation).
     """
 
     def test_config_default_offers_the_notebook(self) -> None:
-        agent = make_summarizer_agent("ollama/noop", context_window=8192, llm=LLMConfig())
+        agent = make_verification_agent(model_string="ollama/noop", context_window=8192, llm=LLMConfig())
         assert any(cap.__class__.__name__ == "Memory" for cap in agent.extra_capabilities)
 
     def test_config_off_keeps_the_notebook_off(self) -> None:
-        agent = make_summarizer_agent(
-            "ollama/noop",
+        agent = make_verification_agent(
+            model_string="ollama/noop",
             context_window=8192,
             llm=LLMConfig(agent_memory=False),
         )
@@ -133,7 +123,7 @@ class TestContextUsageWindow:
                 super().__init__(**kwargs)
 
         monkeypatch.setattr(base_module, "ReportContextUsage", _RecorderReportContextUsage)
-        agent = make_summarizer_agent("ollama/noop", context_window=32768, llm=LLMConfig())
+        agent = make_verification_agent(model_string="ollama/noop", context_window=32768, llm=LLMConfig())
         agent.usage_tracker = UsageTracker()
 
         agent._build_agent()  # noqa: SLF001
@@ -178,8 +168,8 @@ class TestVaultMemoryStore:
         assert memory.store is store
 
     def test_vault_store_only_with_vault_config(self, tmp_path: Any) -> None:
-        agent = make_summarizer_agent(
-            "ollama/noop",
+        agent = make_verification_agent(
+            model_string="ollama/noop",
             context_window=8192,
             llm=LLMConfig(agent_memory=True, memory_store=LlmMemoryStore.SESSION),
             memory_dir=tmp_path,
@@ -188,8 +178,8 @@ class TestVaultMemoryStore:
         assert isinstance(memory.store, InMemoryMemoryStore)
 
     def test_vault_config_builds_the_vault_store(self, tmp_path: Any) -> None:
-        agent = make_summarizer_agent(
-            "ollama/noop",
+        agent = make_verification_agent(
+            model_string="ollama/noop",
             context_window=8192,
             llm=LLMConfig(agent_memory=True, memory_store=LlmMemoryStore.VAULT),
             memory_dir=tmp_path,
@@ -199,8 +189,8 @@ class TestVaultMemoryStore:
         assert memory.store.directory == tmp_path
 
     def test_store_requires_memory_enabled(self, tmp_path: Any) -> None:
-        agent = make_summarizer_agent(
-            "ollama/noop",
+        agent = make_verification_agent(
+            model_string="ollama/noop",
             context_window=8192,
             llm=LLMConfig(agent_memory=False, memory_store=LlmMemoryStore.VAULT),
             memory_dir=tmp_path,

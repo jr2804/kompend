@@ -230,40 +230,7 @@ def parse_and_chunk(
         elif mode is AttachmentMode.INDEX_ONLY:
             pipeline.attachment_stubs = _attachment_stub_nodes(pipeline, ledger)
 
-    _summarize_trees(pipeline, trees)
-
     return trees
-
-
-def _summarize_trees(pipeline: PipelineRuntime, trees: list[ChunkTree]) -> None:
-    """Summarize trees while reporting progress in meaningful node units."""
-    summarizer = pipeline.summarizer
-    if summarizer is None:
-        return
-    work = [summarizer.progress_units(tree) for tree in trees]
-    total = sum(work)
-    pipeline.emit("summary", 0, total, ProgressDetail.STARTING)
-    completed = 0
-    try:
-        for tree, units in zip(trees, work, strict=True):
-            base = completed
-
-            def report(current: int, tree_total: int, detail: str, *, offset: int = base) -> None:
-                pipeline.emit("summary", offset + min(current, tree_total), total, detail)
-
-            summarizer.on_progress = report
-            summarizer.summarize(tree)
-            completed += units
-            pipeline.emit("summary", completed, total, tree_label(tree))
-    finally:
-        summarizer.on_progress = None
-    pipeline.emit("summary", total, total, ProgressDetail.DONE)
-
-
-def tree_label(tree: ChunkTree) -> str:
-    """Short label identifying a tree in progress output."""
-    source = tree.source_file
-    return source.name if source is not None else tree.root_id
 
 
 def _context_bound_call(fn: Callable[..., list[ChunkTree]], *args: Any) -> Callable[[], list[ChunkTree]]:
@@ -305,9 +272,9 @@ def _attachment_stub_nodes(pipeline: PipelineRuntime, ledger: StageLedger) -> li
     Each ingestible attachment becomes one raw stub page — title, the
     parsed text (or the VLM caption for an image), and the same
     ``source_asset`` metadata the full path stamps. No chunker, no
-    summarizer, no resolver: the stub travels straight to the compile
-    tier, which appends it to the wiki so the existing embed gate and
-    staleness rules treat it like any other node.
+    resolver: the stub travels straight to the compile tier, which appends
+    it to the wiki so the existing embed gate and staleness rules treat it
+    like any other node.
     """
     vp = VaultPaths(pipeline.base_directory)
     manifest = AttachmentManifest(vp.attachments_manifest_file)

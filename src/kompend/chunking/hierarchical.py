@@ -15,7 +15,6 @@ Strategy:
 
 from __future__ import annotations
 
-import math
 from importlib import import_module
 from typing import Any, Final
 
@@ -24,7 +23,6 @@ from kompend.chunking.extractors import extract_structured
 from kompend.core.models import (
     Chunk,
     ChunkNode,
-    ChunkStrategy,
     ChunkTree,
     DocumentElement,
     ElementType,
@@ -40,7 +38,7 @@ from kompend.llm.context_window import ContextWindow
 #: Chunking rule identity for the chunk cache. Bump it whenever the tree a
 #: given (source, chunk_effective_max) produces changes shape - a stale tree
 #: would otherwise be served against a rule that no longer exists.
-CHUNKER_RULE: Final[str] = "hierarchical/3-density-floor"
+CHUNKER_RULE: Final[str] = "hierarchical/4-leaf-only-tree"
 
 _DEFAULT_RESERVE_TOKENS: Final[int] = 8192
 
@@ -62,7 +60,6 @@ class HierarchicalChunker:
         context_window: ContextWindow | None = None,
         chunk_size_min: int = 2048,
         chunk_size_max: int = 131072,
-        summary_chunk_threshold: int = 10,
         **kwargs: Any,
     ) -> None:
         self.max_tokens = max_tokens
@@ -81,7 +78,6 @@ class HierarchicalChunker:
             msg = "Either context_window or max_tokens must be provided"
             raise ValueError(msg)
         self.tokenizer_name = tokenizer_name
-        self._summary_chunk_threshold = summary_chunk_threshold
 
     def chunk(self, document: ParsedDocument) -> ChunkTree:
         """Build a hierarchical chunk tree from *document*."""
@@ -90,21 +86,6 @@ class HierarchicalChunker:
 
         builder = _TreeBuilder(self, document)
         return builder.build()
-
-    def _choose_strategy(self, total_tokens: int) -> ChunkStrategy:
-        """Select tree strategy based on document size vs context budget.
-
-        Uses **chunk-count** as the scaling metric: root summary quality
-        degrades with the number of chunks to compress, not total document
-        size.  Threshold derived from summary budget (~150t per chunk
-        summary, ~1500t root summary cap → 10 chunks max for two_level).
-        """
-        if total_tokens <= self._effective_max:
-            return ChunkStrategy.SINGLE_PASS
-        num_chunks = math.ceil(total_tokens / self._effective_max)
-        if num_chunks <= self._summary_chunk_threshold:
-            return ChunkStrategy.TWO_LEVEL
-        return ChunkStrategy.MULTI_RESOLUTION
 
     def _split_text(self, text: str) -> list[str]:
         """Split *text* into pieces that fit the effective token budget."""
@@ -140,7 +121,6 @@ class HierarchicalChunker:
             root_id=root_id,
             nodes={root_id: ChunkNode(id=root_id, depth=0)},
             source_file=document.source_file,
-            strategy=ChunkStrategy.SINGLE_PASS,
         )
 
 
@@ -183,14 +163,12 @@ class _TreeBuilder:
                 self._text_buffer.append((idx, str(el.content)))
 
         self._flush_text()
-        total = self._compute_subtree_tokens(self._root_id)
-        strategy = self._chunker._choose_strategy(total)
+        self._compute_subtree_tokens(self._root_id)
 
         return ChunkTree(
             root_id=self._root_id,
             nodes=self._nodes,
             source_file=self._doc.source_file,
-            strategy=strategy,
         )
 
     # ── element handlers ────────────────────────────────────────────────

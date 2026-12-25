@@ -52,8 +52,8 @@ content_window_tokens = 16000   # at most 16K tokens of source per request
 
 Nothing is cropped to meet it. The stages size their payload and split what
 does not fit: extraction packs more batches, generation emits more segments,
-the summarizer and WiCER probe in more windows. A smaller value therefore
-means more calls and the same content — not less content.
+WiCER probes in more windows. A smaller value therefore means more calls and
+the same content — not less content.
 
 `context_window_cap` was renamed to `context_window` in both `[compile.llm]`
 and `[providers.<name>]`; a config still setting the old name keeps working
@@ -255,7 +255,7 @@ is **output quality**, which is entirely model-dependent.
 |--------|-------------------|--------------------|
 | Extraction quality | More entity misses, noisier results | Fewer misses, cleaner entities |
 | Concept synthesis | Shallower summaries, simpler prose | Richer synthesis, better cross-referencing |
-| Verification accuracy | Lower precision/recall on WiCER checks | More reliable verification |
+| Verification accuracy | Lower precision/recall on refinement probe checks | More reliable verification |
 | Latency | Fast (local), but many more round-trips | Slper API, but fewer round-trips |
 | Cost | Free (local) or low | Per-token API cost |
 | Privacy | Fully local — data never leaves the machine | Data sent to provider API |
@@ -301,7 +301,7 @@ Consequences worth knowing:
   is dropped.
 - Nothing truncates an answer except the window itself. If a reply is cut off,
   the prompt was too big for the model - shrink the input (smaller
-  `chunk_size_max`, fewer nodes per summarizer session), not the output.
+  `chunk_size_max`, smaller segments), not the output.
 - A run is bounded by three things, and the only knob among them is a
   ceiling. `compile.llm.request_ceiling_s` is the *maximum* one request may
   take; the timeout actually handed to a request is estimated from the
@@ -309,7 +309,7 @@ Consequences worth knowing:
   model that cannot finish stops at the estimate instead of the ceiling. A
   session gets a wall-clock deadline derived from the number of units it has
   to cover, and the multi-turn request budgets of agentic sessions
-  (`budget.summary_requests_per_node`, WiCER's per-batch deadlines) still apply.
+  (WiCER's per-batch deadlines) still apply.
 
 ## Structural Controls
 
@@ -319,41 +319,16 @@ Beyond token budgets, `BudgetConfig` provides content-quality controls:
 |-------|---------|---------|---------|
 | `min_content_length` | `50` | `KOMP_BUDGET_MIN_CONTENT_LENGTH` | Warning threshold for body length (heading-only fragments are dropped, short pages are kept) |
 | `concepts_per_batch` | `8` | `KOMP_BUDGET_CONCEPTS_PER_BATCH` | Concepts extracted per LLM batch |
-| `wicer_max_iterations` | `0` | `KOMP_BUDGET_WICER_MAX_ITERATIONS` | Experimental whole-corpus loop: `0` runs until the loop converges |
-| `wicer_max_seconds` | `1800` | `KOMP_BUDGET_WICER_MAX_SECONDS` | Ceiling on the experimental loop's derived per-pass refinement budget (`0` leaves it unbounded; the blind compile is never charged to it) |
 | `refine_max_iterations` | `1` | `KOMP_BUDGET_REFINE_MAX_ITERATIONS` | `kompend refine` rounds — each round is one gated candidate |
 | `refine_max_seconds` | `1800` | `KOMP_BUDGET_REFINE_MAX_SECONDS` | `kompend refine` wall-clock budget (`0` unbounded) |
-
-### Traversal planning
-
-Big trees are mostly scaffolding around the branches the task needs. The
-traversal planner (`summarizer_traversal` and friends — defaults live in
-`kompend.toml.example`, not here) asks the decision model per tree level
-which branches to expand, summarize with a focus, or skip, and the
-summarizer then works the planned set only. See
-[Summarization Traversal](../architecture/summarization-traversal.md) for
-the passes, the cost model, and the invariants.
-
-Set `summary_traversal = "auto"` when a vault holds long documents whose
-summaries serve one task: the planner prunes task-irrelevant subtrees
-before the worker calls run, and the plan is cached per task statement so
-recompiles reuse it. Keep `"off"` (the default) when summaries must serve
-unknown future questions — a task-conditioned summary spends less but sees
-less. Switching the mode never invalidates the off-path summary cache, and
-turning it back off restores today's path byte-for-byte.
 
 ## No Silent Exclusions
 
 A budget never decides what gets compiled. It only decides how many calls a
 piece of work needs:
 
-- **Content is windowed, never truncated.** Node summaries split long
-  content into several calls (`summary_max_content_chars`). The agentic
-  summarizer derives `summary_window_chars = 0` from the active model's
-  input budget, so one window fills one safe request; a positive value remains
-  an explicit per-vault override. Each summarize window costs one call,
-  reference sections are split per source
-  window, and the write-page synthesis reads a source in windows of
+- **Content is windowed, never truncated.** Reference sections are split per
+  source window, and the write-page synthesis reads a source in windows of
   `capture_source_char_max` (the agent pages through it with the offset the
   reply names) — the tail always reaches the model, the cost is extra LLM
   calls.
@@ -370,9 +345,8 @@ or a faster model — never a smaller exclusion.
 
 ## Conversation Compaction
 
-Multi-turn and multi-batch agents (extraction, the agentic summarizer,
-generation, reference resolution) thread one `message_history` across their
-units. When that history approaches the window, kompend folds it instead of
+Multi-turn and multi-batch agents (extraction, generation, reference
+resolution) thread one `message_history` across their units. When that history approaches the window, kompend folds it instead of
 failing the run — and instead of cropping anything the model still needs.
 
 `compile.context_manager` picks the shape:
@@ -565,7 +539,7 @@ flowchart TD
     end
 
     subgraph "Tier 5: Output + Lint"
-        COMPILE --> OUT[Markdown rendering<br/>+ rumdl lint<br/>+ WiCER verification]
+        COMPILE --> OUT[Markdown rendering<br/>+ rumdl lint<br/>+ verification]
     end
 
     style P1 fill:#4a9,stroke:#333
@@ -581,7 +555,7 @@ flowchart TD
 | 2 — Chunking | No | — | Token-based splitting, no model involvement |
 | 3 — Resolution | Yes | **Capable model** | Entity extraction and cross-referencing require reasoning |
 | 4 — Compilation | Yes | **Strongest model** | Concept synthesis and overview generation are quality-critical |
-| 5 — Output + Lint | Yes (lint/WiCER) | **Capable model** | Verification and quality checks need judgment |
+| 5 — Output + Lint | Yes (lint/verification) | **Capable model** | Verification and quality checks need judgment |
 
 > **Practical tip:** The compilation tier (Tier 4) benefits most from model
 > quality. If budget is limited, use a cheaper model for Tier 3 (resolution)

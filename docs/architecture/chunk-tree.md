@@ -26,7 +26,6 @@ class ChunkNode:
     heading_chain: tuple[str, ...] = field(default_factory=tuple)
     chunk: Chunk | None = None  # leaf prose content
     structured: StructuredData | None = None  # leaf table/equation/figure
-    summary: str = ""  # internal node summary (LLM-generated)
     token_count: int = 0
 
 
@@ -35,14 +34,13 @@ class ChunkTree:
     root_id: str
     nodes: dict[str, ChunkNode]
     source_file: Path | None = None
-    strategy: ChunkStrategy = SINGLE_PASS
 ```
 
 ### Node types
 
 - **Root node** — single root per document, depth 0, no heading path
-- **Internal nodes** — represent heading sections, carry `summary` (LLM-generated
-  from children), have `children_ids`
+- **Internal nodes** — represent heading sections, have `children_ids`; they
+  carry no content of their own
 - **Leaf prose nodes** — carry `chunk` (text content), no `structured`
 - **Leaf structured nodes** — carry `structured` (StructuredTable/Equation/Figure),
   also have `chunk` (text representation for backward compat)
@@ -78,21 +76,14 @@ class StructuredFigure:
     description: str = ""
 ```
 
-## Scaling Matrix
+## Tree Shape
 
-The adaptive strategy is selected by the (doc_size, context_window) pair. The
-true metric is **chunk count** — how many chunks fit in the CW-sized pieces
-of the document — not a raw multiplier on CW:
-
-| Chunks needed | Strategy | Cost |
-|-------------:|----------|------|
-| 1 (doc fits in CW) | `single_pass` | No summaries. Trivial root + leaves. |
-| 2–10 | `two_level` | Root summary from section children. |
-| >10 | `multi_resolution` | Full-depth tree, all internal nodes summarized. |
-
-Chunk count = `ceil(doc_tokens / effective_max)`. The 10-chunk ceiling is
-derived from summary budget: ~150 tokens per chunk summary, ~1500 tokens
-root summary cap → 1500/150 = 10. Configurable.
+The chunker builds the same heading-mirroring tree for every document; its
+size budget comes from the model's context window (`chunk_size_min` /
+`chunk_size_max`). Leaves carry content (prose `chunk` or `structured`);
+internal nodes have no content of their own and only group their children.
+Extraction input is built from the leaves: each leaf's full text under its
+heading path (see `build_tree_texts`).
 
 ## Multi-Pass Processing (future design)
 
@@ -102,7 +93,7 @@ expansions.
 
 | Pass | Purpose | Status |
 |------|---------|--------|
-| 1. Structure | Build TOC + per-section summaries | ✅ implemented (NodeSummarizer) |
+| 1. Structure | Build TOC + heading tree | ✅ implemented (ChunkTree) |
 | 2. Entity registry | Extract terms, definitions, key concepts | ✅ implemented (EntityRegistry) |
 | 3. Deep extraction | Per-section structured analysis | 🔲 future |
 | 4. Cross-reference | Resolve refs, detect inconsistencies | ✅ implemented (CrossReferenceChecker) |
@@ -116,8 +107,8 @@ exhaustively checked outside its context.
 
 The ChunkTree enables three retrieval modes:
 
-- **Zoom-in** — summary hit → expand to correct leaf nodes
-- **Zoom-out** — many leaf hits → collapse to section summaries
+- **Zoom-in** — section hit → expand to the correct leaf nodes
+- **Zoom-out** — many leaf hits → collapse to their section nodes
 - **Targeted** — table/equation query → direct structured lookup, no prose retrieval
 
 The ContextBudgetManager ensures retrieval never exceeds available context
@@ -129,7 +120,7 @@ tokens, scaling depth based on the query and available budget.
 |-------|-------|----------------|
 | 0 | kompend-evmg | ChunkNode, ChunkTree, StructuredData data structures |
 | 1 | kompend-ctwe | HierarchicalChunker replacing HybridChunker |
-| 2 | kompend-hhf5 | Structured extractors + NodeSummarizer |
+| 2 | kompend-hhf5 | Structured extractors |
 | 3 | kompend-rves | EntityRegistry + CrossReferenceChecker |
 | 4 | kompend-96qo | ContextBudgetManager + AdaptiveRetriever |
 | 5 | kompend-ne47 | Multi-resolution compilation from ChunkTree |

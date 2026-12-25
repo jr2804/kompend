@@ -24,7 +24,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from kompend.core.keys import (
-    COMPILE_COMPILER,
     COMPILE_LLM_DEFAULT_MODEL,
     COMPILE_LLM_FALLBACK_CHAIN,
 )
@@ -59,7 +58,6 @@ class LintConfigSnapshot(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
-    compiler: str | None = Field(default=None, alias=COMPILE_COMPILER)
     default_model: str | None = Field(default=None, alias=COMPILE_LLM_DEFAULT_MODEL)
     fallback_chain: list[str] | None = Field(default=None, alias=COMPILE_LLM_FALLBACK_CHAIN)
 
@@ -228,7 +226,6 @@ def report_from_dict(report_dict: Mapping[str, JSONValue] | LintReportPayload) -
 def _build_config_snapshot(cfg: Mapping[str, RawConfigValue]) -> LintConfigSnapshot:
     """Extract the lint-relevant subset of a resolved config."""
     return LintConfigSnapshot(
-        compiler=_config_text(cfg, COMPILE_COMPILER),
         default_model=_config_text(cfg, COMPILE_LLM_DEFAULT_MODEL),
         fallback_chain=_config_text_list(cfg, COMPILE_LLM_FALLBACK_CHAIN),
     )

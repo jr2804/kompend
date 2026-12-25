@@ -28,7 +28,7 @@ This guide covers:
 
 Every agent is declared as an `AgentSpec` — a frozen, data-only definition in
 the agent's module (`SPEC: AgentSpec`) and registered in
-`src/kompend/agents/specs.py`. `all_specs()` returns all 37 definitions,
+`src/kompend/agents/specs.py`. `all_specs()` returns all 33 definitions,
 `get_spec("extraction")` resolves one by name, and `AgentName` is the string
 vocabulary used by the registry and tests.
 
@@ -90,7 +90,7 @@ and when. The inventory below is a map of the definitions, not a wiring claim.
 
 ## Agent inventory
 
-`all_specs()` is the authoritative list; the tables below group the 37
+`all_specs()` is the authoritative list; the tables below group the 33
 definitions by pipeline area. `Output` is the spec's `result_type` and `Deps`
 its `deps_type`.
 
@@ -137,24 +137,10 @@ its `deps_type`.
 | `decision` | `ErrorDecision` | `DecisionDeps` |
 | `adaptation` | `ErrorDecision` | `DecisionDeps` |
 | `figure_relevance` | `FigureRelevanceDecision` | `FigureRelevanceDeps` |
-| `summarizer_traversal` | `TraversalPlan` | `TraversalDeps` |
 
-`query_intent` is listed with the search specs above; all five run only when
+`query_intent` is listed with the search specs above; all of them run only when
 `[decision] enabled = true`. See
 [Decision model](../guides/llm-config.md#decision-model-optional-sidecar).
-`summarizer_traversal` plans one chunk-tree level per call (title, purpose,
-task, outline entries, depth, and node/window/char budgets in; one
-`EXPAND`/`SUMMARIZE`/`SKIP_*` verdict per child out, assembled into the
-`TraversalPlan` in code). Templates live under `decision/`
-(`traversal_plan.md.j2`, `traversal_plan_system.md.j2`); wide levels are
-asked in windows of 64 children. See
-[Summarization Traversal](../architecture/summarization-traversal.md).
-
-### Chunking
-
-| Spec | Output | Deps |
-|------|--------|------|
-| `summarizer` | `str` | `SummarizerDeps` |
 
 ### Output, diagnostics and vision
 

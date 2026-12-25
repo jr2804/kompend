@@ -70,7 +70,7 @@ distillation read and write.
 
 ## The task inventory
 
-The 35 registered specs map onto the pipeline phases. Most tasks exist in
+The 33 registered specs map onto the pipeline phases. Most tasks exist in
 two **execution shapes**: a *single-request* spec — one call, the context
 assembled up front — and a *session* spec (the agentic variant) that runs as
 a harness loop with tools, memory and step persistence. They are different
@@ -84,7 +84,7 @@ pipeline shapes, not quality dials; see
 | Generation & output | `agentic_generation`, `write` (unified: session with tools), `wiki_index`, `agentic_overview` | - |
 | Refinement | `wicer_probe`, `wicer_evaluate`, `wicer_diagnose` (targeted refinement loop) | — |
 | Verification & repair | `remediation` (unified: session with tools), `verification` (unified: session with tools) | - |
-| Summarise & distil | `summarizer`, `distill`, `memory_consolidation` (unified: sessions with tools) | - |
+| Summarise & distil | `distill`, `memory_consolidation` (unified: sessions with tools) | - |
 | Query & retrieval | `query` (unified: session with tools), `query_expansion`, `crag_grade`, `hyde` | - |
 | Decision sidecar | `decision`, `adaptation`, `query_intent`, `figure_relevance`, `decision_probe`, `refinement_gate` | — |
 | Diagnostics & vision | `doctor`, `lint_rule`, `vlm` | — |
@@ -107,7 +107,7 @@ flowchart LR
         R1["wicer_probe · wicer_evaluate · wicer_diagnose<br/>verification · remediation"]
     end
     subgraph SERVE["Serve & decide"]
-        Q1["query · query_expansion · crag_grade · hyde<br/>summarizer · distill"]
+        Q1["query · query_expansion · crag_grade · hyde<br/>distill"]
         D1["decision sidecar<br/>decision · adaptation · query_intent<br/>figure_relevance · decision_probe<br/>refinement_gate"]
     end
 

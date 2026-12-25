@@ -31,7 +31,7 @@ from kompend.core.models import (
     WikiNode,
 )
 from kompend.core.paths import ATTACHMENTS_DIR_NAME, KOMP_DIR, VaultPaths
-from kompend.core.pipeline.config import Compiler, ImageMode, PipelineConfig
+from kompend.core.pipeline.config import ImageMode, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.core.pipeline.stages.resolve import resolve_chunks
 from kompend.output.markdown import MarkdownWriter
@@ -296,6 +296,5 @@ def _make_config(tmp_path: Path) -> PipelineConfig:
         llm=LLMConfig(default_model="ollama/llama3.2", vlm_model="ollama/llama3.2-vision"),
         embedding=EmbeddingConfig(model=""),
         output=OutputConfig(),
-        compiler=Compiler.GRAPH,
         image_mode=ImageMode.FILE,
     )

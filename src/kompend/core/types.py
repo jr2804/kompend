@@ -42,10 +42,6 @@ class ReasonCode(StrEnum):
     JUDGE_DEGRADED = "judge_degraded"
     #: A decision tier had to fall back to the lower tier (e.g. clef down).
     DECISION_FALLBACK = "decision_fallback"
-    #: A summarizer traversal plan was made for a chunk tree (``summarize``
-    #: stage, one row per tree). The full plan JSON goes to the
-    #: ``summarizer_plan`` cache layer, not into the ledger detail.
-    TRAVERSAL = "traversal"
     #: Stored state (parse cache, asset/reference rows, attachment bytes)
     #: failed validation and was treated as a miss.
     CORRUPT_CACHE = "corrupt_cache"
@@ -80,11 +76,6 @@ class ReasonCode(StrEnum):
     #: being overwritten with an empty graph, so lint and gap analysis keep
     #: working over the pages still on disk.
     EMPTY_WIKI = "empty_wiki"
-    #: Nodes of a chunk tree carry no summary: the provider refused the
-    #: payload and no model of ``compile.llm.fallback_chain`` answered it
-    #: either. The ledger detail names the node ids, so the gap is visible
-    #: and a later run can be pointed at exactly those nodes.
-    UNSUMMARIZED_NODES = "unsummarized_nodes"
 
 
 class StageOutcome(StrEnum):
@@ -112,7 +103,5 @@ class StageOutcome(StrEnum):
     TIMEOUT = "timeout"
     #: The stage completed via a fallback path with reduced quality.
     DEGRADED = "degraded"
-    #: A planned subset completed; the rest fell back to the default path
-    #: (e.g. a traversal plan covered some levels while the others
-    #: summarized whole).
+    #: A planned subset completed; the rest fell back to the default path.
     PARTIAL = "partial"

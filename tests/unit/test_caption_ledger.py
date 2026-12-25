@@ -17,7 +17,7 @@ from PIL import Image
 
 from kompend.core.config import EmbeddingConfig, LLMConfig, OutputConfig
 from kompend.core.models import Chunk, ChunkNode, ChunkTree, ElementType, MetadataField
-from kompend.core.pipeline.config import Compiler, ImageMode, PipelineConfig
+from kompend.core.pipeline.config import ImageMode, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.core.pipeline.runtime import PipelineRuntime
 from kompend.core.pipeline.stages.resolve import resolve_chunks
@@ -187,7 +187,6 @@ def _make_config(tmp_path: Path) -> PipelineConfig:
         llm=LLMConfig(default_model="ollama/llama3.2", vlm_model=""),
         embedding=EmbeddingConfig(model=""),
         output=OutputConfig(),
-        compiler=Compiler.GRAPH,
         image_mode=ImageMode.FILE,
     )
 

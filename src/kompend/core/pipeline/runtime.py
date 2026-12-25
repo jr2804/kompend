@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Protocol
 
 from kompend.chunking.hierarchical import HierarchicalChunker
-from kompend.chunking.summarizer import NodeSummarizer
 from kompend.compilation.base import BaseCompiler
 from kompend.core.cache.store import CacheStore
 from kompend.core.models import ChunkTree, WikiNode
@@ -55,7 +54,6 @@ class PipelineRuntime(Protocol):
     resolver: BaseResolver | None
     compiler: BaseCompiler | None
     output_writer: BaseOutputWriter | None
-    summarizer: NodeSummarizer | None
     downloader: BaseDownloader | None
 
     # ── State & cache ──────────────────────────────────────────────────

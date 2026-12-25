@@ -17,7 +17,7 @@ flowchart TD
     T1[Tier 1<br/>Pre-Processing<br/>parsecraft / downloaders]
     T2[Tier 2<br/>Chunking<br/>Hierarchical ChunkTree]
     T3[Tier 3<br/>Resolution<br/>EntityRegistry + VLMEnricher]
-    T4[Tier 4<br/>Compilation<br/>Graph / TwoPhase (+ experimental WiCER)]
+    T4[Tier 4<br/>Compilation<br/>TwoPhase]
     T5[Tier 5<br/>Output<br/>Markdown / JSON / Typst / MCP]
     CACHE[Cache<br/>.kompend/cache/]
     IDX[Index<br/>FTS + vectors]
@@ -107,7 +107,6 @@ class ChunkNode:
     heading_chain: tuple[str, ...] = field(default_factory=tuple)
     chunk: Chunk | None = None  # leaf prose
     structured: StructuredData | None = None  # leaf table/equation/figure
-    summary: str = ""  # internal node summary
     token_count: int = 0
 
 
@@ -116,7 +115,6 @@ class ChunkTree:
     root_id: str
     nodes: dict[str, ChunkNode]
     source_file: Path | None = None
-    strategy: ChunkStrategy = SINGLE_PASS
 ```
 
 ### `StructuredData` types
@@ -232,12 +230,11 @@ regression or a tie discards it. The whole-corpus loop that inspired this
 
 Structure-aware first: tables, figures and display equations are never split.
 Heading hierarchy builds a `ChunkTree` with parent/child `ChunkNode` relationships — not a flat
-list. Internal nodes carry LLM-generated summaries; leaf nodes carry prose
-chunks or typed structured data (StructuredTable, StructuredEquation,
-StructuredFigure). Adaptive strategy selects tree depth based on
-(doc_size, context_window) ratio: single_pass, two_level, or multi_resolution.
-This preserves queryability of structured data while enabling hierarchical
-zoom for retrieval.
+list. Internal nodes group headings; leaf nodes carry prose chunks or typed
+structured data (StructuredTable, StructuredEquation, StructuredFigure).
+Extraction input is built from the leaves, each under its heading path. This
+preserves queryability of structured data while enabling hierarchical zoom
+for retrieval.
 
 ## Integration Points
 

@@ -32,7 +32,7 @@ through this package — no other module reads config files or env vars directly
   defined. Lives outside this package: `paths.py` reads env vars before the config
   package finishes loading. Enforced by `scripts/checks/check_antipatterns.py`
   (`ENV-VAR-LITERAL` rule).
-- `enums.py` — the config vocabulary (`Compiler`, `Tier`, `Flavor`,
+- `enums.py` — the config vocabulary (`Tier`, `Flavor`,
   `ReasoningEffort`, …) plus `TierInfo`. Imports nothing but the stdlib, so
   the section models can depend on it without a cycle.
 - `_configs.py` — re-export shim only: the enums from `enums.py`, the section

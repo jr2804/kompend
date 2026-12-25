@@ -9,10 +9,10 @@ import pytest
 from kompend.chunking import hierarchical
 from kompend.chunking.errors import ChunkingError
 from kompend.chunking.hierarchical import HierarchicalChunker
+from kompend.compilation.flows.assembly import build_tree_texts
 from kompend.core.models import (
     Chunk,
     ChunkNode,
-    ChunkStrategy,
     ChunkTree,
     DocumentElement,
     ElementType,
@@ -21,6 +21,7 @@ from kompend.core.models import (
     StructuredFigure,
     StructuredTable,
 )
+from kompend.core.models.structured import structured_to_text
 from kompend.core.text.density import conservative_tokens
 from kompend.llm.context_window import ContextSource, ContextWindow
 
@@ -35,7 +36,6 @@ class TestHierarchicalChunker:
         tree = HierarchicalChunker(max_tokens=512).chunk(doc)
         assert isinstance(tree, ChunkTree)
         assert len(tree.nodes) == 1  # just root
-        assert tree.strategy == ChunkStrategy.SINGLE_PASS
         root = tree.nodes[tree.root_id]
         assert root.children_ids == []
         assert root.chunk is None
@@ -220,32 +220,6 @@ class TestHierarchicalChunker:
         assert len(leaves) == 1
         assert "Real content." in leaves[0].chunk.text
 
-    # ── strategy selection ──────────────────────────────────────────────
-
-    def test_strategy_single_pass(self) -> None:
-        doc = _make_doc([DocumentElement(type=ElementType.TEXT, content="Small doc.")])
-        tree = HierarchicalChunker(max_tokens=512).chunk(doc)
-        assert tree.strategy == ChunkStrategy.SINGLE_PASS
-
-    def test_strategy_two_level(self) -> None:
-        """Doc producing <= 10 chunks → TWO_LEVEL."""
-        # effective_max=100 (reserve=0). chonkie splits the 1500 chars into three
-        # 500-char pieces plus a 1-char tail; the shared counter rounds each piece
-        # up (200 tokens), so the tree totals 601 → ceil(601/100)=7 chunks <= 10.
-        text = "word " * 300
-        doc = _make_doc([DocumentElement(type=ElementType.TEXT, content=text)])
-        tree = HierarchicalChunker(max_tokens=100, reserve_tokens=0).chunk(doc)
-        assert tree.strategy == ChunkStrategy.TWO_LEVEL
-
-    def test_strategy_multi_resolution(self) -> None:
-        """Doc producing > 10 chunks → MULTI_RESOLUTION."""
-        # effective_max=100. Twelve 500-char pieces count 200 tokens each, so the
-        # tree totals 2401 → ceil(2401/100)=25 chunks > 10.
-        text = "word " * 1200
-        doc = _make_doc([DocumentElement(type=ElementType.TEXT, content=text)])
-        tree = HierarchicalChunker(max_tokens=100, reserve_tokens=0).chunk(doc)
-        assert tree.strategy == ChunkStrategy.MULTI_RESOLUTION
-
     # ── token computation ───────────────────────────────────────────────
 
     def test_subtree_token_computation(self) -> None:
@@ -265,7 +239,7 @@ class TestHierarchicalChunker:
 
     def test_leaf_token_count_uses_the_shared_density_floor(self) -> None:
         """A leaf is counted with ``conservative_tokens`` — the same counter the
-        outline planner sizes with, so a plan fits the tree it was built for.
+        request planners size with, so every stage prices the tree identically.
         """
         text = "word " * 300  # 1500 chars → 600 tokens at 2.5 chars/token
         doc = _make_doc([DocumentElement(type=ElementType.TEXT, content=text)])
@@ -440,6 +414,49 @@ class TestSplitterFailure:
         leaves = _text_leaves(tree)
         assert len(leaves) == 1
         assert leaves[0].chunk.text == text
+
+
+class TestBuildTreeTexts:
+    """``build_tree_texts`` emits leaf content only, under its heading path.
+
+    The chunk tree carries content on its leaves (prose ``chunk`` or
+    ``structured``); internal nodes group headings and produce nothing.
+    Every leaf's full text is emitted — never cropped or replaced by a
+    summary block.
+    """
+
+    def test_leaves_only_under_their_heading_path(self) -> None:
+        texts = build_tree_texts(self._tree())
+        expected_table = structured_to_text(StructuredTable(columns=["A"], rows=[{"A": "1"}]))
+        assert texts == [
+            "### Intro / Details\n\nFull leaf prose, not cropped.",
+            f"### Intro / Data\n\n{expected_table}",
+        ]
+
+    def test_internal_nodes_produce_nothing(self) -> None:
+        texts = build_tree_texts(self._tree())
+        assert len(texts) == 2
+        assert not any("[summary:" in text for text in texts)
+
+    @staticmethod
+    def _tree() -> ChunkTree:
+        root = ChunkNode(id="root", children_ids=["intro"])
+        section = ChunkNode(id="intro", parent_id="root", children_ids=["p1", "t1"], depth=1, heading_chain=("Intro",))
+        prose = ChunkNode(
+            id="p1",
+            parent_id="intro",
+            depth=2,
+            heading_chain=("Intro", "Details"),
+            chunk=Chunk(id="c1", text="Full leaf prose, not cropped.", element_types=[ElementType.TEXT], source_elements=[0]),
+        )
+        table = ChunkNode(
+            id="t1",
+            parent_id="intro",
+            depth=2,
+            heading_chain=("Intro", "Data"),
+            structured=StructuredTable(columns=["A"], rows=[{"A": "1"}]),
+        )
+        return ChunkTree(root_id="root", nodes={"root": root, "intro": section, "p1": prose, "t1": table})
 
 
 class _TextLeaf(Protocol):

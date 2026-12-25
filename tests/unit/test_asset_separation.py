@@ -278,7 +278,6 @@ class TestAssignAssetIds:
         return ChunkNode(
             id=node_id,
             structured=structured,
-            summary=node_id,
             heading_chain=(),
         )
 

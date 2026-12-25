@@ -7,8 +7,8 @@ from pathlib import Path
 from pydantic_ai import Tool
 
 from kompend.agents.base import DEFAULT_HEADROOM_FRAC, DEFAULT_SESSION_OVERHEAD, session_plan
+from kompend.agents.distill import DistillAgent
 from kompend.agents.factory import build_harness, build_session_agent
-from kompend.agents.summarizer import SummarizerAgent
 from kompend.core.config._configs import LLMConfig, LlmMemoryStore
 
 
@@ -53,7 +53,7 @@ class TestBuildSessionAgent:
     def test_the_agent_carries_the_shared_wiring(self) -> None:
         harness = build_harness(context_window=8192)
         agent = build_session_agent(
-            SummarizerAgent,
+            DistillAgent,
             model_string="ollama/noop",
             harness=harness,
             timeout=120.0,
@@ -68,13 +68,13 @@ class TestBuildSessionAgent:
         assert len(agent.extra_capabilities) == len(harness.build_capabilities())
 
     def test_the_skills_default_to_an_empty_mapping(self) -> None:
-        agent = build_session_agent(SummarizerAgent, model_string="ollama/noop", harness=build_harness(context_window=8192))
+        agent = build_session_agent(DistillAgent, model_string="ollama/noop", harness=build_harness(context_window=8192))
         assert agent.skills == {}
 
     def test_the_retry_split_comes_from_the_config(self) -> None:
         llm = LLMConfig(tool_retries=5, agentic_output_retries=3)
         agent = build_session_agent(
-            SummarizerAgent,
+            DistillAgent,
             model_string="ollama/noop",
             harness=build_harness(context_window=8192),
             llm=llm,
@@ -89,7 +89,7 @@ class TestBuildSessionAgent:
 
         tool = Tool(_noop)
         agent = build_session_agent(
-            SummarizerAgent,
+            DistillAgent,
             model_string="ollama/noop",
             harness=build_harness(context_window=8192),
             tools=[tool],
@@ -98,12 +98,12 @@ class TestBuildSessionAgent:
 
     def test_agent_specific_kwargs_pass_through(self) -> None:
         agent = build_session_agent(
-            SummarizerAgent,
+            DistillAgent,
             model_string="ollama/noop",
             harness=build_harness(context_window=8192),
-            requests_per_node=5,
+            requests_per_group=5,
         )
-        assert agent.requests_per_node == 5
+        assert agent.requests_per_group == 5
 
 
 class TestSessionPlan:

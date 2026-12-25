@@ -244,10 +244,10 @@ See [`concepts/refinement.md`](refinement.md) for a deep dive.
 
 Structure-aware first: tables/figures/equations never split. Heading hierarchy
 builds a `ChunkTree` with parent/child `ChunkNode` relationships — not a flat
-list. Internal nodes carry LLM-generated summaries; leaf nodes carry prose
-chunks or typed structured data. Adaptive strategy selects tree depth based on
-(doc_size, context_window) ratio. This preserves queryability of structured data
-while enabling hierarchical zoom for retrieval.
+list. Internal nodes group headings; leaf nodes carry prose chunks or typed
+structured data, and extraction input is built from the leaves. This preserves
+queryability of structured data while enabling hierarchical zoom for
+retrieval.
 
 See [`chunk-tree.md`](../architecture/chunk-tree.md) for details.
 

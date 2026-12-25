@@ -80,7 +80,7 @@ def _write_lint(state_dir: Path, entries: list[dict]) -> None:
                     e.get("duration_seconds", 0.0),
                     json.dumps(e.get("options", {"context": "structural", "fix": False})),
                     None,
-                    json.dumps(e.get("config_snapshot", {"compile.compiler": None, "compile.llm.default_model": None, "compile.llm.fallback_chain": None})),
+                    json.dumps(e.get("config_snapshot", {"compile.llm.default_model": None, "compile.llm.fallback_chain": None})),
                     json.dumps(e.get("wiki_meta", {"node_count": 0})),
                     json.dumps(report, default=str),
                 ),

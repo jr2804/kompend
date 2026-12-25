@@ -85,15 +85,6 @@ Extraction decides what concepts exist. Everything after it only pages them.
 | `compile.llm.extraction_granularity` | `aspect` | what one page is: `aspect` gives every aspect its own page; `topic` gives the subject one page with an aspect per `##` section | `topic` for spec corpora read by subject (fewer, longer pages, 2.6–6× slower per page); `aspect` for depth per facet and cheaper runs — see [the decision section](#extraction-granularity-one-page-per-aspect-or-one-page-per-topic) |
 | `compile.budget.chunk_size_min` | `2048` | smallest chunk; also extraction's shrink floor | raise only when tiny chunks fragment tables; it is part of every cache key |
 | `compile.budget.chunk_size_max` | `131072` | largest chunk; the planner clamps it to the window anyway | leave at default — the window, not this number, sizes requests |
-| `compile.budget.summary_window_chars` | `0` | payload window for one summarize call; `0` derives it from the window | `0` unless the model handles long prompts poorly |
-| `compile.budget.summary_requests_per_node` | `2` | request budget per node in an agentic summarizer session | raise for models that spend turns before calling tools |
-| `compile.budget.summary_session_batch_size` | `20` | nodes per summarizer session | smaller batches bound the blast radius of a model that stops calling tools |
-| `compile.budget.summary_session_stall_retries` | `1` | extra attempts for a session that records nothing | `1`–`2`; more hides a broken session as slow extraction |
-| `compile.budget.summary_recovery_sessions` | `3` | consecutive good sessions that restore one step of a halved batch limit | leave |
-| `compile.budget.summary_traversal` | `off` | `auto` plans the chunk tree with the decision model, skipping unneeded branches | `auto` for very large trees with a decision model; pure overhead on small ones |
-| `compile.budget.summary_traversal_max_nodes` / `_max_windows` | `200` / `2000` | plan contract caps | raise only when the log says a plan was sent back for budget |
-| `compile.budget.summary_traversal_min_nodes` | `50` | trees below this skip planning | leave |
-| `compile.budget.summary_traversal_model` | unset | decision-model override for planning | unset — falls back to `decision.model` |
 | `compile.budget.capture_source_char_max` | `4000` | characters per `read_source()` window in write-page synthesis | raise for models that read several windows per page anyway |
 | `compile.extraction.categories` | `{}` | extra page kinds beyond the mandatory taxonomy | add kinds only when the corpus uses them; every kind is a modelling decision the LLM must make |
 
@@ -406,11 +397,8 @@ create any.
 
 | Parameter | Default | Effect | Recommendation |
 |---|---|---|---|
-| `compile.compiler` | `graph` | `wicer` is the experimental whole-corpus loop — refused unless `compile.experimental_wicer_whole_corpus = true` | leave `graph`; quality follow-up is `kompend refine` |
 | `compile.budget.refine_max_iterations` | `1` | `kompend refine` rounds — each round is one gated candidate | raise only when an accepted candidate should seed another round |
 | `compile.budget.refine_max_seconds` | `1800` | `kompend refine` wall-clock budget (`0` unbounded); the baseline load and caches are not charged to it | raise for slow local models |
-| `compile.budget.wicer_max_iterations` | `0` | experimental whole-corpus loop: `0` = until the loop converges | leave `0` with a `wicer_max_seconds` cap |
-| `compile.budget.wicer_max_seconds` | `1800` | experimental loop's derived per-pass refinement budget ceiling; the blind compile is not charged to it | leave |
 | `compile.llm.vlm_model` | unset | image captioning model; unset disables captioning | set only with a capable VLM — a weak one captions worse than none |
 | `compile.vlm_context_chars` | `1200` | surrounding text per image caption request | leave |
 | `compile.vlm_min_image_bytes` / `_min_image_dimension` | `2048` / `64` | smallest images worth a VLM call | raise to cut captioning cost on icon-heavy corpora |

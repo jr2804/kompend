@@ -506,14 +506,14 @@ notebook dies with the agent. Those stages deliberately keep it off.
 - `vault` (default) — `.kompend/agent-memory/`: a `MEMORY.md` index per agent
   (injected into prompts, capped at ~2000 tokens) plus topic files the model
   reads on demand. The agent writes that notebook itself, so it is not part of
-  the summary cache key — edit it and cached summaries are reused as they are.
-  The vault backend backs every notebook stage: summarisation, verification,
-  remediation, distillation.
+  the cache key — edit it and cached results are reused as they are.
+  The vault backend backs every notebook stage: verification, remediation,
+  distillation.
 - `session` — in-process only, fresh per stage run.
 
 Turn the notebook off for small models. A model that invents a memory file name
 gets `ModelRetry` from `read_memory`; once the tool budget is spent the run dies
-with the node left unsummarized.
+with the work left unfinished.
 
 ### Decision model (optional sidecar)
 
@@ -555,8 +555,7 @@ disabled or unreachable, the deterministic classification applies and the
 pipeline behaves exactly as it does without it.
 
 `[decision]` is the one place a decision model is configured. The per-feature
-keys - `splitting.judge_model`,
-`compile.budget.summary_traversal_model` - only override it for their own
+keys - e.g. `splitting.judge_model` - only override it for their own
 feature, so a vault that enabled `[decision]` never repeats the model name. A
 per-feature value that does not build (a missing `[providers.*]` block, a bare
 model name without `/`) is logged and its optional feature is skipped instead
@@ -592,8 +591,7 @@ prompt_cache = true   # default
 ```
 
 Agent runs resend the whole conversation at every step, and the agentic loops
-(generation, extraction, summarization) resend the same long prefix on every
-pass. With `prompt_cache = true` the agent sets pydantic-ai's unified `cache`
+(generation, extraction, WiCER) resend the same long prefix on every pass. With `prompt_cache = true` the agent sets pydantic-ai's unified `cache`
 model setting, which is translated per provider:
 
 | Provider | What it becomes |

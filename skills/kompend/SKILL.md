@@ -71,7 +71,7 @@ uv tool install --git https://github.com/jr2804/kompend
     ├── log.md          ← append-only activity journal
     ├── overview.md     ← LLM thematic summary (if --synthesize)
     ├── references.md   ← bibliography, anchored by stable id (if references extracted)
-    ├── quality.md      ← claim verification summary (if a WiCER verify pass ran)
+    ├── quality.md      ← claim verification summary (if a verification pass ran)
     ├── summaries/      ← one page per ingested source (asset inventory, citations, backlinks)
     └── concepts/       ← concept/entity/comparison/summary pages routed by kind
 ```
@@ -300,12 +300,9 @@ Tier 5: Output          → render wiki nodes to Markdown/JSON with templates
 
 Control entry point with `--start-at-tier` (skip earlier tiers) or `--force` (re-run a tier).
 
-Compiler backends:
+Compile backend:
 
-| Compiler | Behavior |
-|----------|----------|
-| `graph` (default) | Builds a directed graph of concepts with semantic edges. Best for exploratory/learning wikis. |
-| `wicer` | Iterative weak-to-strong extraction. Best for deep extraction from dense documents. |
+Compile runs the two-phase compiler (`TwoPhaseCompiler`) - there is no compiler selection. Targeted quality follow-up on selected pages/concepts/sources is `kompend refine`.
 
 ## MCP Server
 
@@ -381,15 +378,16 @@ if a capture call returns zero files, the input had nothing extractable.
 ```text
 1. Run organize if wiki content needs hierarchy cleanup:
    kompend organize --max-depth 3 --min-subcategories 2
-2. Or via MCP: call compile_wiki with compiler="graph" after organization
+2. Or via MCP: call compile_wiki after organization
 ```
 
-### Workflow 5: Deep extraction from dense documents
+### Workflow 5: Quality follow-up on dense documents
 
 ```text
-Use the wicer compiler for documents where you need exhaustive extraction:
+Targeted refinement probes, evaluates and regenerates only the selected
+pages/concepts/sources of a compiled wiki:
 
-compile_wiki(sources_dir="./sources", output="./output", compiler="wicer")
+kompend refine --page "Some Page" --concept "Some Concept"
 ```
 
 ### Agentic and Single-Shot Workflows
@@ -471,7 +469,6 @@ Key config keys:
 | `compile.llm.vlm_model` | `""` | VLM for image captioning |
 | `compile.embedding.model` | `""` | Embedding model (`provider:model`, e.g. `ollama:granite-embedding:278m`; empty = no vector index) |
 | `compile.output.format` | `okf` | Output format (okf, markdown, json, typst) |
-| `compile.compiler` | `graph` | Compiler backend (graph, wicer) |
 | `compile.workers` | `1` | Parallel worker count |
 | `ingest.parsecraft_docling_threads` | `min(4, cpu_count)` | ONNX intra-op threads a docling pass may use. `1` roughly halves the pass's commit charge and doubles its wall time |
 | `ingest.parse_min_free_commit_mb` | `5120` | Free commit charge a parse needs when its routing plan names an engine that loads a model stack (`0` disables the check; a PDF liteparse reads is exempt) |

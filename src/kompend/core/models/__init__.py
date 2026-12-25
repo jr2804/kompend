@@ -24,7 +24,6 @@ from kompend.core.models.elements import DocumentElement, ParsedDocument, elemen
 from kompend.core.models.enums import (
     ChunkField,
     ChunkNodeField,
-    ChunkStrategy,
     ChunkTreeField,
     EdgeType,
     ElementType,
@@ -78,7 +77,6 @@ __all__ = [
     "ChunkField",
     "ChunkNode",
     "ChunkNodeField",
-    "ChunkStrategy",
     "ChunkTree",
     "ChunkTreeField",
     "Citation",

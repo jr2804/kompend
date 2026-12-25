@@ -16,7 +16,7 @@ from kompend.cli.settings import build_cli_overrides as _build_cli_overrides
 from kompend.core.config import EmbeddingConfig, LLMConfig, OutputConfig, resolve_config
 from kompend.core.config._configs import KompendConfig
 from kompend.core.models import Chunk, ChunkNode, ChunkTree, ElementType, ResolvedChunk
-from kompend.core.pipeline.config import Compiler, ImageMode, PipelineConfig
+from kompend.core.pipeline.config import ImageMode, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.core.pipeline.runtime import PipelineRuntime
 from kompend.core.pipeline.stages.index import iter_sources
@@ -374,7 +374,6 @@ def _make_config(tmp_path: Path, *, vlm_model: str) -> PipelineConfig:
         embedding=EmbeddingConfig(model=""),
         output=OutputConfig(),
         image_mode=ImageMode.FILE,
-        compiler=Compiler.GRAPH,
     )
 
 

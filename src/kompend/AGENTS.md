@@ -110,7 +110,7 @@ Commands — see `.agents/CHECKS.md`. For this subtree the relevant ones are
 | `cli/` | CLI shell over the core library — Cyclopts commands, argument declarations |
 | `cli/args/` | All CLI argument/option definitions (`Annotated` aliases) |
 | `cli/cmds/` | All CLI command entry points, organized by domain |
-| `compilation/` | Tier 4 — knowledge graph build, WiCER loop, page kinds |
+| `compilation/` | Tier 4 — knowledge graph build, targeted refinement, page kinds |
 | `core/` | Foundation — models, pipeline, config, cache, templates, trust, utils |
 | `core/cache/` | Content-addressed JSON cache with dependency validation |
 | `core/config/` | Configuration resolution engine and `DEFAULTS` |

@@ -1,7 +1,7 @@
 # Compilation Guide
 
 kompend compiles documents into a knowledge wiki through a five-tier pipeline.
-This guide explains incremental compilation, compiler backends, prompt
+This guide explains incremental compilation, prompt
 budgeting, and per-source state.
 
 ## Pipeline tiers
@@ -48,9 +48,9 @@ kompend compile --start-at-tier chunk   # later: T2→T5 using parsed sources
 Parsed documents are cached in `.kompend/kompend.db` using the same key format
 as the pipeline, so compile picks them up transparently.
 
-## Compiler backend (config: `compile.compiler`)
+## Compile backend
 
-The default `graph` backend runs the `TwoPhaseCompiler`:
+Compile runs the `TwoPhaseCompiler` - the only backend:
 
 1. **Extraction pass** — one LLM call per source, returns structured JSON
    (`{summary, entities, concepts, tags}`).
@@ -58,16 +58,9 @@ The default `graph` backend runs the `TwoPhaseCompiler`:
    one page is generated per unique concept. Cross-source edges are added
    for shared entities.
 
-The `wicer` backend (the whole-corpus compile-evaluate-refine loop) is
-**experimental and benchmark-only**: it is refused unless
-`compile.experimental_wicer_whole_corpus = true`, because a new pin set
-changes the generation conversation id and invalidates every finished
-transcript. Quality follow-up on selected pages is `kompend refine` —
-see [Targeted Refinement](../concepts/refinement.md).
-
-```bash
-kompend compile *.pdf --set compile.compiler=graph   # the default, explicit
-```
+Quality follow-up on selected pages is `kompend refine` (targeted
+refinement) — see [Targeted Refinement](../concepts/refinement.md). The
+whole-corpus compile-evaluate-refine loop was removed (knox-m83i.4).
 
 ## Vision enrichment (VLM)
 
@@ -115,7 +108,7 @@ The vector store is built at compile time by default (indexing is on; pass `--no
 
 ## Page kinds
 
-The default `graph` compiler infers a built-in page kind for each wiki page:
+The compiler infers a built-in page kind for each wiki page:
 
 | Kind | Heuristic |
 |------|-----------|

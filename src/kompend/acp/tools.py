@@ -26,7 +26,6 @@ from pathlib import Path
 from pydantic_ai.toolsets import FunctionToolset
 
 from kompend.core.config import DEFAULTS
-from kompend.core.pipeline.config import Compiler
 from kompend.logging import get_logger
 from kompend.mcp import server as mcp_server
 
@@ -86,18 +85,12 @@ def build_toolset(
     if _is_enabled(ToolName.COMPILE_WIKI):
 
         @toolset.tool_plain
-        async def compile_wiki(compiler: str = "graph") -> str:
-            """Compile documents into a knowledge wiki. Sources must already be ingested.
-
-            Args:
-                compiler: Compiler backend: 'graph' (default) or 'wicer'.
-            """
-            comp = Compiler(compiler) if compiler else Compiler.GRAPH
+        async def compile_wiki() -> str:
+            """Compile documents into a knowledge wiki. Sources must already be ingested."""
             result = await asyncio.to_thread(
                 mcp_server.compile_wiki,
                 sources_dir=str(base / sources_dir),
                 output=str(base / output_dir),
-                compiler=comp.value,
             )
             return json.dumps(result, ensure_ascii=False, default=str)
 

@@ -36,7 +36,7 @@ from kompend.core.models import (
     MetadataField,
     ParsedDocument,
 )
-from kompend.core.pipeline.config import Compiler, EmbeddingConfig, LLMConfig, PipelineConfig
+from kompend.core.pipeline.config import EmbeddingConfig, LLMConfig, PipelineConfig
 from kompend.core.pipeline.ingest import PARSE_CACHE_PARSER_KEY
 from kompend.core.pipeline.parse_cache import cache_key, write_document
 from kompend.core.pipeline.runtime import PipelineRuntime
@@ -1004,7 +1004,6 @@ def _factory_kwargs(**overrides: Any) -> dict[str, Any]:
         "output_dir": make_tmp_vault(),
         "llm": LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm"),
         "embedding": EmbeddingConfig(model="hash"),
-        "compiler": Compiler.GRAPH,
     }
     kwargs.update(overrides)
     return kwargs

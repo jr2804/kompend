@@ -67,8 +67,7 @@ flowchart LR
 | Class | File | Purpose |
 |-------|------|---------|
 | `BaseChunker` | `chunking/base.py` | Abstract interface: `chunk(doc) → ChunkTree` |
-| `HierarchicalChunker` | `chunking/hierarchical.py` | Structure-aware tree builder with adaptive strategy |
-| `NodeSummarizer` | `chunking/summarizer.py` | Bottom-up LLM summaries for internal nodes |
+| `HierarchicalChunker` | `chunking/hierarchical.py` | Structure-aware chunk-tree builder (leaves carry content, internal nodes group headings) |
 | `extract_structured` | `chunking/extractors.py` | Table/equation/figure → typed StructuredData |
 
 ## Tier 3: Resolution
@@ -183,7 +182,7 @@ flowchart LR
 |-------|------|---------|
 | `BaseCompiler` | `compilation/base.py` | Abstract interface: `compile(chunks) → CompiledWiki` |
 | `TwoPhaseCompiler` | `compilation/two_phase.py` | Two-phase extract-then-generate |
-| `WiCERCompiler` | `compilation/wicer.py` | Whole-corpus compile-evaluate-refine loop — experimental, benchmark-only |
+| `RefinementProbeLoop` | `compilation/refinement_probe.py` | Shared probe/evaluate/diagnose service behind targeted refinement (`kompend refine`) |
 | `TargetedRefiner` | `compilation/refinement.py` | Selective refinement behind an improvement gate (`kompend refine`) |
 
 See [Targeted Refinement](refinement.md) for a detailed walkthrough.

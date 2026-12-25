@@ -160,9 +160,9 @@ __all__ = [
 def structured_to_text(s: StructuredData) -> str:
     """Flatten a :class:`StructuredData` variant to a text representation.
 
-    Lives here (not in ``kompend.chunking.summarizer``) because both the chunking
-    and compilation tiers consume it — importing it from the chunker pulls in
-    the agent stack and creates a circular import.
+    Lives here (not in the chunker) because both the chunking and compilation
+    tiers consume it — importing it from the chunker would create a circular
+    import.
 
     Tables are rendered through wenmode's AST pipeline for consistent
     GFM-format pipe tables. Equations and figures remain text-based.

@@ -21,8 +21,8 @@ class AttachmentMode(StrEnum):
     - ``index-only``: parsecraft-supported attachments are converted,
       ingested and indexed (vector + lexical when an embedder is
       configured); images are VLM-captioned and the caption text is
-      indexed. None of them enter compilation — no summarizer, resolver
-      or compiler tier sees them (default).
+      indexed. None of them enter compilation — no resolver or compiler
+      tier sees them (default).
     - ``full-ingest``: attachments flow through the whole pipeline like
       regular sources (the pre-``mode`` behavior, also the upgrade target
       for vaults that set ``ingest_adopted = true`` without a ``mode``).
@@ -31,22 +31,6 @@ class AttachmentMode(StrEnum):
     OFF = "off"
     INDEX_ONLY = "index-only"
     FULL_INGEST = "full-ingest"
-
-
-class Compiler(StrEnum):
-    """Compiler backend selection.
-
-    - ``GRAPH``: TwoPhaseCompiler (heading-based grouping, default) - the
-      only backend the normal compile path selects.
-    - ``WICER``: WiCERCompiler (whole-corpus compile-evaluate-refine loop),
-      EXPERIMENTAL and benchmark-only: the factory refuses it unless
-      ``compile.experimental_wicer_whole_corpus`` is set, because a new pin
-      set changes the generation conversation id and invalidates every
-      finished transcript. Use ``kompend refine`` for targeted refinement.
-    """
-
-    GRAPH = "graph"
-    WICER = "wicer"
 
 
 class ContextManagerPreset(StrEnum):

@@ -10,12 +10,11 @@ from typing import Any
 from kompend.core.models.chunks import Chunk
 from kompend.core.models.enums import (
     ChunkNodeField,
-    ChunkStrategy,
     ChunkTreeField,
 )
 from kompend.core.models.structured import StructuredData, structured_from_dict
 
-CHUNK_TREE_CACHE_VERSION: int = 2
+CHUNK_TREE_CACHE_VERSION: int = 3
 """Increment when ``ChunkTree.to_dict`` / ``ChunkTree.from_dict`` format changes."""
 
 
@@ -27,8 +26,8 @@ class ChunkNode:
     """A node in the hierarchical chunk tree.
 
     Leaf nodes carry content (``chunk`` for prose, ``structured`` for
-    tables/equations/figures). Internal nodes carry a ``summary`` and
-    aggregate ``token_count`` of their subtree.
+    tables/equations/figures). Internal nodes have no content and aggregate
+    ``token_count`` of their subtree.
     """
 
     id: str
@@ -38,7 +37,6 @@ class ChunkNode:
     heading_chain: tuple[str, ...] = ()
     chunk: Chunk | None = None
     structured: StructuredData | None = None
-    summary: str = ""
     token_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -51,7 +49,6 @@ class ChunkNode:
             ChunkNodeField.HEADING_CHAIN: list(self.heading_chain),
             ChunkNodeField.CHUNK: self.chunk.to_dict() if self.chunk else None,
             ChunkNodeField.STRUCTURED: self.structured.to_dict() if self.structured else None,
-            ChunkNodeField.SUMMARY: self.summary,
             ChunkNodeField.TOKEN_COUNT: self.token_count,
         }
 
@@ -66,7 +63,6 @@ class ChunkNode:
             heading_chain=tuple(d.get(ChunkNodeField.HEADING_CHAIN, ())),
             chunk=Chunk.from_dict(d[ChunkNodeField.CHUNK]) if d.get(ChunkNodeField.CHUNK) else None,
             structured=structured_from_dict(d[ChunkNodeField.STRUCTURED]) if d.get(ChunkNodeField.STRUCTURED) else None,
-            summary=d.get(ChunkNodeField.SUMMARY, ""),
             token_count=d.get(ChunkNodeField.TOKEN_COUNT, 0),
         )
 
@@ -76,14 +72,13 @@ class ChunkTree:
     """Hierarchical tree of ChunkNodes for one source document.
 
     Replaces the flat ``list[Chunk]`` produced by the legacy chunker. The tree
-    mirrors the document's heading structure, enabling multi-resolution
-    retrieval and structured content preservation.
+    mirrors the document's heading structure and preserves structured content
+    on its leaves.
     """
 
     root_id: str
     nodes: dict[str, ChunkNode] = field(default_factory=dict)
     source_file: Path | None = None
-    strategy: ChunkStrategy = ChunkStrategy.SINGLE_PASS
 
     def leaves(self) -> list[ChunkNode]:
         """Return all leaf nodes (nodes with no children)."""
@@ -128,7 +123,6 @@ class ChunkTree:
             ChunkTreeField.ROOT_ID: self.root_id,
             ChunkTreeField.NODES: {nid: n.to_dict() for nid, n in self.nodes.items()},
             ChunkTreeField.SOURCE_FILE: self.source_file.as_posix() if self.source_file else None,
-            ChunkTreeField.STRATEGY: str(self.strategy),
         }
 
     @classmethod
@@ -147,7 +141,6 @@ class ChunkTree:
             root_id=d[ChunkTreeField.ROOT_ID],
             nodes={nid: ChunkNode.from_dict(n) for nid, n in d.get(ChunkTreeField.NODES, {}).items()},
             source_file=Path(src) if src else None,
-            strategy=ChunkStrategy(d.get(ChunkTreeField.STRATEGY, ChunkStrategy.SINGLE_PASS)),
         )
 
     def _walk(self, node_id: str) -> Iterator[ChunkNode]:

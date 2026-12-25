@@ -128,7 +128,7 @@ project/
 │   ├── log.md             # Activity journal (appended, never overwritten)
 │   ├── overview.md        # LLM summary (if --synthesize)
 │   ├── references.md      # Corpus sources + cited works not in corpus (always present)
-│   ├── quality.md         # Claim verification summary (if a WiCER pass ran)
+│   ├── quality.md         # Claim verification summary (if a verification pass ran)
 │   ├── summaries/         # One page per ingested source (assets, citations, backlinks)
 │   ├── concepts/…         # Concept/comparison pages, routed by kind
 │   ├── entities/…         # Entity pages (standards, orgs, products, people)

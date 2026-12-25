@@ -9,12 +9,5 @@ __getattr__, __dir__, __all__ = lazy.attach(
     submod_attrs={
         "extractors": ["extract_structured"],
         "hierarchical": ["HierarchicalChunker"],
-        "outline": [
-            "OutlineNode",
-            "build_outline",
-            "estimate_tokens",
-            "outline_to_prompt",
-        ],
-        "summarizer": ["NodeSummarizer", "SummarizerSessionPolicy"],
     },
 )

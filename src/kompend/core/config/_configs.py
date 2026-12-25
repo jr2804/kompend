@@ -10,7 +10,6 @@ dependency graph is acyclic: ``enums`` → nothing, ``models`` → ``enums``,
 from __future__ import annotations
 
 from kompend.core.config.enums import (
-    Compiler,
     ContextManagerPreset,
     ExtractionStrategy,
     Flavor,
@@ -75,7 +74,6 @@ __all__ = [
     "BudgetConfig",
     "CompactionConfig",
     "CompileConfig",
-    "Compiler",
     "ConceptMergeProfile",
     "ContextManagerPreset",
     "DecisionConfig",

@@ -14,14 +14,14 @@ persistence, and standalone ingestion.
 | Module                        | Contents |
 | ----------------------------- | -------- |
 | `stages/pipeline.py`          | `WikiPipeline` — 5-tier orchestrator, `ProgressCallback` |
-| `stages/factory.py`           | `build_pipeline` — pipeline factory; `build_two_phase_compiler` — the two-phase backend shared with `kompend refine`. `compiler = "wicer"` is refused unless `compile.experimental_wicer_whole_corpus` is set (whole-corpus WiCER is experimental; targeted refinement is `kompend refine`) |
-| `stages/parse.py`             | Tier 1 dispatch: `parse_and_chunk`, node-weighted summary progress (`_summarize_trees`), worker pool, dedup gate, attachments, `build_resolver_chain` (VLM captioning plus the optional decision-model relevance gate) and `build_figure_gate` -- the one factory every figure path uses, so resolver chunks and standalone attachments ask the same model the same question; heavy parses are serialized by one `HeavyParseGuard` (`preprocessing/host_memory.py`) — the memory headroom half is checked in the parser, which holds the routing plan |
+| `stages/factory.py`           | `build_pipeline` — pipeline factory; `build_two_phase_compiler` — the two-phase backend shared with `kompend refine` |
+| `stages/parse.py`             | Tier 1 dispatch: `parse_and_chunk`, worker pool, dedup gate, attachments, `build_resolver_chain` (VLM captioning plus the optional decision-model relevance gate) and `build_figure_gate` -- the one factory every figure path uses, so resolver chunks and standalone attachments ask the same model the same question; heavy parses are serialized by one `HeavyParseGuard` (`preprocessing/host_memory.py`) — the memory headroom half is checked in the parser, which holds the routing plan |
 | `stages/parse_sources.py`     | One source through Tier 1: `_process_single_source` (returns `list[ChunkTree]` — one tree per document), `_parse_source`, page-range splitting seam (`preprocessing.splitting`), privacy filter, dedup warning. A `ChunkingError` fails that one document (`chunk` row `failed`, repro bundle) and the run continues |
 | `stages/parse_store.py`       | Stage-side parse-cache adapter: `_load_cache`, `_save_cache`, `_try_load_parsed_cache`, `_try_load_chunk_cache`, `_chunk_cache_deps`, `parse_identity` |
 | `stages/index.py`             | Tier 0 source indexing, including `iter_sources` - the single discovery point: supported suffixes, `_archive`/`.kompend` guards, `[ignore] patterns`, and the source dir's `.gitignore` |
 | `stages/resolve.py`           | Tier 3 resolution orchestration |
 | `stages/compile.py`           | Tier 4 compilation + Tier 5 output orchestration |
-| `config.py`                   | re-exports `Tier`, `Compiler`, `TierInfo` from `core.config`; `PipelineConfig` (the parse memory budget travels in `ParserOptions`, not here) |
+| `config.py`                   | re-exports `Tier`, `TierInfo` from `core.config`; `PipelineConfig` (the parse memory budget travels in `ParserOptions`, not here) |
 | `state.py`                    | `TierStateStore`, `TierState`, `SourceState`, `CompileStatus`, `classify_compile_status` |
 | `references.py`               | `ReferenceStore` — SQLite-backed (`bib_references`) bibliographic persistence; `record_in_text_keys` merges the markers a page used into each reference and leaves saving to the caller |
 | `reference_identity.py`       | `SourceIdentity`, `reference_identity_keys`, `group_references`, `match_sources` — derived DOI/URL/title-year-creator keys: the display label is not an identity (two works can both read "Smith 2020") and a title alone never identifies one |
@@ -121,16 +121,6 @@ persistence, and standalone ingestion.
   status` surfaces a suspicion. A flagged parse still succeeds — the mislabel
   guard (`parse_target_path`) is a separate refusal and is not special-cased
   here.
-- Summary progress is node-weighted, not document-weighted. `parse._summarize_trees`
-  aggregates eligible nodes across trees and offsets each summarizer callback;
-  the CLI reports completed/total nodes plus measured sessions/min, so one
-  large document cannot pin a per-document bar for hours.
-- **The traversal tree budget is carried by the pipeline adapter.** `_TraversalPlannerAdapter` (`stages/factory.py`) spends
-  `compile.budget.summary_traversal_max_nodes` across the levels of one
-  walk (per-tree remaining, reset at depth 1) and trims the excess to SKIP
-  entries with reason `"budget"` (SUMMARIZE-first, trailing-first). The
-  `summarizer_plan` cache key includes the level depth — levels of one
-  tree must never share an entry (knox-s2l1).
 - **An attachment's outcome is a status, and its caption is cached**
   (`attachments.py`): heuristics first (a verdict at or above
   `vlm_heuristic_min_confidence` drops without a model call), then the caption

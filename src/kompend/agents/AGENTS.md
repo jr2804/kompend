@@ -21,7 +21,7 @@ this package is the **only** layer that talks to pydantic-ai `Agent` directly.
 ### Class hierarchy
 
 Every agent is a registered `AgentSpec`; the typed class is its facade and
-extends `KompendAgentBase[ResultT, DepsT]`. The 35 specs cover every pipeline
+extends `KompendAgentBase[ResultT, DepsT]`. The 33 specs cover every pipeline
 stage from extraction to write. Each concrete agent declares one
 `SPEC: AgentSpec` (name, `result_type`, `deps_type`, templates, delta-retry
 and streaming flags, prompt hooks); `build_agent("name", ...)` materialises
@@ -143,9 +143,7 @@ The base class provides:
   constants). The generation agent also exposes that plan as
   `request_budget_for(deps)`, the figure its per-pass research share is taken
   from (`compilation/AGENTS.md`). A session counts progress only for ids in
-  its own payload;
-  `summarize_node` rejects unknown ids with `ModelRetry`, and `NodeSummarizer`
-  re-requests unsummarized nodes per `SummarizerSessionPolicy`.
+  its own payload.
 - **Reasoning effort** — config string mapped to provider thinking controls
   (e.g. `think=False` for Ollama)
 - **VLM captioning** — `VlmAgent` sends a LIST user prompt: the rendered
@@ -211,10 +209,10 @@ half to the capabilities that need it (the context manager's summarizer agent).
 The agentic harness offers the memory capability only on request
 (`AgenticHarness(memory=True)`). The notebook is a `read_memory`/`write_memory`
 tool pair: an invented file name gets `ModelRetry`, and once the tool budget
-is spent the run dies with the node left unsummarized. `compile.llm.agent_memory`
+is spent the run dies with the work left unfinished. `compile.llm.agent_memory`
 (default on) decides which stages request it; it only helps a stage where one
-instance handles MANY outputs (summarisation, verification, remediation,
-distillation) — fresh-agent-per-unit stages gain nothing. `compile.llm.memory_store`
+instance handles MANY outputs (verification, remediation, distillation) —
+fresh-agent-per-unit stages gain nothing. `compile.llm.memory_store`
 (default `vault`) picks the backend: `vault` roots it at
 `.kompend/agent-memory/<agent_name>/MEMORY.md` via `DirectoryMemoryStore`
 (`vault_memory.py`), resolved by `build_notebook_store(llm, memory_dir)` — prompt
@@ -251,18 +249,16 @@ lives on the Agent layer; the doctrine lives in `templates/compaction/`.
 
 | Deps class          | Used by                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------- |
-| `PipelineAgentDeps` | extraction, search, capture, lint, verification, categorize, summarize |
+| `PipelineAgentDeps` | extraction, search, capture, lint, verification, categorize |
 | `QueryAgentDeps`    | QueryAgent session (question, context, retriever, sub-questions, findings)            |
 | `Wicer*` deps       | the three WICER agents (probe, evaluate, diagnose)                                    |
 | `DoctorDeps`        | DoctorAgent                                                                           |
 | `DecisionProbeDeps` | DecisionProbeAgent (`decision_probe.py`, the `connectivity-decision` doctor ping: one typed yes/no through the configured decision model) |
-| `SummarizerDeps`    | SummarizerAgent session (payload: `SummaryNode`)                                      |
 | `MemoryConsolidationDeps` | MemoryConsolidationAgent (`previous` + delta digest, `target_tokens`)      |
 | `DistillAgentDeps`  | DistillAgent session (payload: `DistillGroup`, `DistillPage`)                         |
 | `VerificationDeps`  | VerificationAgent session (claims, sources, pages, collected verdicts) |
 | `WriteDeps`         | WriteAgent session (`source_texts`, served in `source_char_max` windows)               |
 | `VlmDeps`          | VlmAgent (`image_file`, the figure's `context`)                                        |
-| `TraversalDeps`    | TraversalAgent (one chunk-tree level: title/purpose/task, `outline`, depth, budgets) |
 
 Agentic-session payloads are `TypedDict`s in `types.py`; `DistillPage` is
 `total=False` because it mirrors untrusted model output.

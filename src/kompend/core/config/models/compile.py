@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import Field, model_validator
 
-from kompend.core.config.enums import Compiler, ImageMode, Tier
+from kompend.core.config.enums import ImageMode, Tier
 from kompend.core.config.models._base import _KompendBaseModel
 from kompend.core.config.models.llm import EmbeddingConfig, LLMConfig
 from kompend.core.config.models.output import OutputConfig
@@ -46,16 +46,6 @@ class BudgetConfig(_KompendBaseModel):
       ``kompend.llm.context_window``).
     """
 
-    #: Maximum refinement rounds of the WiCER loop. ``0`` means "until the
-    #: loop converges" — the loop stops on its own when it finds no new
-    #: facts, when all probes pass, or when the wall-clock budget
-    #: (``wicer_max_seconds``) is spent. A positive value is an explicit
-    #: user-set limit.
-    wicer_max_iterations: int = Field(default=0, validation_alias=EnvVar.BUDGET_WICER_MAX_ITERATIONS)
-    #: Wall-clock budget for the WiCER refinement loop, in seconds. ``0``
-    #: disables the limit. A timeout is a legitimate stop reason; it never
-    #: discards the wiki that was already compiled.
-    wicer_max_seconds: int = Field(default=1800, ge=0, validation_alias=EnvVar.BUDGET_WICER_MAX_SECONDS)
     #: Maximum refinement rounds of ``kompend refine`` (targeted refinement).
     #: The default of ``1`` keeps a refinement a single gated candidate:
     #: probe, evaluate, diagnose, regenerate the affected units, and accept
@@ -79,16 +69,7 @@ class BudgetConfig(_KompendBaseModel):
     entity_min_sources_by_type: dict[str, Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
     chunk_size_min: int = Field(default=2048, validation_alias=EnvVar.BUDGET_CHUNK_SIZE_MIN)
     chunk_size_max: int = Field(default=131072, validation_alias=EnvVar.BUDGET_CHUNK_SIZE_MAX)
-    #: Characters per payload window of the summarizer. One window costs one
-    #: summarize call, so a bigger window means fewer calls (faster) — it never
-    #: drops content. ``0`` (the default) derives it from the model's context
-    #: window, so one call carries as much as the window holds instead of a
-    #: hand-set fraction of it; pin an integer only for a model that answers
-    #: long prompts badly.
-    summary_window_chars: int = Field(default=0, ge=0, validation_alias=EnvVar.BUDGET_SUMMARY_WINDOW_CHARS)
-    summary_skip_single_child: bool = True
-    summary_chunk_threshold: int = 10
-    summary_requests_per_node: int = Field(default=2, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_REQUESTS_PER_NODE)
+
     #: LLM requests budgeted per tag group in one agentic distill session.
     #: Raise for models that spend turns on prose or notebook tools before
     #: they reach ``save_page()`` - the session's retry budgets are added on
@@ -125,27 +106,7 @@ class BudgetConfig(_KompendBaseModel):
     #: ``1`` keeps one turn at one window; a model that wants more spends more
     #: turns, which the research share already bounds.
     generation_research_calls_per_turn: int = Field(default=1, ge=1, validation_alias=EnvVar.BUDGET_GENERATION_RESEARCH_CALLS_PER_TURN)
-    summary_session_batch_size: int = Field(default=20, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_BATCH_SIZE)
-    summary_session_stall_retries: int = Field(default=1, ge=0, validation_alias=EnvVar.BUDGET_SUMMARY_SESSION_STALL_RETRIES)
-    #: Consecutive successful sessions that restore one step of a batch
-    #: limit a provider refusal halved. ``0`` keeps the halved limit for the
-    #: rest of the tree.
-    summary_recovery_sessions: int = Field(default=3, ge=0, validation_alias=EnvVar.BUDGET_SUMMARY_RECOVERY_SESSIONS)
-    #: Traversal planning for the chunk-tree summarizer. ``"off"``
-    #: summarizes the whole tree; ``"auto"`` plans one level at a time with
-    #: the decision model, skipping branches the task does not need.
-    summary_traversal: Literal["off", "auto"] = Field(default="off", validation_alias=EnvVar.BUDGET_SUMMARY_TRAVERSAL)
-    #: Most children one planned level may expand. The plan is a contract:
-    #: a window that spends past the remaining budget is sent back.
-    summary_traversal_max_nodes: int = Field(default=200, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_TRAVERSAL_MAX_NODES)
-    #: Most summarizer windows one planned tree may spend.
-    summary_traversal_max_windows: int = Field(default=2000, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_TRAVERSAL_MAX_WINDOWS)
-    #: Trees below this many nodes skip planning — the planner is pure
-    #: overhead on a tree that summarizes in one pass anyway.
-    summary_traversal_min_nodes: int = Field(default=50, ge=1, validation_alias=EnvVar.BUDGET_SUMMARY_TRAVERSAL_MIN_NODES)
-    #: Decision model override for traversal planning; falls back to
-    #: ``decision.model`` when unset.
-    summary_traversal_model: str | None = Field(default=None, validation_alias=EnvVar.BUDGET_SUMMARY_TRAVERSAL_MODEL)
+
     #: Characters served per ``read_source()`` call in the write-page
     #: synthesis. A longer source is read in several windows (the agent
     #: pages through it) — it is never shortened.
@@ -232,14 +193,6 @@ class CompileConfig(_KompendBaseModel):
     sources_dir: str = "sources"
     output_dir: str = "wiki"
 
-    compiler: Compiler = Compiler.GRAPH
-    #: Experimental consent for the whole-corpus WiCER backend. ``compiler =
-    #: "wicer"`` alone no longer selects it - the factory refuses the backend
-    #: without this flag, because a new pin set changes the generation
-    #: conversation id and invalidates every finished transcript. Targeted
-    #: refinement (``kompend refine``) is the supported path; the flag keeps
-    #: the paper-compatible benchmark mode reachable and explicit.
-    experimental_wicer_whole_corpus: bool = Field(default=False, validation_alias=EnvVar.EXPERIMENTAL_WICER_WHOLE_CORPUS)
     image_mode: ImageMode = Field(default=ImageMode.FILE, validation_alias=EnvVar.IMAGE_MODE)
     vlm_min_image_bytes: int = 2048
     vlm_min_image_dimension: int = 64

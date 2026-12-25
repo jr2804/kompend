@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from kompend.core.config.enums import (
     AttachmentMode,
-    Compiler,
     ContextManagerPreset,
     ExtractionStrategy,
     Flavor,
@@ -86,7 +85,6 @@ __all__ = [
     "BudgetConfig",
     "CompactionConfig",
     "CompileConfig",
-    "Compiler",
     "ConceptMergeProfile",
     "ContextManagerPreset",
     "DecisionConfig",

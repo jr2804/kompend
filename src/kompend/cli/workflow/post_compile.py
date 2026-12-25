@@ -315,17 +315,6 @@ def print_compile_summary(wiki: CompiledWiki) -> None:
         ct = meta_int(meta.get("llm_completion_tokens"))
         parts.append(f"{llm_calls} LLM call(s) ({pt}+{ct}={pt + ct} token(s))")
 
-    wicer_iters = meta.get("wicer_iterations")
-    if wicer_iters:
-        wicer_refs = meta.get("wicer_refinements", 0)
-        parts.append(f"WiCER {wicer_iters} iter(s), {wicer_refs} refinement(s)")
-        wc = meta.get("wicer_llm_calls")
-        if wc:
-            parts.append(f"+{wc} probe/eval call(s)")
-        if meta.get("wicer_evaluation_unavailable"):
-            unevaluated = meta_int(meta.get("wicer_probes_unevaluated"))
-            parts.append(f"evaluation unavailable ({unevaluated} probe(s) unevaluated, no recompile)")
-
     decision_state = meta.get("decision_model_state")
     if decision_state in ("answered", "not_configured", "unavailable"):
         # The compile summary names the sidecar's contribution instead of

@@ -1,9 +1,8 @@
-"""Integration validation: hierarchical chunk tree end-to-end across scaling matrix.
+"""Integration validation: hierarchical chunk tree end-to-end.
 
 Covers all acceptance criteria from knox-7q3z:
-- Strategy selection for (doc_size, context_window) pairs
 - Structured content preservation (tables, equations, figures)
-- Adaptive strategy correctness (single_pass, two_level, multi_resolution)
+- Tree structure: internal nodes group headings, leaves carry content
 - Retrieval budget management
 - Cross-reference checking (entity dedup, contradiction detection)
 - Cache behavior (serialization round-trip, version invalidation)
@@ -18,7 +17,6 @@ import pytest
 
 from kompend.chunking import HierarchicalChunker
 from kompend.core.models import (
-    ChunkStrategy,
     ChunkTree,
     CompiledWiki,
     DocumentElement,
@@ -38,58 +36,7 @@ from kompend.search.budget import ContextBudgetManager, RetrievalMode
 from tests.fixtures.documents import make_test_doc
 
 # ---------------------------------------------------------------------------
-# 1. Scaling matrix — strategy selection
-# ---------------------------------------------------------------------------
-
-
-class TestStrategySelection:
-    """Validate strategy selection across (doc_size, context_window) pairs."""
-
-    def test_small_doc_small_cw_single_pass(self) -> None:
-        """Small doc (note/email) with 32K CW → single_pass."""
-        doc = make_test_doc(num_paragraphs=1, include_tables=False, include_code=False, include_images=False)
-        chunker = HierarchicalChunker(max_tokens=32000)
-        tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.SINGLE_PASS
-
-    def test_small_doc_large_cw_single_pass(self) -> None:
-        """Small doc with 1M+ CW → single_pass."""
-        doc = make_test_doc(num_paragraphs=1, include_tables=False, include_code=False, include_images=False)
-        chunker = HierarchicalChunker(max_tokens=1000000)
-        tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.SINGLE_PASS
-
-    def test_medium_doc_small_cw_two_level(self) -> None:
-        """Medium doc (20-100pp) with 4K CW → two_level (doc exceeds CW but not by 10x)."""
-        doc = make_test_doc(num_paragraphs=50, include_tables=False, include_code=False, include_images=False)
-        chunker = HierarchicalChunker(max_tokens=4000)
-        tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.TWO_LEVEL
-
-    def test_medium_doc_large_cw_single_pass(self) -> None:
-        """Medium doc with 100K CW → single_pass (doc fits)."""
-        doc = make_test_doc(num_paragraphs=50, include_tables=False, include_code=False, include_images=False)
-        chunker = HierarchicalChunker(max_tokens=100000)
-        tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.SINGLE_PASS
-
-    def test_large_doc_small_cw_multi_resolution(self) -> None:
-        """Large doc (>>100pp) with 2K CW → multi_resolution (doc >>10x CW)."""
-        doc = make_test_doc(num_paragraphs=250, include_tables=False, include_code=False, include_images=False)
-        chunker = HierarchicalChunker(max_tokens=2000)
-        tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.MULTI_RESOLUTION
-
-    def test_large_doc_large_cw_two_level(self) -> None:
-        """Large doc with 10K CW → two_level (doc exceeds CW but not by 10x)."""
-        doc = make_test_doc(num_paragraphs=250, include_tables=False, include_code=False, include_images=False)
-        chunker = HierarchicalChunker(max_tokens=10000)
-        tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.TWO_LEVEL
-
-
-# ---------------------------------------------------------------------------
-# 2. Structured content preservation
+# 1. Structured content preservation
 # ---------------------------------------------------------------------------
 
 
@@ -166,41 +113,40 @@ class TestStructuredContentPreservation:
 
 
 # ---------------------------------------------------------------------------
-# 3. Adaptive strategy correctness
+# 2. Tree structure
 # ---------------------------------------------------------------------------
 
 
-class TestAdaptiveStrategyCorrectness:
-    """Verify tree structure matches expected strategy behavior."""
+class TestTreeStructure:
+    """Verify the tree structure: internal nodes group, leaves carry content."""
 
-    def test_single_pass_no_summaries(self) -> None:
-        """single_pass tree has no summaries on internal nodes."""
+    def test_internal_nodes_carry_no_content(self) -> None:
+        """Internal nodes group headings; content lives on the leaves only."""
         doc = make_test_doc(num_paragraphs=1, include_tables=False, include_code=False, include_images=False)
         chunker = HierarchicalChunker(max_tokens=32000)
         tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.SINGLE_PASS
         for n in tree.nodes.values():
+            assert not hasattr(n, "summary")
             if n.children_ids:
-                assert n.summary == "", f"Internal node {n.id} should have no summary in single_pass"
+                assert n.chunk is None, f"Internal node {n.id} should carry no prose content"
+                assert n.structured is None, f"Internal node {n.id} should carry no structured content"
 
-    def test_two_level_root_summary_generated(self) -> None:
-        """two_level tree has root + section nodes + leaves."""
+    def test_root_groups_sections(self) -> None:
+        """The root is depth 0 and has section children."""
         doc = make_test_doc(num_paragraphs=10, include_tables=False, include_code=False, include_images=False)
         chunker = HierarchicalChunker(max_tokens=300)
         tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.TWO_LEVEL
         root = tree.nodes[tree.root_id]
         assert root.depth == 0
         assert len(root.children_ids) > 0
 
-    def test_multi_resolution_full_depth(self) -> None:
-        """multi_resolution tree has full depth with all internal nodes."""
+    def test_large_doc_full_depth(self) -> None:
+        """A large document produces a full-depth tree with internal nodes."""
         doc = make_test_doc(num_paragraphs=200, include_tables=False, include_code=False, include_images=False)
         chunker = HierarchicalChunker(max_tokens=2000)
         tree = chunker.chunk(doc)
-        assert tree.strategy == ChunkStrategy.MULTI_RESOLUTION
         internal = _count_internal_nodes(tree)
-        assert internal > 0, "Expected internal nodes in multi_resolution tree"
+        assert internal > 0, "Expected internal nodes in a large tree"
         depths = {n.depth for n in tree.nodes.values()}
         assert max(depths) > 1, f"Expected depth > 1, got max depth {max(depths)}"
 
@@ -226,7 +172,7 @@ class TestAdaptiveStrategyCorrectness:
 
 
 # ---------------------------------------------------------------------------
-# 4. Retrieval budget management
+# 3. Retrieval budget management
 # ---------------------------------------------------------------------------
 
 
@@ -292,7 +238,7 @@ class TestRetrievalBudget:
 
 
 # ---------------------------------------------------------------------------
-# 5. Cross-reference checking
+# 4. Cross-reference checking
 # ---------------------------------------------------------------------------
 
 
@@ -328,7 +274,7 @@ class TestCrossReferenceChecking:
 
 
 # ---------------------------------------------------------------------------
-# 6. Cache behavior
+# 5. Cache behavior
 # ---------------------------------------------------------------------------
 
 
@@ -343,7 +289,6 @@ class TestCacheBehavior:
         serialized = original.to_dict()
         restored = ChunkTree.from_dict(serialized)
         assert isinstance(restored, ChunkTree)
-        assert restored.strategy == original.strategy
         assert restored.source_file == original.source_file
         assert set(restored.nodes.keys()) == set(original.nodes.keys())
         for nid in original.nodes:
@@ -399,7 +344,7 @@ class TestCacheBehavior:
 
 
 # ---------------------------------------------------------------------------
-# 7. WikiNode hierarchy
+# 6. WikiNode hierarchy
 # ---------------------------------------------------------------------------
 
 
@@ -426,7 +371,7 @@ class TestWikiNodeHierarchy:
 
 
 # ---------------------------------------------------------------------------
-# 8. End-to-end chunking smoke
+# 7. End-to-end chunking smoke
 # ---------------------------------------------------------------------------
 
 
@@ -452,7 +397,6 @@ class TestEndToEndPipeline:
         chunker = HierarchicalChunker(max_tokens=512)
         tree = chunker.chunk(doc)
         assert _leaf_chunks(tree) == []
-        assert tree.strategy == ChunkStrategy.SINGLE_PASS
 
 
 # ---------------------------------------------------------------------------

@@ -319,7 +319,7 @@ Every `kompend lint all` (or any lint sub-command) appends a structured entry to
 | `duration_seconds` | Wall-clock time of the lint run |
 | `options` | Active rules, `enable_llm`, `fix` |
 | `llm` | Model name + token usage (or `null` for structural-only) |
-| `config_snapshot` | Relevant compile settings (compiler, chunk size, model, fallback chain) |
+| `config_snapshot` | Relevant compile settings (model, fallback chain) |
 | `wiki_meta` | Node count |
 | `report` | Full `LintReport` (health score, per-rule results) |
 

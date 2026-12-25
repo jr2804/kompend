@@ -27,7 +27,6 @@ import kompend.llm.models as _llm_models
 from kompend.chunking import HierarchicalChunker
 from kompend.compilation.base import BaseCompiler
 from kompend.compilation.two_phase import slugify
-from kompend.compilation.wicer import WiCERCompiler
 from kompend.core.config import EmbeddingConfig, Flavor, LLMConfig
 from kompend.core.models import Chunk, ChunkTree, CompiledWiki, ResolvedChunk, WikiNode
 from kompend.core.models.enums import NodeType
@@ -94,25 +93,6 @@ def test_compiler_produces_wiki(
     wiki: CompiledWiki = compiler.compile(raw_chunks)
     assert wiki is not None
     assert hasattr(wiki, "nodes")
-
-    writer = _vault_for(tmp_path)
-    out_dir = tmp_path / "vault"
-    writer.write(wiki, out_dir)
-    assert out_dir.exists()
-
-
-def test_wicer_compiler_produces_wiki(
-    raw_chunks: list[ResolvedChunk],
-    tmp_path: Path,
-    mock_llm: None,
-) -> None:
-    """WiCER backend (wicer) also produces a wiki under the mock surface."""
-    config = _make_config(tmp_path)
-    config.llm.request_ceiling_s = 30
-
-    compiler = WiCERCompiler(config=config, base_compiler=_StubCompiler())
-    wiki: CompiledWiki = compiler.compile(raw_chunks)
-    assert wiki is not None
 
     writer = _vault_for(tmp_path)
     out_dir = tmp_path / "vault"

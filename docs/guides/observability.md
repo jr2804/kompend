@@ -56,7 +56,7 @@ export KOMP_OTEL_SERVICE_NAME="kompend"
 Then run any kompend command that invokes agents:
 
 ```bash
-kompend -w wiki compile --tier wicer
+kompend -w wiki compile
 # or
 kompend -w wiki lint all
 # or
@@ -120,7 +120,7 @@ receiver (typically `:4318`):
 
 ### High-volume runs: enable sampling
 
-A long compile (`--tier wicer`) can emit thousands of spans. `BatchSpanProcessor`
+A long compile can emit thousands of spans. `BatchSpanProcessor`
 exports everything by default. For high-volume runs, enable ratio-based sampling:
 
 ```bash

@@ -9,7 +9,6 @@ from kompend.core.models import (
     CHUNK_TREE_CACHE_VERSION,
     Chunk,
     ChunkNode,
-    ChunkStrategy,
     ChunkTree,
     CompiledWiki,
     CrossReferenceIssue,
@@ -165,16 +164,6 @@ def test_element_type_json_roundtrip() -> None:
     assert '"table"' in serialized
 
 
-# ── ChunkStrategy ────────────────────────────────────────────────────────
-
-
-def test_chunk_strategy_values() -> None:
-    assert ChunkStrategy.SINGLE_PASS.value == "single_pass"
-    assert ChunkStrategy.TWO_LEVEL.value == "two_level"
-    assert ChunkStrategy.MULTI_RESOLUTION.value == "multi_resolution"
-    assert str(ChunkStrategy.SINGLE_PASS) == "single_pass"
-
-
 # ── StructuredData types ─────────────────────────────────────────────────
 
 
@@ -225,7 +214,6 @@ def test_chunk_node_leaf_prose() -> None:
     node = ChunkNode(id="n1", chunk=chunk, depth=2)
     assert node.chunk is not None
     assert node.structured is None
-    assert node.summary == ""
 
 
 def test_chunk_node_leaf_structured() -> None:
@@ -237,10 +225,9 @@ def test_chunk_node_leaf_structured() -> None:
 
 
 def test_chunk_node_internal() -> None:
-    node = ChunkNode(id="section1", summary="Section summary", depth=1)
+    node = ChunkNode(id="section1", depth=1)
     assert node.chunk is None
     assert node.structured is None
-    assert node.summary == "Section summary"
 
 
 def test_tree_leaves(sample_tree: tuple[ChunkTree, dict[str, ChunkNode]]) -> None:
@@ -370,7 +357,6 @@ def test_node_roundtrip_internal(sample_tree: tuple[ChunkTree, dict[str, ChunkNo
     _, nodes = sample_tree
     node = nodes["section-a"]
     restored = ChunkNode.from_dict(node.to_dict())
-    assert restored.summary == "Section A summary"
     assert restored.children_ids == ["leaf-1", "leaf-2"]
     assert restored.chunk is None
     assert restored.structured is None
@@ -383,7 +369,6 @@ def test_tree_full_roundtrip(sample_tree: tuple[ChunkTree, dict[str, ChunkNode]]
     json_str = json.dumps(d)
     restored = ChunkTree.from_dict(json.loads(json_str))
     assert restored.root_id == tree.root_id
-    assert restored.strategy == tree.strategy
     assert set(restored.nodes.keys()) == set(tree.nodes.keys())
     # Verify leaf-2 structured data survived
     leaf2 = restored.nodes["leaf-2"]
@@ -398,7 +383,7 @@ def test_tree_serialization_includes_version(sample_tree: tuple[ChunkTree, dict[
 
 
 def test_tree_deserialization_version_mismatch() -> None:
-    bad_data = {"version": 999, "root_id": "x", "nodes": {}, "strategy": "single_pass"}
+    bad_data = {"version": 999, "root_id": "x", "nodes": {}}
     with pytest.raises(ValueError, match="version mismatch"):
         ChunkTree.from_dict(bad_data)
 
@@ -416,14 +401,13 @@ def test_tree_heading_path_roundtrip(sample_tree: tuple[ChunkTree, dict[str, Chu
 @pytest.fixture
 def sample_tree() -> tuple[ChunkTree, dict[str, ChunkNode]]:
     nodes = {
-        "root": ChunkNode(id="root", children_ids=["section-a", "section-b"], depth=0, summary="Root"),
+        "root": ChunkNode(id="root", children_ids=["section-a", "section-b"], depth=0),
         "section-a": ChunkNode(
             id="section-a",
             parent_id="root",
             children_ids=["leaf-1", "leaf-2"],
             depth=1,
             heading_chain=("Chapter 1", "Section A"),
-            summary="Section A summary",
             token_count=10,
         ),
         "section-b": ChunkNode(
@@ -432,7 +416,6 @@ def sample_tree() -> tuple[ChunkTree, dict[str, ChunkNode]]:
             children_ids=["leaf-3"],
             depth=1,
             heading_chain=("Chapter 1", "Section B"),
-            summary="Section B summary",
             token_count=5,
         ),
         "leaf-1": ChunkNode(
@@ -463,7 +446,6 @@ def sample_tree() -> tuple[ChunkTree, dict[str, ChunkNode]]:
     tree = ChunkTree(
         root_id="root",
         nodes=nodes,
-        strategy=ChunkStrategy.MULTI_RESOLUTION,
     )
     return tree, nodes
 

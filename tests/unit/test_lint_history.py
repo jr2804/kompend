@@ -106,7 +106,6 @@ class TestSaveLoad:
         assert len(loaded) == 1
         assert loaded[0].options == LintRunOptions(context="check", fix=False)
         assert loaded[0].config_snapshot == LintConfigSnapshot(
-            compiler="graph",
             default_model="test-model",
             fallback_chain=[],
         )
@@ -129,7 +128,6 @@ class TestSaveLoad:
         }
         assert json.loads(str(columns["options"])) == {"context": "check", "fix": False}
         assert json.loads(str(columns["config_snapshot"])) == {
-            "compile.compiler": "graph",
             "compile.llm.default_model": "test-model",
             "compile.llm.fallback_chain": [],
         }
@@ -220,7 +218,6 @@ class TestEntryFromReport:
             duration_seconds=2.5,
             options=LintRunOptions(context="check", fix=False),
             config={
-                "compile.compiler": "wicer",
                 "compile.llm.default_model": "openai/gpt-4o",
                 "compile.llm.fallback_chain": ["anthropic/claude-3.5-sonnet"],
             },
@@ -229,7 +226,6 @@ class TestEntryFromReport:
         )
         assert entry.duration_seconds == 2.5
         assert entry.options == LintRunOptions(context="check", fix=False)
-        assert entry.config_snapshot.compiler == "wicer"
         assert entry.config_snapshot.default_model == "openai/gpt-4o"
         assert entry.wiki_meta.node_count == 42
         assert entry.llm == LintLlmMeta(model="openai/gpt-4o", usage=_usage())
@@ -449,7 +445,6 @@ def _make_entry(*, timestamp: str = "2025-01-01T00:00:00+00:00", score: float = 
         options=LintRunOptions(context="check", fix=False),
         llm=None,
         config_snapshot=LintConfigSnapshot(
-            compiler="graph",
             default_model="test-model",
             fallback_chain=[],
         ),

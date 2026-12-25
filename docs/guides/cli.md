@@ -229,7 +229,7 @@ kompend compile [OPTIONS] FILES...
 
 | Flag | Default | Description |
 |------|---------|------------|
-| Output shape (`--format`, `--image-mode`, `--flavor`, `--compiler`, `--kind`) and tuning values (budgets, timeouts, decay params) are **config-only** — set them with `kompend config set compile.<key> <val>` or override per-run with `--set compile.<key>=<val>`. |  |  |
+| Output shape (`--format`, `--image-mode`, `--flavor`, `--kind`) and tuning values (budgets, timeouts, decay params) are **config-only** — set them with `kompend config set compile.<key> <val>` or override per-run with `--set compile.<key>=<val>`. |  |  |
 | `--index/--no-index` | on | Index compiled wiki in the vector store for semantic search |
 | `--embed-model` | — | Embedding model for the vector store |
 | `--vlm-model` | — | Vision model for captioning images during resolution |

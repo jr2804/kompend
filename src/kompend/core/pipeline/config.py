@@ -1,6 +1,6 @@
 """Pipeline constants, tier definitions, and configuration.
 
-This module re-exports the tier/compiler enums (defined in
+This module re-exports the tier enum (defined in
 :mod:`kompend.core.config`, next to the config fields that select them)
 and defines :data:`PipelineConfig`, the dataclass consumed by
 :class:`WikiPipeline` and its factory :func:`build_pipeline`.
@@ -18,7 +18,6 @@ from typing import Any
 from kompend.core.config import (
     AttachmentMode,
     BudgetConfig,
-    Compiler,
     DisplayConfig,
     EmbeddingConfig,
     ImageMode,
@@ -34,7 +33,6 @@ from kompend.core.paths import VaultPaths
 from kompend.preprocessing.parsers.options import ParserOptions
 
 __all__ = [
-    "Compiler",
     "DisplayConfig",
     "ImageMode",
     "OutputFormat",
@@ -43,7 +41,7 @@ __all__ = [
     "TierInfo",
 ]
 
-# Compiler/Tier/TierInfo live in kompend.core.config (next to the config
+# Tier/TierInfo live in kompend.core.config (next to the config
 # fields that select them); they are re-exported here for the pipeline
 # module's long-standing import surface.
 
@@ -104,8 +102,7 @@ class PipelineConfig:
     ignore_patterns: list[str] | None = None  # glob patterns to exclude
     respect_gitignore: bool = True  # respect .gitignore in source dir
     recursive: bool = True  # scan sources_dir subdirectories (paths.recursive)
-    compiler: Compiler = Compiler.GRAPH  # C4: compiler backend selection
-    experimental_wicer_whole_corpus: bool = False  # consent flag for the experimental whole-corpus WiCER backend
+
     privacy_filter: bool = True  # redact PII/secrets from parsed content
     memory_enabled: bool = True  # Track node confidence/tiers/supersession/decay
     reference_extraction: bool = False  # compile.reference_extraction: opt-in reference pre-pass
@@ -235,8 +232,6 @@ class PipelineConfig:
             ignore_patterns=list(kompend.ignore.patterns),
             respect_gitignore=kompend.compile.respect_gitignore,
             recursive=kompend.paths.recursive,
-            compiler=Compiler(kompend.compile.compiler),
-            experimental_wicer_whole_corpus=kompend.compile.experimental_wicer_whole_corpus,
             privacy_filter=kompend.trust.privacy_filter,
             max_concurrent_heavy_parses=kompend.ingest.max_concurrent_heavy_parses,
             memory_enabled=kompend.compile.memory_enabled,

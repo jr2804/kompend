@@ -23,10 +23,10 @@ Targeted refinement instead:
    strict improvement; a regression or a tie discards it and stops; the
    decision model adjudicates the marginal band when one is configured.
 
-The probe/evaluate/diagnose steps are the WiCER loop's own — the shared
-``probe`` / ``wicer-eval`` cache layers and the single batching definitions
-live in :mod:`kompend.compilation.wicer`; this module supplies the target
-scope, the narrowing, the merge and the gate.
+The probe/evaluate/diagnose steps are the shared refinement probe service's
+own - the ``probe`` / ``wicer-eval`` cache layers and the single batching
+definitions live in :mod:`kompend.compilation.refinement_probe`; this module
+supplies the target scope, the narrowing, the merge and the gate.
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ from typing import Final
 from kompend.agents.decision import decide_refinement_gate
 from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.compilation.flows.generation import gen_cache_deps
+from kompend.compilation.refinement_probe import EvalOutcome, RefinementProbeLoop, WicerEvalStatus
 from kompend.compilation.two_phase import ExtractionSet, TwoPhaseCompiler
-from kompend.compilation.wicer import EvalOutcome, WiCERCompiler, WicerEvalStatus
 from kompend.core.models import (
     ChunkTree,
     CompiledWiki,
@@ -247,13 +247,13 @@ class TargetedRefiner:
             # the run must not leave probe batches sized against a window the
             # provider has already rejected.
             context_window = getattr(getattr(compiler, "_window", None), "current", None)
-        # The WiCER loop owns the probe/evaluate/diagnose steps: one
+        # The shared probe service owns the probe/evaluate/diagnose steps: one
         # definition of the batching, the cache layers ("probe",
         # "wicer-eval") and the judge calls. The refinement compiler is its
-        # base, so the loop's cache is the run's CacheStore — the fixed probe
+        # base, so the loop's cache is the run's CacheStore - the fixed probe
         # set is paid for once and the gate reuses it. Its compile() is never
         # invoked: refinement loads the baseline instead of blind-compiling.
-        self._loop = WiCERCompiler(config=config, base_compiler=compiler, context_window=context_window)
+        self._loop = RefinementProbeLoop(config=config, base_compiler=compiler, context_window=context_window)
         self._max_iterations = max(1, config.budget.refine_max_iterations)
         self._max_seconds = config.budget.refine_max_seconds
 

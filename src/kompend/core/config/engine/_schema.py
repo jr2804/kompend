@@ -85,6 +85,24 @@ REMOVED_KEYS: dict[str, list[str]] = {  # nocheck: str-registry — frozen list 
         # them (an entity is gated by entity_min_sources; no page cap exists).
         "min_concept_sources",
         "max_concept_pages",
+        # The whole-corpus WiCER backend is gone; targeted refinement
+        # ('kompend refine') owns its own budgets (refine_max_*).
+        "wicer_max_iterations",
+        "wicer_max_seconds",
+        # The chunk-tree summarizer / traversal stack was removed: no internal
+        # node summaries, no summary sessions, no traversal planning.
+        "summary_window_chars",
+        "summary_skip_single_child",
+        "summary_chunk_threshold",
+        "summary_requests_per_node",
+        "summary_session_batch_size",
+        "summary_session_stall_retries",
+        "summary_recovery_sessions",
+        "summary_traversal",
+        "summary_traversal_max_nodes",
+        "summary_traversal_max_windows",
+        "summary_traversal_min_nodes",
+        "summary_traversal_model",
     ],
     # [search.agentic] opted into the split agentic query path; the query
     # session is unified, so the gate and its knobs are gone.
@@ -96,8 +114,11 @@ REMOVED_KEYS: dict[str, list[str]] = {  # nocheck: str-registry — frozen list 
     "compile.llm": ["role_models", "fallback_max_retries"],
     # `compile.mode` selected a pipeline mode, but the tier flags
     # (`start_at_tier` / `stop_at_tier`) cover the same ground and are the
-    # only ones the pipeline reads.
-    "compile": ["mode"],
+    # only ones the pipeline reads. `compile.compiler` selected a compile
+    # backend and `compile.experimental_wicer_whole_corpus` consented the
+    # whole-corpus WiCER loop - both are gone: TwoPhaseCompiler is the only
+    # backend and targeted refinement ('kompend refine') is the supported path.
+    "compile": ["mode", "compiler", "experimental_wicer_whole_corpus"],
     # The whole [compile.pdf] section. It configured the kompend-owned docling and
     # liteparse backends, which parsecraft supersedes; nothing reads it now.
     # The keys are listed individually so an older vault is stripped with a

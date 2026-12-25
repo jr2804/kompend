@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, NotRequired, Protocol, TypedDict
+from typing import Any, Protocol, TypedDict
 
 from kompend.compilation.schema import GenerationPage
 from kompend.core.config._configs import LlmDataFormat
@@ -297,33 +297,6 @@ class WriteDeps:
 
 
 @dataclass
-class SummarizerDeps:
-    """Runtime context for the agentic summarizer agent.
-
-    The agent iterates over internal chunk nodes and writes a summary for each.
-
-    Attributes:
-        nodes: List of node records (id, heading path, content).
-        results: Collected summaries keyed by node id.
-        source_id: Identifier for the tree being summarized.
-    """
-
-    nodes: list[SummaryNode]
-    results: dict[str, str] = field(default_factory=dict)
-    source_id: str = "summarizer"
-    current_node: SummaryNode | None = None
-    #: Node ids whose content window this conversation already carried.
-    #: ``next_node`` hands each window over once; a repeat answers with a
-    #: pointer, so a model that peeks through a batch cannot grow the
-    #: conversation by a window per request.
-    delivered: set[str] = field(default_factory=set)
-    #: Tool calls this session has made, by tool name. Diagnostic only: a
-    #: session that spends its whole turn budget in seconds is looping, and
-    #: the histogram names the call it looped on.
-    turns: dict[str, int] = field(default_factory=dict)
-
-
-@dataclass
 class DistillAgentDeps:
     """Runtime context for the agentic distill agent.
 
@@ -408,15 +381,6 @@ class VerificationPage(TypedDict):
 
     slug: str
     content: str
-
-
-class SummaryNode(TypedDict):
-    """One internal chunk node the agentic summarizer may summarize."""
-
-    id: str
-    heading_chain: str
-    content: str
-    focus: NotRequired[str]
 
 
 class DistillNote(TypedDict):

@@ -14,7 +14,6 @@ __all__ = [
     "CacheDeps",
     "ChunkField",
     "ChunkNodeField",
-    "ChunkStrategy",
     "ChunkTreeField",
     "EdgeType",
     "ElementType",
@@ -114,24 +113,7 @@ class ChunkNodeField(StrEnum):
     HEADING_CHAIN = "heading_chain"
     CHUNK = "chunk"
     STRUCTURED = "structured"
-    SUMMARY = "summary"
     TOKEN_COUNT = "token_count"  # noqa: S105
-
-
-class ChunkStrategy(StrEnum):
-    """How a document was chunked — determines downstream processing depth.
-
-    - ``SINGLE_PASS``: document fits in context window; trivial tree (root +
-      leaves). No summaries needed.
-    - ``TWO_LEVEL``: document is <= 8× context window; root + section nodes +
-      leaves. Root-level summary generated for navigation.
-    - ``MULTI_RESOLUTION``: document is >> 8× context window; full-depth tree
-      with summaries at every internal node for multi-resolution navigation.
-    """
-
-    SINGLE_PASS = "single_pass"  # noqa: S105
-    TWO_LEVEL = "two_level"
-    MULTI_RESOLUTION = "multi_resolution"
 
 
 class ChunkTreeField(StrEnum):
@@ -141,7 +123,6 @@ class ChunkTreeField(StrEnum):
     ROOT_ID = "root_id"
     NODES = "nodes"
     SOURCE_FILE = "source_file"
-    STRATEGY = "strategy"
 
 
 class EdgeType(StrEnum):

@@ -1955,9 +1955,9 @@ def build_tree_texts(
 ) -> list[str]:
     """Build hierarchical text blocks from a ChunkTree.
 
-    Internal nodes produce heading + summary. Leaf nodes produce
-    full text. The result is a list of text blocks that preserve
-    the document's heading hierarchy.
+    Leaf nodes produce their full text (prose, or structured content) under
+    their heading path; internal nodes produce nothing. The result is a list
+    of text blocks that preserve the document's heading hierarchy.
 
     Parameters
     ----------
@@ -1980,7 +1980,7 @@ def build_tree_texts(
         asset_mode = "inline"
     texts: list[str] = []
     for node in tree.walk():
-        if node.chunk is None and not node.structured and not node.summary:
+        if node.chunk is None and node.structured is None:
             continue
         heading_prefix = ""
         if node.heading_chain:
@@ -2028,9 +2028,6 @@ def build_tree_texts(
         elif node.chunk is not None:
             # Leaf prose node — full text.
             texts.append(f"{heading_prefix}{node.chunk.text}")
-        elif node.summary:
-            # Internal node — summary only.
-            texts.append(f"{heading_prefix}[summary: {node.summary}]")
     return texts
 
 

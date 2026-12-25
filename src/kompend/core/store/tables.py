@@ -117,7 +117,7 @@ chunks: Final[Table] = Table(
     Column("payload", Text, nullable=False),
 )
 
-#: LLM / resolve / generate / summary cache layers (CacheStore). Layer-scoped
+#: LLM / resolve / generate cache layers (CacheStore). Layer-scoped
 #: because the same dependency key can appear under different layers.
 extractions: Final[Table] = Table(
     "extractions",
