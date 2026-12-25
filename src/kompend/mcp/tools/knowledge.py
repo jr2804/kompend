@@ -203,7 +203,7 @@ def refine_wiki(
         "pinned_facts": report.pinned_facts,
         "iterations": [
             {
-                "iteration": item.iteration,
+                WikiField.ITERATION.value: item.iteration,
                 "probes": item.probes,
                 "accepted": item.accepted,
                 "reason": item.reason,
