@@ -313,7 +313,7 @@ def _caption_deps(att: Attachment, vlm_model: str | None, *, ignore_model: bool)
     ``content_digest`` is the manifest's digest of the file bytes, so a
     replaced image misses even when its path is unchanged. ``ignore_model``
     (``compile.cache_ignore_model``) keeps a model switch from invalidating
-    every caption - the same trade the summarizer cache offers.
+    every caption - the same trade every other cache layer offers.
     """
     deps = {"image": att.content_digest or att.path, "prompt": caption_prompt_identity()}
     if not ignore_model:

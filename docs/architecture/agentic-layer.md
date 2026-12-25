@@ -27,7 +27,7 @@ flowchart TD
     classDef model fill:#f3e5f5,stroke:#6a1b9a,stroke-width:2px,color:#1B1B1B
 
     STAGE["Pipeline stage<br/>compile · query · lint · distill · doctor"]
-    SPEC["AgentSpec registry<br/>32 specs · typed result + deps · template"]
+    SPEC["AgentSpec registry<br/>33 specs · typed result + deps · template"]
     BASE["KompendAgentBase<br/>window planning · transient retry · failure classes<br/>compact input formats · output ceiling"]
     CAP["Harness capabilities<br/>compaction · step persistence · memory<br/>conversation search · system reminders"]
     KM["ModelRuntimeHooks<br/>json_repair · usage tracking · native thinking"]
