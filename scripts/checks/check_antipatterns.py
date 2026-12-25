@@ -216,7 +216,6 @@ _NO_CHECK_RE = re.compile(r"#\s*nocheck:", re.IGNORECASE)
 #: call sites. Extend when a new enum gains consumers.
 _VOCAB_ENUM_NAMES: frozenset[str] = frozenset(
     {
-        "Compiler",
         "ContextManagerPreset",
         "Flavor",
         "ImageMode",

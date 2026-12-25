@@ -88,7 +88,6 @@ ENFORCED_ENUMS: list[tuple[str, str, list[str]]] = [
 KEYWORD_ARG_ENUMS: dict[str, str] = {  # nocheck: str-registry — keys are keyword names, values are enum class names looked up later
     "role": "LLMRole",
     "task": "AgentTask",
-    "compiler": "Compiler",
     "start_at_tier": "Tier",
     "stop_at_tier": "Tier",
 }
