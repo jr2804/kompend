@@ -45,6 +45,7 @@ from kompend.core.models.enums import NodeType
 from kompend.core.models.metadata import meta_dict, meta_str, meta_str_list
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.llm.context_window import ContextSource, ContextWindow
+from kompend.llm.usage import UsageTracker
 from tests.conftest import make_tmp_vault
 
 # ===========================================================================
@@ -1425,6 +1426,29 @@ class TestWiCERUsageAccounting:
         wiki = compiler.compile(chunks)
         assert wiki.metadata["wicer_llm_calls"] >= 1
         assert wiki.metadata["wicer_llm_prompt_tokens"] > 0
+
+    def test_usage_tracker_delegates_to_base_compiler_while_compiling(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The progress bar reads the base compiler's live rate, not WiCER's idle one."""
+        config = PipelineConfig(
+            source_dir=make_tmp_vault(),
+            output_dir=make_tmp_vault(),
+            llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
+            embedding=EmbeddingConfig(model="model"),
+        )
+        base = TwoPhaseCompiler(config=config, base=GraphCompiler("model"))
+        compiler = WiCERCompiler(config=config, base_compiler=base, context_window=_make_test_cw())
+        seen: list[UsageTracker] = []
+
+        def _fake_compile(*args: object, **kwargs: object) -> CompiledWiki:
+            del args, kwargs
+            seen.append(compiler.usage_tracker)
+            return CompiledWiki(nodes=[], edges=[], toc=[], metadata={})
+
+        monkeypatch.setattr(base, "compile", _fake_compile)
+        compiler._blind_compile([])
+
+        assert seen == [base._usage_tracker]
+        assert compiler.usage_tracker is compiler._usage_tracker
 
 
 # ===========================================================================

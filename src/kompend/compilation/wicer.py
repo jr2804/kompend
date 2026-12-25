@@ -200,6 +200,9 @@ class WiCERCompiler(BaseCompiler):
         # records into it, so the done line reports the provider's numbers
         # instead of a sum of per-agent counters.
         self._usage_tracker = UsageTracker(throughput_window_tokens=config.llm.throughput_window_tokens)
+        # Tracker of whichever step is running: base compilation delegates its
+        # tokens to the wrapped compiler's tracker, probes/eval/diagnose to ours.
+        self._active_usage_tracker = self._usage_tracker
         # Measured answer size per judged probe, learned from this run's own
         # eval calls (completion-token delta per probe sent). Sizes the
         # judge's probe batches; ``None`` until an eval call succeeds.
@@ -249,6 +252,11 @@ class WiCERCompiler(BaseCompiler):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+
+    @property
+    def usage_tracker(self) -> UsageTracker:
+        """Tracker of the active step (base compile vs. WiCER probe/eval loop)."""
+        return self._active_usage_tracker
 
     def compile(self, chunks: list[ResolvedChunk], *, trees: list[ChunkTree] | None = None, pinned_facts: list[str] | None = None) -> CompiledWiki:  # noqa: PLR0915
         """Run the WiCER iterative-compilation loop.
@@ -538,7 +546,14 @@ class WiCERCompiler(BaseCompiler):
         for refinement passes that re-run the base compiler with the
         cumulative pin set as a preservation constraint.
         """
-        return self._compiler.compile(chunks, trees=trees, pinned_facts=pinned_facts)
+        base_tracker = getattr(self._compiler, "_usage_tracker", None)
+        previous = self._active_usage_tracker
+        if isinstance(base_tracker, UsageTracker):
+            self._active_usage_tracker = base_tracker
+        try:
+            return self._compiler.compile(chunks, trees=trees, pinned_facts=pinned_facts)
+        finally:
+            self._active_usage_tracker = previous
 
     def _input_chars(self) -> int:
         """Characters one probe or evaluation request may carry.

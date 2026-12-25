@@ -140,8 +140,14 @@ class WikiPipeline:
 
     @property
     def usage_tracker(self) -> UsageTracker | None:
-        """The compiler's usage tracker (live tok/s source for progress), if any."""
-        return getattr(self.compiler, "_usage_tracker", None) if self.compiler is not None else None
+        """The compiler's active usage tracker (live tok/s source for progress)."""
+        if self.compiler is None:
+            return None
+        tracker = getattr(self.compiler, "usage_tracker", None)
+        if isinstance(tracker, UsageTracker):
+            return tracker
+        fallback = getattr(self.compiler, "_usage_tracker", None)
+        return fallback if isinstance(fallback, UsageTracker) else None
 
     def run(self, progress_callback: ProgressCallback | None = None) -> CompiledWiki:
         """Execute the full pipeline from sources to compiled wiki.
