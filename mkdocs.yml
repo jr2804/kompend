@@ -113,7 +113,7 @@ nav:
     - Self-Calibration: concepts/self-calibration.md
     - Reasoning Levels: concepts/reasoning.md
     - Pipeline Tiers: concepts/pipeline-tiers.md
-    - WiCER Loop: concepts/wicer-loop.md
+    - Targeted Refinement: concepts/refinement.md
     - Open Knowledge Format: concepts/open-knowledge-format.md
     - Distill: concepts/distill.md
     - Memory Lifecycle: concepts/memory-lifecycle.md

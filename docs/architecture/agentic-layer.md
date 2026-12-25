@@ -83,11 +83,11 @@ pipeline shapes, not quality dials; see
 | Chunking | `context_chunk` (unified: session with tools) | - |
 | Extraction & references | `extraction`, `extraction_reduce`, `reference_extraction`, `reference_resolver` | — |
 | Generation & output | `agentic_generation`, `write` (unified: session with tools), `wiki_index`, `agentic_overview` | - |
-| Refinement (WiCER) | `wicer_probe`, `wicer_evaluate`, `wicer_diagnose` | — |
+| Refinement | `wicer_probe`, `wicer_evaluate`, `wicer_diagnose` (targeted refinement loop) | — |
 | Verification & repair | `remediation` (unified: session with tools), `verification` (unified: session with tools) | - |
 | Summarise & distil | `summarizer`, `distill`, `memory_consolidation` (unified: sessions with tools) | - |
 | Query & retrieval | `query` (unified: session with tools), `query_expansion`, `crag_grade`, `hyde` | - |
-| Decision sidecar | `decision`, `adaptation`, `query_intent`, `figure_relevance`, `decision_probe` | — |
+| Decision sidecar | `decision`, `adaptation`, `query_intent`, `figure_relevance`, `decision_probe`, `refinement_gate` | — |
 | Diagnostics & vision | `doctor`, `lint_rule`, `vlm` | — |
 
 ```mermaid
@@ -109,7 +109,7 @@ flowchart LR
     end
     subgraph SERVE["Serve & decide"]
         Q1["query · query_expansion · crag_grade · hyde<br/>summarizer · distill"]
-        D1["decision sidecar<br/>decision · adaptation · query_intent<br/>figure_relevance · decision_probe"]
+        D1["decision sidecar<br/>decision · adaptation · query_intent<br/>figure_relevance · decision_probe<br/>refinement_gate"]
     end
 
     INGEST --> COMPILE

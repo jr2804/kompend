@@ -51,7 +51,7 @@ kompend query "what is the main result?"
 - **Hybrid search** — FTS + vector + token-overlap fused with reciprocal rank fusion (RRF)
 - **Distill** — Synthesize captured notes into coherent wiki pages
 - **Event hooks** — Pluggable callbacks at compile/capture/query/lint lifecycle points
-- **WiCER compilation** — Iterative compile-evaluate-refine loop for quality
+- **Targeted refinement** — Probe, evaluate and regenerate selected pages behind an improvement gate
 - **Multi-format output** — Markdown (default, [OKF v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)-compliant), JSON, Typst
 - **LLM-powered linting** — 14 structural rules + 4 LLM rules (incl. contradiction detection)
 
@@ -83,7 +83,7 @@ kompend query "what is the main result?"
 - [Compilation Guide](guides/compilation.md) — Compilers, VLM, relations, memory, hooks
 - [Output Configuration](guides/output.md) — Markdown flavors, frontmatter, formatting
 - [Attachments](guides/attachments.md) — Supplementary files per source, opt-in ingestion
-- [WiCER Loop](concepts/wicer-loop.md) — Iterative compile-evaluate-refine quality loop
+- [Targeted Refinement](concepts/refinement.md) — Selective probe/evaluate/refine loop with an improvement gate
 - [Review Queue](guides/review.md) — Human-in-the-loop approval for wiki pages
 - [Wiki Structure](guides/wiki-structure.md) — index.md, log.md, overview.md
 

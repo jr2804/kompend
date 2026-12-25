@@ -2,7 +2,7 @@
 
 ## Design Philosophy
 
-kompend decouples **parsing** from **compilation** and adds layers that existing frameworks skip: structure-aware chunking, multi-turn resolution, and a self-correcting compilation loop (WiCER). The architecture is tiered so each layer is independently replaceable.
+kompend decouples **parsing** from **compilation** and adds layers that existing frameworks skip: structure-aware chunking, multi-turn resolution, and a self-correcting targeted refinement loop with an improvement gate. The architecture is tiered so each layer is independently replaceable.
 
 ## 5-Tier Architecture
 
@@ -17,7 +17,7 @@ flowchart TD
     T1[Tier 1<br/>Pre-Processing<br/>parsecraft / downloaders]
     T2[Tier 2<br/>Chunking<br/>Hierarchical ChunkTree]
     T3[Tier 3<br/>Resolution<br/>EntityRegistry + VLMEnricher]
-    T4[Tier 4<br/>Compilation<br/>Graph / TwoPhase / WiCER]
+    T4[Tier 4<br/>Compilation<br/>Graph / TwoPhase (+ experimental WiCER)]
     T5[Tier 5<br/>Output<br/>Markdown / JSON / Typst / MCP]
     CACHE[Cache<br/>.kompend/cache/]
     IDX[Index<br/>FTS + vectors]
@@ -164,8 +164,8 @@ class CompiledWiki:
     nodes: list[WikiNode]
     edges: list[dict[str, Any]]  # typed graph edges (entity_reference, uses, …)
     toc: list[dict[str, Any]]  # table of contents
-    quality_score: float  # WiCER evaluation metric
-    iteration: int  # WiCER loop count
+    quality_score: float  # refinement evaluation metric
+    iteration: int  # refinement loop count
     metadata: dict[str, Any]  # source_count, kinds, memory, …
 ```
 
@@ -192,7 +192,7 @@ Model strings (`provider/model`) resolve through pydantic-ai, and kompend goes f
 - Auto-detect context window from model metadata
 - Hold back a safety margin for system prompts (8% of the window, minimum 512 tokens)
 - Cheap local model for pre-processing (chunking heuristics)
-- Expensive/remote model only for WiCER compilation
+- Expensive/remote model for the compile and refine passes
 - Fallback chain: local → remote → error
 
 ### 4. Agent-Native
@@ -218,9 +218,15 @@ tools.
 
 Vision-capable LLMs analyze extracted figures during compilation. The `VLMEnricher` sends figure images + surrounding text + figure caption to a vision model. Output: searchable caption + classification ("architecture diagram", "performance graph", "workflow"). Figures become first-class wiki nodes. Enable with `--vlm-model` or `KOMP_VLM_MODEL`.
 
-### 7. Iterative Compilation (WiCER)
+### 7. Targeted Refinement
 
-Inspired by [arXiv:2605.07068v1](https://arxiv.org/pdf/2605.07068v1). Blind compilation over-compresses 2–3× beyond targets. WiCER recovers 80% of lost quality in 1–2 iterations via probe Q&A and targeted diagnosis. kompend's `WikiCompiler` implements the CEGAR-style loop: compile → evaluate → diagnose → refine.
+Blind compilation over-compresses 2–3× beyond targets. `kompend refine`
+probes, evaluates and diagnoses the selected pages, regenerates only the
+affected units with the diagnosed facts pinned, and keeps the candidate only
+when the same probe set scores it strictly better than the baseline — a
+regression or a tie discards it. The whole-corpus loop that inspired this
+(arXiv:2605.07068v1) remains as an explicit experimental mode. See
+[Targeted Refinement](../concepts/refinement.md).
 
 ### 8. Hierarchical Chunk Tree
 

@@ -76,6 +76,9 @@ _PROJECTED_FAIL_S: Final[float] = 600.0
 _RUNAWAY_OUTPUT_TOKENS: Final[int] = 12_000
 
 
+_REASONING_SWEEP_EFFORTS: Final[tuple[str, ...]] = ("none", "low", "medium")
+
+
 @dataclass(frozen=True)
 class CapabilityProbe:
     """Outcome of a single capability probe."""
@@ -410,6 +413,54 @@ def _extraction_measurement(model: str, *, thinking: Any = None) -> tuple[Capabi
     return CapabilityProbe(name, True, detail), rate
 
 
+def _workload_projection(prefill_tok_s: float, decode_tok_s: float, *, structured_ok: bool) -> CapabilityProbe:
+    """Verdict from measured rates: would one reference window finish in time?"""
+    name = "workload-projection"
+    projected = _REF_WINDOW_PROMPT_TOKENS / prefill_tok_s + _REF_WINDOW_OUTPUT_TOKENS / decode_tok_s if prefill_tok_s > 0 and decode_tok_s > 0 else float("inf")
+    projected_text = f"{projected:.0f}s" if projected != float("inf") else "unbounded"
+    detail_head = f"projected reference window ~{projected_text} ({decode_tok_s:.1f} tok/s decode, {prefill_tok_s:.0f} tok/s prefill)"
+    if not structured_ok:
+        return CapabilityProbe(name, False, f"{detail_head} - structured extraction failed, compile would degrade")
+    if decode_tok_s < _DECODE_FAIL_TOK_S:
+        return CapabilityProbe(name, False, f"{detail_head} - decode below {_DECODE_FAIL_TOK_S:.0f} tok/s: a long compile takes days")
+    if projected > _PROJECTED_FAIL_S:
+        return CapabilityProbe(name, False, f"{detail_head} - one window over {_PROJECTED_FAIL_S:.0f}s: pick a faster model for compile")
+    warnings: list[str] = []
+    if decode_tok_s < _DECODE_WARN_TOK_S:
+        warnings.append(f"decode below {_DECODE_WARN_TOK_S:.0f} tok/s")
+    if prefill_tok_s < _PREFILL_WARN_TOK_S:
+        warnings.append(f"prefill below {_PREFILL_WARN_TOK_S:.0f} tok/s")
+    if projected > _PROJECTED_WARN_S:
+        warnings.append(f"one window over {_PROJECTED_WARN_S:.0f}s")
+    if warnings:
+        return CapabilityProbe(name, True, f"{detail_head} - warning: {'; '.join(warnings)}", skipped=True)
+    return CapabilityProbe(name, True, f"{detail_head} - suitable for a long compile")
+
+
+def probe_reasoning_sweep(model: str, *, efforts: tuple[str, ...] | None = None) -> list[CapabilityProbe]:
+    """Time-boxed reasoning-effort sweep across extraction, page writing and tools.
+
+    Each effort runs one structured extraction, one page-writing call and one
+    dependent tool loop. Details report tokens (including reasoning output
+    when the provider exposes it), latency and validity so the user can pick a
+    per-stage policy instead of guessing globally.
+    """
+    probes: list[CapabilityProbe] = []
+    for effort in efforts or _REASONING_SWEEP_EFFORTS:
+        thinking = _thinking_setting(effort)
+        probes.append(_reasoning_extraction_probe(model, effort, thinking=thinking))
+        probes.append(_reasoning_generation_probe(model, effort, thinking=thinking))
+        tool_probe = probe_tool_loop(model, thinking=thinking)
+        probes.append(
+            CapabilityProbe(
+                f"reasoning-{effort}-tool-loop",
+                tool_probe.ok,
+                f"effort={effort}: {tool_probe.detail}",
+            )
+        )
+    return probes
+
+
 def probe_tool_loop(model: str, *, thinking: Any = None) -> CapabilityProbe:
     """Dependent two-step tool loop: the second call needs the first result.
 
@@ -452,77 +503,11 @@ def probe_tool_loop(model: str, *, thinking: Any = None) -> CapabilityProbe:
     return CapabilityProbe(name, False, "model did not chain the second tool call from the first result")
 
 
-def _workload_projection(prefill_tok_s: float, decode_tok_s: float, *, structured_ok: bool) -> CapabilityProbe:
-    """Verdict from measured rates: would one reference window finish in time?"""
-    name = "workload-projection"
-    projected = _REF_WINDOW_PROMPT_TOKENS / prefill_tok_s + _REF_WINDOW_OUTPUT_TOKENS / decode_tok_s if prefill_tok_s > 0 and decode_tok_s > 0 else float("inf")
-    projected_text = f"{projected:.0f}s" if projected != float("inf") else "unbounded"
-    detail_head = f"projected reference window ~{projected_text} ({decode_tok_s:.1f} tok/s decode, {prefill_tok_s:.0f} tok/s prefill)"
-    if not structured_ok:
-        return CapabilityProbe(name, False, f"{detail_head} - structured extraction failed, compile would degrade")
-    if decode_tok_s < _DECODE_FAIL_TOK_S:
-        return CapabilityProbe(name, False, f"{detail_head} - decode below {_DECODE_FAIL_TOK_S:.0f} tok/s: a long compile takes days")
-    if projected > _PROJECTED_FAIL_S:
-        return CapabilityProbe(name, False, f"{detail_head} - one window over {_PROJECTED_FAIL_S:.0f}s: pick a faster model for compile")
-    warnings: list[str] = []
-    if decode_tok_s < _DECODE_WARN_TOK_S:
-        warnings.append(f"decode below {_DECODE_WARN_TOK_S:.0f} tok/s")
-    if prefill_tok_s < _PREFILL_WARN_TOK_S:
-        warnings.append(f"prefill below {_PREFILL_WARN_TOK_S:.0f} tok/s")
-    if projected > _PROJECTED_WARN_S:
-        warnings.append(f"one window over {_PROJECTED_WARN_S:.0f}s")
-    if warnings:
-        return CapabilityProbe(name, True, f"{detail_head} - warning: {'; '.join(warnings)}", skipped=True)
-    return CapabilityProbe(name, True, f"{detail_head} - suitable for a long compile")
-
-
-_REASONING_SWEEP_EFFORTS: Final[tuple[str, ...]] = ("none", "low", "medium")
-
-
-def probe_reasoning_sweep(model: str, *, efforts: tuple[str, ...] | None = None) -> list[CapabilityProbe]:
-    """Time-boxed reasoning-effort sweep across extraction, page writing and tools.
-
-    Each effort runs one structured extraction, one page-writing call and one
-    dependent tool loop. Details report tokens (including reasoning output
-    when the provider exposes it), latency and validity so the user can pick a
-    per-stage policy instead of guessing globally.
-    """
-    probes: list[CapabilityProbe] = []
-    for effort in efforts or _REASONING_SWEEP_EFFORTS:
-        thinking = _thinking_setting(effort)
-        probes.append(_reasoning_extraction_probe(model, effort, thinking=thinking))
-        probes.append(_reasoning_generation_probe(model, effort, thinking=thinking))
-        tool_probe = probe_tool_loop(model, thinking=thinking)
-        probes.append(
-            CapabilityProbe(
-                f"reasoning-{effort}-tool-loop",
-                tool_probe.ok,
-                f"effort={effort}: {tool_probe.detail}",
-            )
-        )
-    return probes
-
-
-def _reasoning_probe_detail(usage: Any, elapsed: float) -> str:
-    if usage is None:
-        return f"{elapsed:.1f}s (usage unavailable)"
-    parts: list[str] = []
-    for label, attr in (
-        ("in", "input_tokens"),
-        ("out", "output_tokens"),
-        ("reasoning", "output_reasoning_tokens"),
-        ("cache_read", "cache_read_tokens"),
-        ("cache_write", "cache_write_tokens"),
-    ):
-        value = getattr(usage, attr, None)
-        if isinstance(value, int) and value > 0:
-            parts.append(f"{label}={value}")
-    return f"{elapsed:.1f}s ({', '.join(parts) or 'usage unavailable'})"
-
-
 def _reasoning_extraction_probe(model: str, effort: str, *, thinking: Any = None) -> CapabilityProbe:
     name = f"reasoning-{effort}-extraction"
-    prompt = "Extract every reference in the text below as structured entries (title, authors, year). Return all of them." + chr(10) + chr(10) + _bibliography_text()
+    prompt = (
+        "Extract every reference in the text below as structured entries (title, authors, year). Return all of them." + chr(10) + chr(10) + _bibliography_text()
+    )
     try:
         agent = _agent(
             model,
@@ -546,7 +531,9 @@ def _reasoning_generation_probe(model: str, effort: str, *, thinking: Any = None
     name = f"reasoning-{effort}-generation"
     prompt = (
         "Write one short wiki page for the concept 'Listening effort' from this source. "
-        "Cite the source in provenance and inline as [sources/demo.md]. Return JSON matching the schema." + chr(10) + chr(10)
+        "Cite the source in provenance and inline as [sources/demo.md]. Return JSON matching the schema."
+        + chr(10)
+        + chr(10)
         + "Listening effort is the mental effort needed to understand speech in difficult acoustic conditions. "
         + "Subjective scales and objective measures such as pupil dilation are used to assess it."
     )
@@ -566,6 +553,23 @@ def _reasoning_generation_probe(model: str, effort: str, *, thinking: Any = None
     ok = isinstance(output, _ReasoningPage) and bool(output.provenance) and len(output.content.strip()) >= 20
     validity = "page ok" if ok else "invalid page (missing provenance/body)"
     return CapabilityProbe(name, ok, f"effort={effort}: {validity}, {_reasoning_probe_detail(usage, elapsed)}")
+
+
+def _reasoning_probe_detail(usage: Any, elapsed: float) -> str:
+    if usage is None:
+        return f"{elapsed:.1f}s (usage unavailable)"
+    parts: list[str] = []
+    for label, attr in (
+        ("in", "input_tokens"),
+        ("out", "output_tokens"),
+        ("reasoning", "output_reasoning_tokens"),
+        ("cache_read", "cache_read_tokens"),
+        ("cache_write", "cache_write_tokens"),
+    ):
+        value = getattr(usage, attr, None)
+        if isinstance(value, int) and value > 0:
+            parts.append(f"{label}={value}")
+    return f"{elapsed:.1f}s ({', '.join(parts) or 'usage unavailable'})"
 
 
 def _run_with_usage(agent: Any, prompt: Any) -> tuple[Any, float, Any]:

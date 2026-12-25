@@ -184,9 +184,10 @@ flowchart LR
 | `BaseCompiler` | `compilation/base.py` | Abstract interface: `compile(chunks) → CompiledWiki` |
 | `GraphCompiler` | `compilation/graph.py` | Heading-based grouping, page-kind inference, typed edges |
 | `TwoPhaseCompiler` | `compilation/two_phase.py` | Two-phase extract-then-generate |
-| `WiCERCompiler` | `compilation/wicer.py` | Iterative compile-evaluate-refine loop |
+| `WiCERCompiler` | `compilation/wicer.py` | Whole-corpus compile-evaluate-refine loop — experimental, benchmark-only |
+| `TargetedRefiner` | `compilation/refinement.py` | Selective refinement behind an improvement gate (`kompend refine`) |
 
-See [WiCER Loop](wicer-loop.md) for a detailed walkthrough.
+See [Targeted Refinement](refinement.md) for a detailed walkthrough.
 
 ### Where a run's work lives
 

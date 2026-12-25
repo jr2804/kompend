@@ -45,8 +45,8 @@ from kompend.diagnostics.environment import (
 from kompend.diagnostics.models import (
     check_context_window,
     check_extended_model_check,
-    check_reasoning_sweep,
     check_model_capabilities,
+    check_reasoning_sweep,
     check_server_window,
     check_window_fit,
     ping_embed_model,

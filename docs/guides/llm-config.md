@@ -663,6 +663,37 @@ Set via `KOMP_LLM_REASONING_EFFORT`. A server that needs a native value the
 ladder cannot produce can name it per model with
 `[providers.<name>.models."<model>"] explicit_reasoning_effort = "..."`.
 
+Per-stage overrides and adaptive reasoning (pydantic-ai native `Thinking` /
+`AdaptiveReasoning`):
+
+```toml
+[compile.llm]
+# Per-stage overrides (stage/spec names: extraction, agentic_generation, ...)
+reasoning_by_stage = { extraction = "low", agentic_generation = "none" }
+# Deliberate on new prompt/failed tool, routine after successful tool results
+adaptive_reasoning = false
+adaptive_reasoning_deliberate = "high"
+adaptive_reasoning_routine = "low"
+```
+
+Adaptive reasoning changes effort between requests, which can invalidate provider
+prompt caches on models without mid-conversation effort support; compare cache
+hits before enabling it broadly. `kompend doctor --reasoning-sweep` measures
+none/low/medium across extraction, page writing and tool-loop probes.
+
+## Compile concurrency
+
+`compile.llm.max_concurrency` (default `1`, env `KOMP_LLM_MAX_CONCURRENCY`) caps
+concurrent LLM work (independent source extraction currently runs in parallel).
+The effective limit is `min(max_concurrency, [providers.<name>].max_connections
+when set)`; all models for a provider share one pydantic-ai
+`ConcurrencyLimiter`. Keep `1` for a local single-slot inference server and raise
+it for hosted APIs.
+
+Per-stage token accounting (including cache-read/write and reasoning tokens when
+the provider reports them) is stored in the usage snapshot (`per_stage`) and
+logged at compile end.
+
 ## Token usage observability
 
 Every successful call feeds a shared

@@ -109,6 +109,7 @@ its `deps_type`.
 | `wicer_probe` | `WicerProbeOutput` | `WicerProbeDeps` |
 | `wicer_evaluate` | `WicerEvaluateOutput` | `WicerEvaluateDeps` |
 | `wicer_diagnose` | `WicerDiagnoseOutput` | `WicerDiagnoseDeps` |
+| `refinement_gate` | `RefinementGateDecision` | `RefinementGateDeps` |
 
 ### Capture and organize
 

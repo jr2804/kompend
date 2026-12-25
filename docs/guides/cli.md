@@ -327,6 +327,34 @@ While a progress bar is shown, press **ESC twice within one second** to cancel
 `--json-progress` output shows no bar and therefore installs no key watcher —
 machine consumers should rely on their own process signal handling instead.
 
+## `kompend refine`
+
+Targeted refinement of selected wiki pages behind an improvement gate. The
+run loads the compiled baseline, probes and evaluates only the selected
+targets, regenerates just the affected units with the diagnosed facts pinned,
+and keeps the candidate only when the same probe set scores it strictly
+better than the baseline — a regression or a tie discards it. See
+[Targeted Refinement](../concepts/refinement.md) for the loop and the gate.
+
+```bash
+# Refine one page and one concept, plus everything a source feeds
+kompend refine --page "Audio Quality" --concept "Loudness Range" --source 3gpp-ts-26251
+```
+
+| Option | Meaning |
+|--------|---------|
+| `--page` | Wiki page by node id or title (repeatable) |
+| `--concept` | Concept by name (repeatable) |
+| `--source` | Source by stem (repeatable) |
+| `--json` | Machine-readable verdict: iterations, metrics, gate reasons |
+
+At least one target is required — refinement is selective by design.
+Iterations and the budget come from config
+(`compile.budget.refine_max_iterations`, default `1`;
+`compile.budget.refine_max_seconds`, default `1800`). The verdict, the
+baseline and candidate metrics and the stop reason are recorded in the wiki
+metadata (`refine_*` keys) and printed on completion.
+
 ## `kompend ingest`
 
 Copy files (or URLs) into `sources/` without compiling. Like `capture`/`learn`,
@@ -480,6 +508,7 @@ kompend doctor [OPTIONS]
 | `--verbose` | Show the full last-run block and verbose probe logging |
 | `--json` | Output in JSON format for machine readability |
 | `--extended-model-check` | Also run time-boxed workload probes (prefill rate, bibliography extraction, dependent tool loop, window projection) to judge suitability for a long compile |
+| `--reasoning-sweep` | Sweep reasoning effort levels (none/low/medium) across extraction, page-writing and tool-loop probes to compare tokens, latency and validity per stage (several model calls; time-boxed) |
 
 Checks are grouped, and each result prints as soon as it completes:
 

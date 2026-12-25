@@ -105,7 +105,7 @@ No custom GUI. Use **open-webui/open-webui** as the query/work interface. kompen
 4. **Multimodal figure analysis** — extracted images are not sent to vision LLMs during compilation
 5. **Context-window-aware ingestion** — no framework auto-detects model limits and adjusts chunking
 6. **Headless operation** — nashsu/llm_wiki is GUI-only. Several require web UI for full function
-7. **WiCER-style compilation loop** — no tool implements compile-evaluate-refine. All one-shot
+7. **Targeted refinement with an improvement gate** — no tool implements a gated compile-evaluate-refine loop that regenerates only selected targets. All one-shot
 8. **Model context pre-check** — no tool queries model metadata (context length, reasoning mode) before operations
 9. **Hybrid text+structured chunking** — chonkie works on text; no framework combines with typed document elements
 

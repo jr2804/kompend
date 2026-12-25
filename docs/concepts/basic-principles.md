@@ -147,7 +147,7 @@ flowchart TB
         K1["PDF"] --> K2["Structure-preserving parse<br/><i>tables, figures, equations as first-class objects</i>"]
         K2 --> K3["Hybrid chunking<br/><i>atomic elements never split; headings group content</i>"]
         K3 --> K4["Resolution + VLM<br/><i>expand abbrevs, resolve cross-refs, caption images</i>"]
-        K4 --> K5["WiCER Compilation<br/><i>extract -> evaluate -> diagnose -> refine</i>"]
+        K4 --> K5["Two-Phase Compilation<br/><i>extract -> generate with provenance</i>"]
         K5 --> K6["Compiled Wiki<br/><i>interlinked pages with provenance</i>"]
         K6 --> K7["Query + Synthesis<br/><i>semantic search over structured knowledge</i>"]
     end
@@ -194,7 +194,7 @@ Model strings (`provider/model`) resolve through pydantic-ai, and kompend goes f
 - Auto-detect context window from model metadata
 - Hold back a safety margin for system prompts (8% of the window, minimum 512 tokens)
 - Cheap local model for pre-processing
-- Expensive/remote model only for WiCER compilation
+- Expensive/remote model for the compile and refine passes
 - Fallback chain: local → remote → error
 
 See [`architecture.md`](../architecture/index.md#3-model-aware) for details.
@@ -231,13 +231,14 @@ wiki nodes.
 
 See [`architecture.md`](../architecture/index.md#6-multimodal) for details.
 
-### 7. Iterative Compilation (WiCER)
+### 7. Targeted Refinement
 
-Inspired by [arXiv:2605.07068v1](https://arxiv.org/pdf/2605.07068v1). Blind
-compilation over-compresses 2–3× beyond targets. WiCER recovers ~80% of lost
-quality in 1–2 iterations via probe Q&A and targeted diagnosis.
+Blind compilation over-compresses 2–3× beyond targets. Targeted refinement
+probes, evaluates and diagnoses the selected pages, regenerates only the
+affected units, and keeps the result only when the same probe set scores it
+strictly better than the baseline.
 
-See [`concepts/wicer-loop.md`](wicer-loop.md) for a deep dive.
+See [`concepts/refinement.md`](refinement.md) for a deep dive.
 
 ### 8. Hierarchical Chunk Tree
 
@@ -269,5 +270,5 @@ for the layout and the portability guarantee.
 | [Architecture](../architecture/index.md) | Full 5-tier design, data models, integration points |
 | [Pipeline Tiers](pipeline-tiers.md) | Deep-dive per tier with class references |
 | [Chunk Tree Design](../architecture/chunk-tree.md) | Hierarchical chunk tree, fractal analysis, scaling matrix |
-| [WiCER Loop](wicer-loop.md) | Iterative compilation explainer with state diagram |
+| [Targeted Refinement](refinement.md) | Selective probe/evaluate/refine loop with an improvement gate |
 | [Decision Log](../architecture/decisions.md) | All architectural decisions and rationale |

@@ -291,18 +291,6 @@ class TestWorkloadProbes:
         assert not probe.ok
 
 
-@pytest.fixture
-def queued() -> list[object]:
-    _FakeAgent.queued = []
-    return _FakeAgent.queued
-
-
-@pytest.fixture(autouse=True)
-def fake_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_capabilities, "Agent", _FakeAgent)
-    monkeypatch.setattr(_capabilities, "build_model", lambda name: None)
-
-
 class TestReasoningSweep:
     def test_sweep_reports_each_effort_and_stage(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _ext(model: str, effort: str, **kwargs: object) -> _capabilities.CapabilityProbe:
@@ -342,3 +330,15 @@ class TestReasoningSweep:
         assert "out=30" in detail
         assert "reasoning=7" in detail
         assert "cache_read=50" in detail
+
+
+@pytest.fixture
+def queued() -> list[object]:
+    _FakeAgent.queued = []
+    return _FakeAgent.queued
+
+
+@pytest.fixture(autouse=True)
+def fake_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_capabilities, "Agent", _FakeAgent)
+    monkeypatch.setattr(_capabilities, "build_model", lambda name: None)

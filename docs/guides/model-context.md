@@ -321,8 +321,10 @@ Beyond token budgets, `BudgetConfig` provides content-quality controls:
 | `min_concept_sources` | `2` | `KOMP_BUDGET_MIN_CONCEPT_SOURCES` | Min distinct sources for a cross-cutting concept page |
 | `max_concept_pages` | `50` | `KOMP_BUDGET_MAX_CONCEPT_PAGES` | Warning threshold for generated concept pages (all candidates are compiled) |
 | `concepts_per_batch` | `8` | `KOMP_BUDGET_CONCEPTS_PER_BATCH` | Concepts extracted per LLM batch |
-| `wicer_max_iterations` | `0` | `KOMP_BUDGET_WICER_MAX_ITERATIONS` | Refinement rounds — `0` runs until the loop converges |
-| `wicer_max_seconds` | `1800` | `KOMP_BUDGET_WICER_MAX_SECONDS` | Ceiling on the derived per-pass refinement budget (`0` leaves the derived budget unbounded; the blind compile is never charged to it) |
+| `wicer_max_iterations` | `0` | `KOMP_BUDGET_WICER_MAX_ITERATIONS` | Experimental whole-corpus loop: `0` runs until the loop converges |
+| `wicer_max_seconds` | `1800` | `KOMP_BUDGET_WICER_MAX_SECONDS` | Ceiling on the experimental loop's derived per-pass refinement budget (`0` leaves it unbounded; the blind compile is never charged to it) |
+| `refine_max_iterations` | `1` | `KOMP_BUDGET_REFINE_MAX_ITERATIONS` | `kompend refine` rounds — each round is one gated candidate |
+| `refine_max_seconds` | `1800` | `KOMP_BUDGET_REFINE_MAX_SECONDS` | `kompend refine` wall-clock budget (`0` unbounded) |
 
 ### Traversal planning
 

@@ -48,9 +48,9 @@ kompend compile --start-at-tier chunk   # later: T2→T5 using parsed sources
 Parsed documents are cached in `.kompend/kompend.db` using the same key format
 as the pipeline, so compile picks them up transparently.
 
-## WiCER compiler (config: `compile.compiler = wicer`)
+## Compiler backend (config: `compile.compiler`)
 
-The **non-default** `TwoPhaseCompiler` runs a concept-extraction pipeline:
+The default `graph` backend runs the `TwoPhaseCompiler`:
 
 1. **Extraction pass** — one LLM call per source, returns structured JSON
    (`{summary, entities, concepts, tags}`).
@@ -58,14 +58,15 @@ The **non-default** `TwoPhaseCompiler` runs a concept-extraction pipeline:
    one page is generated per unique concept. Cross-source edges are added
    for shared entities.
 
-```bash
-kompend compile *.pdf --set compile.compiler=wicer
-```
+The `wicer` backend (the whole-corpus compile-evaluate-refine loop) is
+**experimental and benchmark-only**: it is refused unless
+`compile.experimental_wicer_whole_corpus = true`, because a new pin set
+changes the generation conversation id and invalidates every finished
+transcript. Quality follow-up on selected pages is `kompend refine` —
+see [Targeted Refinement](../concepts/refinement.md).
 
-To use the **default** graph compiler explicitly:
-
 ```bash
-kompend compile *.pdf --set compile.compiler=graph
+kompend compile *.pdf --set compile.compiler=graph   # the default, explicit
 ```
 
 ## Vision enrichment (VLM)

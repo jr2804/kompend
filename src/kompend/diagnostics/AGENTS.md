@@ -54,7 +54,10 @@ never raises.
   behind `--extended-model-check`): prefill rate on a large prompt, a
   bibliography extraction at realistic output size, a dependent tool loop and
   a projection verdict, each single-attempt under its own timeout cap so a
-  slow model fails fast instead of stalling the doctor.
+  slow model fails fast instead of stalling the doctor. The opt-in
+  `--reasoning-sweep` (`probe_reasoning_sweep`) compares none/low/medium across
+  extraction, page-writing and tool-loop probes with token/cache/reasoning
+  telemetry.
 - **The ping measures one call** (`models.py`): no warm-up generation to
   flatter the reported rate; the label says "first call" because that is what
   the number is. Warm throughput belongs to the run logs, where later calls
