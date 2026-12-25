@@ -120,6 +120,27 @@ class ConceptBroker:
         # unconsumed concept.
         self._cursors[caller_id] = cursor
 
+    def consume_names(self, caller_id: str, names: Collection[str]) -> None:
+        """Remove named concepts anywhere in *caller_id*'s remaining pool.
+
+        Used when a page is reused from the per-page cache: cached concepts
+        are already written, so the next fetch must hand out only the
+        concepts that still need a model call. Unlike
+        :meth:`mark_caller_consumed` the names may be interleaved with
+        uncached concepts.
+        """
+        if not names:
+            return
+        pool = self._per_caller.get(caller_id)
+        if pool is None:
+            return
+        target = {str(n) for n in names}
+        cursor = self._cursors.get(caller_id, 0)
+        consumed = pool[:cursor]
+        remaining = [c for c in pool[cursor:] if str(c.get("name", "")) not in target]
+        self._per_caller[caller_id] = consumed + remaining
+        self._cursors[caller_id] = len(consumed)
+
     def requeue(self, caller_id: str, concepts: list[dict[str, Any]]) -> None:
         """Put *concepts* back at the front of the caller's remaining pool.
 

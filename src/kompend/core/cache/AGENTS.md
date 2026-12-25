@@ -22,6 +22,7 @@ dataclasses, `Path`, `StrEnum`, `bytes`, and `tuple` via custom JSON codecs.
 | `reference` | source path + window digest + reference-extraction prompt identity + model | extracted references |
 | `probe` | WiCER batch text + probe prompt identity + model | probe Q&A pairs |
 | `wicer-eval` | wiki segment digest + probes digest + judge prompt identity + model | per-probe verdicts |
+| `generate_page` | segment text digest + concept payload + pinned facts + generation prompt identity + model | one validated `GenerationPage` |
 
 Every layer omits the model when `compile.cache_ignore_model` is set: a model
 swap is not a content change.

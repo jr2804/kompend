@@ -75,11 +75,12 @@ only when every stored dependency still matches the caller's.
 
 ### Layer 5: Generation Cache (Tier 3 Phase 2, *new*)
 
-- **Location**: `.kompend/cache/generate/<sha256-key>.pkl`
+- **Location**: `.kompend/kompend.db` (`generate` layer)
 - **Key**: `sha256(all_extractions)` + `model` + `gen_source_segment` + `concepts_per_batch`
 - **Deps**: `{"extractions": <sha256>, "model": "<model>", "gen_source_segment": "<n>", "concepts_per_batch": "<n>"}`
 - **Value**: `CompiledWiki` (nodes, edges, toc)
 - **Hooks**: `TwoPhaseCompiler.compile()` in `two_phase.py`
+- **Per-page cache**: `.kompend/kompend.db` (`generate_page` layer) caches each validated `GenerationPage` under `{"source_text": <segment hash>, "concept": <concept hash>, "pinned_facts": <hash>, "prompt": <template+config hash>, "stage": "page", "model": "<model>"}`. A unit whose concept pool changed reuses cached pages and sends only the remaining concepts to the model; `no_cache` bypasses it, `cache_ignore_model` drops `model`.
 - **On hit**: skips all LLM generation calls; returns cached wiki directly
 
 ### Layer 6: Overview Cache (post-compile, *new*)
@@ -172,9 +173,7 @@ loading them.
 
 ## Future Optimizations
 
-1. **Per-concept generation cache**: track which sources contribute to each
-   concept; only regenerate concepts whose source signature changed
-2. **SQLite backend**: replace pickle files with SQLite for better concurrent
+1. **SQLite backend**: replace remaining legacy pickle paths with SQLite for better concurrent
    access and lower overhead
-3. **Cache compaction**: periodic cleanup of orphaned entries
-4. **Memory cache**: LRU cache in front of disk cache for hot paths
+2. **Cache compaction**: periodic cleanup of orphaned entries
+3. **Memory cache**: LRU cache in front of disk cache for hot paths

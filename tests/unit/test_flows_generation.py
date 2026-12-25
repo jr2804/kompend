@@ -354,6 +354,143 @@ class TestConceptAssignment:
         assert sum(len(pool) for pool in pools) == len(concepts)
 
 
+class TestPageGenerationCache:
+    """Finished pages survive a unit's concept-pool changes."""
+
+    def test_a_fully_cached_unit_skips_the_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        concepts = self._concepts(["Listening Effort"])
+        calls, fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
+
+        first = generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert [node.title for node in first[0]] == ["Listening Effort"]
+        assert len(calls) == 1
+
+        calls.clear()
+        fetched.clear()
+        second = generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert [node.title for node in second[0]] == ["Listening Effort"]
+        assert calls == [], "a cached page needs no model call"
+        assert fetched == []
+
+    def test_adding_a_concept_reuses_the_existing_page_and_runs_only_the_new_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        first_concepts = self._concepts(["Listening Effort"])
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
+        generate_all_pages_agentic(compiler, first_concepts, self._segments(), [], pinned_facts=[])
+
+        calls.clear()
+        new_concepts = self._concepts(["Listening Effort", "Hearing Aids"])
+        fetched_new: list[list[str]] = []
+
+        def _factory(**_kwargs: object) -> MagicMock:
+            agent = MagicMock()
+
+            def _run(deps: ToolGenerationDeps, **_run_kwargs: object) -> GenerationOutput:
+                broker = deps.concept_broker
+                batch = broker.fetch(deps.source_id, limit=100) if broker is not None else []
+                fetched_new.append([str(c["name"]) for c in batch])
+                calls.append(GenerationOutput(pages=[]))
+                return GenerationOutput(
+                    pages=[
+                        GenerationPage(
+                            title="Hearing Aids",
+                            content="Body about Hearing Aids [sources/a.pdf].",
+                            provenance=["sources/a.pdf"],
+                        )
+                    ]
+                )
+
+            agent.run.side_effect = _run
+            return agent
+
+        monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
+        second = generate_all_pages_agentic(compiler, new_concepts, self._segments(), [], pinned_facts=[])
+        assert sorted(node.title for node in second[0]) == ["Hearing Aids", "Listening Effort"]
+        assert len(calls) == 1
+        assert fetched_new == [["Hearing Aids"]], "the cached concept must not be handed to the model again"
+
+    def test_changed_segment_or_pinned_facts_invalidates_the_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        concepts = self._concepts(["Listening Effort"])
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
+        generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert len(calls) == 1
+
+        calls.clear()
+        generate_all_pages_agentic(compiler, concepts, [[("a.pdf", "Different source text about hearing.")]], [], pinned_facts=[])
+        assert len(calls) == 1, "a changed segment must not reuse the page"
+
+        calls.clear()
+        generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=["Preserve the measured value."])
+        assert len(calls) == 1, "changed pinned facts must not reuse the page"
+
+    def test_skills_model_and_no_cache_invalidate_the_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        concepts = self._concepts(["Listening Effort"])
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
+        generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert len(calls) == 1
+
+        calls.clear()
+        compiler._config.skills["house-style"] = "Prefer short sentences."
+        generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert len(calls) == 1, "changed skills must not reuse the page"
+
+        calls.clear()
+        compiler._model = "ollama/other-model"
+        generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert len(calls) == 1, "a model switch must not reuse the page"
+
+        calls.clear()
+        compiler._config.no_cache = True
+        generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert len(calls) == 1, "no_cache must bypass the page cache"
+
+    def _segments(self) -> list[list[tuple[str, str]]]:
+        return [[("a.pdf", "Listening effort and hearing aids.")]]
+
+    def _concepts(self, names: list[str]) -> list[dict[str, Any]]:
+        return [{"name": name, "kind": "concept", "definition": f"Definition of {name}.", "sources": ["sources/a.pdf"]} for name in names]
+
+    def _run_with_pages(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        cached_concepts: list[str],
+    ) -> tuple[list[GenerationOutput], list[list[str]]]:
+        calls: list[GenerationOutput] = []
+        fetched: list[list[str]] = []
+        pages = [
+            GenerationPage(
+                title=name,
+                content=f"Body about {name} [sources/a.pdf].",
+                provenance=["sources/a.pdf"],
+            )
+            for name in cached_concepts
+        ]
+
+        def _factory(**_kwargs: object) -> MagicMock:
+            agent = MagicMock()
+
+            def _run(deps: ToolGenerationDeps, **_run_kwargs: object) -> GenerationOutput:
+                broker = deps.concept_broker
+                batch = broker.fetch(deps.source_id, limit=100) if broker is not None else []
+                fetched.append([str(c["name"]) for c in batch])
+                calls.append(GenerationOutput(pages=pages))
+                return GenerationOutput(pages=pages)
+
+            agent.run.side_effect = _run
+            return agent
+
+        monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
+        return calls, fetched
+
+
 class TestUnitResumeAcrossCorpusGrowth:
     """A finished unit replays when another source arrives; only it was keyed."""
 
@@ -1046,9 +1183,10 @@ def _chunks(count: int = 3) -> list[ResolvedChunk]:
 
 
 def _compiler(*, budget: BudgetConfig | None = None) -> TwoPhaseCompiler:
+    vault = make_tmp_vault()
     config = PipelineConfig(
-        source_dir=make_tmp_vault(),
-        output_dir=make_tmp_vault(),
+        source_dir=vault / "sources",
+        output_dir=vault / "wiki",
         llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
         embedding=EmbeddingConfig(model="hash"),
         budget=budget or BudgetConfig(),

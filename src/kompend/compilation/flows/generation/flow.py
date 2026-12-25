@@ -13,6 +13,7 @@ import re
 from collections import deque
 from typing import Any, Final
 
+from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelQuotaExceededError
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai_harness.step_persistence import SqliteStepStore, StepStore
@@ -108,6 +109,17 @@ _CONCEPT_TOKEN = re.compile(r"[a-z0-9]+")
 #: crowd out the generation request.
 _EVIDENCE_WINDOW_MIN_CHARS: Final[int] = 600
 _EVIDENCE_WINDOW_MAX_CHARS: Final[int] = 3600
+
+#: Per-page generation cache: one validated page per (segment, concept, model,
+#: pinned facts, prompt). Reuses finished pages when a unit's concept pool
+#: changes, instead of re-running every page in the unit.
+_PAGE_CACHE_LAYER: Final[str] = "generate_page"
+_PAGE_PROMPT_TEMPLATES: Final[tuple[str, ...]] = (
+    "compilation/generation_agentic_prompt.md.j2",
+    "compilation/generation_agentic_system.md.j2",
+    "compilation/generation_reminder.md.j2",
+    "compilation/generation_resume.md.j2",
+)
 
 logger = get_logger(__name__)
 
@@ -654,6 +666,36 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         compiler._report(pages_done, gen_progress_total, generation_detail(pages_done, gen_progress_total))
         logger.info("TwoPhase: agentic %s", seg_label)
 
+        # Per-page cache: reuse finished pages for this unit's still-unpaged
+        # concepts. A unit whose concept pool changed (new concept assigned to
+        # the same segment) keeps the pages whose own material did not change;
+        # only the remaining concepts reach the model.
+        preloaded_pages: list[tuple[str, GenerationPage]] = []
+        page_base_deps = None if compiler._config.no_cache else _page_cache_base_deps(compiler, segment, pinned_facts)
+        if page_base_deps is not None:
+            for concept in broker.remaining_concepts(seg_id):
+                cached_page = _cached_page_for_concept(compiler, concept, page_base_deps)
+                if cached_page is not None:
+                    preloaded_pages.append((str(concept.get(ExtractionField.NAME, "")), cached_page))
+        preloaded_titles: set[str] = set()
+        if preloaded_pages:
+            preloaded_titles = _absorb_pages(GenerationOutput(pages=[page for _, page in preloaded_pages]), seg_idx)
+            broker.consume_names(seg_id, [name for name, _ in preloaded_pages])
+            logger.info(
+                "TwoPhase: agentic %s reused %d page(s) from the page cache.",
+                seg_label,
+                len(preloaded_titles),
+            )
+        if broker.remaining(seg_id) == 0:
+            caller_progress[seg_id] = list(dict.fromkeys(caller_progress.get(seg_id, []) + sorted(preloaded_titles)))
+            pages_done = min(pages_done + len(preloaded_titles), gen_progress_total)
+            compiler._report(
+                pages_done,
+                gen_progress_total,
+                generation_detail(pages_done, gen_progress_total, note="(page cache)", rate=rate_suffix(compiler._usage_tracker)),
+            )
+            continue
+
         content_block = "\n\n".join(f"### {label}\n{content}" for label, content in segment)
         effective_budget = budget or _agentic_budget(
             compiler,
@@ -725,7 +767,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         # budget into a recorded hole instead of failing the compile.
         unjudged = False
         seg_start_nodes = len(nodes)
-        seg_titles: set[str] = set()  # normalized page titles produced for this segment
+        seg_titles: set[str] = set(preloaded_titles)  # normalized page titles produced for this segment
         seg_consumed_names: list[str] = list(caller_progress.get(seg_id, []))  # recovered from the transcript store
         # Request-fit guard: the segment content is placed in the conversation
         # by read_segment (a tool result), and the model still needs room for
@@ -1034,6 +1076,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
 
             for title_key in _absorb_pages(gen_output, seg_idx):
                 seg_titles.add(title_key)
+            _cache_generated_pages(compiler, list(gen_output.pages), unit_concepts, page_base_deps)
 
             # Requeue fetched-but-uncovered concepts: the model may fetch a
             # batch and only produce pages for part of it. Coverage credit
@@ -1233,6 +1276,109 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             budget_spent=tuple(budget_spent_segments),
         ),
     )
+
+
+def _page_cache_base_deps(
+    compiler: TwoPhaseRuntime,
+    segment: list[tuple[str, str]],
+    pinned_facts: list[str],
+) -> dict[str, str]:
+    """Unit-level identity shared by every page of one segment."""
+    segment_text = "\n\n".join(f"{label}\n{content}" for label, content in segment)
+    pin_text = "\n".join(sorted(str(f).strip() for f in pinned_facts if str(f).strip()))
+    skills_text = json.dumps(compiler._config.skills, sort_keys=True, ensure_ascii=False)
+    prompt_text = "\n".join(
+        (
+            _generation_templates_identity(),
+            _categories_block(compiler._config.extraction_categories),
+            str(compiler._config.llm.data_format),
+            skills_text,
+        )
+    )
+    deps = {
+        CacheDeps.SOURCE_TEXT: hashlib.sha256(segment_text.encode("utf-8")).hexdigest(),
+        CacheDeps.PINNED_FACTS: hashlib.sha256(pin_text.encode("utf-8")).hexdigest(),
+        CacheDeps.PROMPT: hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
+        CacheDeps.STAGE: "page",
+    }
+    if not compiler._config.cache_ignore_model:
+        deps[CacheDeps.MODEL] = compiler._model or ""
+    return deps
+
+
+def _cached_page_for_concept(
+    compiler: TwoPhaseRuntime,
+    concept: dict[str, Any],
+    base_deps: dict[str, str],
+) -> GenerationPage | None:
+    """Return a validated cached page for *concept*, or ``None``."""
+    if compiler._config.no_cache:
+        return None
+    cached = compiler._cache_store.get_dict(_PAGE_CACHE_LAYER, _page_cache_deps(concept, base_deps))
+    if cached is None:
+        return None
+    raw = cached.get("page")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        page = GenerationPage.model_validate(raw)
+        gated = drop_placeholder_pages(GenerationOutput(pages=[page]), unit=str(concept.get(ExtractionField.NAME, "")))
+    except (ValidationError, ValueError, TypeError, PlaceholderPageError):
+        return None
+    return gated.pages[0] if gated.pages else None
+
+
+def _cache_generated_pages(
+    compiler: TwoPhaseRuntime,
+    pages: list[GenerationPage],
+    concepts: list[dict[str, Any]],
+    base_deps: dict[str, str] | None,
+) -> None:
+    """Store each generated page whose title matches one of *concepts*."""
+    if base_deps is None:
+        return
+    by_key = {
+        normalize_concept_key(str(concept.get(ExtractionField.NAME, ""))): concept for concept in concepts if str(concept.get(ExtractionField.NAME, "")).strip()
+    }
+    for page in pages:
+        concept = by_key.get(normalize_concept_key(page.title or ""))
+        if concept is not None:
+            _store_cached_page(compiler, concept, page, base_deps)
+
+
+def _store_cached_page(
+    compiler: TwoPhaseRuntime,
+    concept: dict[str, Any],
+    page: GenerationPage,
+    base_deps: dict[str, str] | None,
+) -> None:
+    """Store one validated page for reuse when the unit's pool changes."""
+    if base_deps is None or compiler._config.no_cache or not (page.content or "").strip():
+        return
+    compiler._cache_store.set(
+        _PAGE_CACHE_LAYER,
+        _page_cache_deps(concept, base_deps),
+        {"page": page.model_dump(mode="json")},
+    )
+
+
+def _page_cache_deps(concept: dict[str, Any], base_deps: dict[str, str]) -> dict[str, str]:
+    """Identity of one generated page: unit identity + the concept payload."""
+    concept_text = json.dumps(concept, sort_keys=True, ensure_ascii=False, default=str)
+    deps = dict(base_deps)
+    deps[CacheDeps.CONCEPT] = hashlib.sha256(concept_text.encode("utf-8")).hexdigest()
+    return deps
+
+
+def _generation_templates_identity() -> str:
+    """Hash the generation prompt templates so edits invalidate cached pages."""
+    parts: list[str] = []
+    for template in _PAGE_PROMPT_TEMPLATES:
+        try:
+            parts.append(_loader.get_text(template))
+        except FileNotFoundError:
+            parts.append(f"missing:{template}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
 def _combine_pages(saved: list[GenerationPage], final: list[GenerationPage]) -> list[GenerationPage]:

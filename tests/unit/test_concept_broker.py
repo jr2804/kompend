@@ -130,3 +130,13 @@ def test_format_uncovered_concepts_handles_string_sources() -> None:
     broker = ConceptBroker([{"name": "x", "sources": "single.pdf"}], num_callers=1)
     out = _format_uncovered_concepts(broker, ConceptBroker.caller_id(0))
     assert "x [sources: single.pdf]" in out
+
+
+def test_consume_names_removes_interleaved_concepts_from_the_remaining_pool() -> None:
+    concepts = [{"name": f"C{i}"} for i in range(4)]
+    broker = ConceptBroker.from_pools([concepts])
+
+    broker.consume_names(broker.caller_id(0), ["C1", "C3"])
+
+    assert [c["name"] for c in broker.remaining_concepts(broker.caller_id(0))] == ["C0", "C2"]
+    assert broker.remaining(broker.caller_id(0)) == 2
