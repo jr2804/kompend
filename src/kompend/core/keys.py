@@ -72,6 +72,7 @@ COMPILE_LLM_TRANSIENT_BACKOFF: Final[str] = "compile.llm.transient_backoff"
 COMPILE_LLM_AGENT_MEMORY: Final[str] = "compile.llm.agent_memory"
 COMPILE_LLM_MEMORY_STORE: Final[str] = "compile.llm.memory_store"
 COMPILE_LLM_PROMPT_CACHE: Final[str] = "compile.llm.prompt_cache"
+COMPILE_LLM_MAX_CONCURRENCY: Final[str] = "compile.llm.max_concurrency"
 
 # -- decision section --
 DECISION_ENABLED: Final[str] = "decision.enabled"

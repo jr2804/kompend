@@ -80,6 +80,22 @@ def effective_workers(model_string: str, requested: int) -> int:
     return limit
 
 
+def effective_concurrency(model_string: str, requested: int) -> int:
+    """Clip a global concurrency limit to the provider's max_connections cap."""
+    provider_id = provider_id_of(model_string) or model_string
+    limit = provider_max_connections(provider_id)
+    if limit is None or limit <= 0 or requested <= limit:
+        return max(1, requested)
+    logger.info(
+        "Concurrency clipped: %d requested, %s.max_connections=%d - using %d",
+        requested,
+        provider_id,
+        limit,
+        limit,
+    )
+    return limit
+
+
 def provider_max_connections(provider_id: str) -> int | None:
     """``max_connections`` configured on ``[providers.<provider_id>]``, if any."""
     cfg = provider_configs().get(provider_id)

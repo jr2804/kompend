@@ -80,6 +80,10 @@ class LLMConfig(_KompendBaseModel):
     #: prefix, so this turns repeated prefill into cache reads. Disable it
     #: for a gateway that rejects the ``cache_control`` field.
     prompt_cache: bool = Field(default=True, validation_alias=EnvVar.LLM_PROMPT_CACHE)
+    #: Global ceiling for concurrent LLM requests per provider/model. A
+    #: provider's max_connections caps this value when set; the default 1
+    #: is safe for local single-slot inference servers.
+    max_concurrency: int = Field(default=1, ge=1, validation_alias=EnvVar.LLM_MAX_CONCURRENCY)
     #: Output-validation retry budget for plain (single-shot) agents: how
     #: often a model answer may fail schema validation before the run fails.
     output_retries: int = Field(default=2, validation_alias=EnvVar.LLM_OUTPUT_RETRIES)

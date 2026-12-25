@@ -531,6 +531,12 @@ default_model = "${KOMP_LLM_DEFAULT_MODEL}"
 # detected once, logged, and the agent retries without caching.
 prompt_cache = true
 
+# Maximum concurrent LLM requests for compile/extraction/generation work.
+# The effective limit is min(this value, [providers.<name>].max_connections
+# when that provider sets one). Default 1 is safe for a local single-slot
+# server; raise it for hosted APIs that accept parallel requests.
+max_concurrency = 1
+
 # Agent notebook (memory capability) for the stages where one agent instance
 # handles many outputs: summarisation, verification, remediation, distillation.
 # Stages that build a fresh agent per unit (generation, capture, query,

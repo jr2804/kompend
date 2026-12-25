@@ -14,6 +14,7 @@ import base64
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from pydantic_ai.concurrency import ConcurrencyLimiter
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from pydantic_ai.models import Model
 from pydantic_ai.models.concurrency import ConcurrencyLimitedModel
@@ -23,8 +24,13 @@ from kompend.agents.base.protocols import ModelHost
 from kompend.core.config import ReasoningEffort
 from kompend.llm.model_id import provider_id_of
 from kompend.llm.models import build_model
-from kompend.llm.providers import provider_max_connections
+from kompend.llm.providers import effective_concurrency, provider_max_connections
 from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
+
+#: Shared limiters by (provider, effective limit): every agent/model built for
+#: one provider shares the same pydantic-ai ConcurrencyLimiter, so concurrent
+#: agent runs cannot overshoot the configured budget.
+_CONCURRENCY_LIMITERS: dict[tuple[str, int], ConcurrencyLimiter] = {}
 
 
 def thinking_setting(effort: ReasoningEffort | None) -> Any:
@@ -40,18 +46,36 @@ def thinking_setting(effort: ReasoningEffort | None) -> Any:
 
 
 def build_top_level_model(agent: ModelHost) -> Model:
-    """Build the agent's primary model (fallbacks attach via ``ModelFallback``)."""
-    return build_capped_model(agent.model_string)
+    """Build the agent's primary model (fallbacks attach via ModelFallback)."""
+    max_concurrency = agent.llm.max_concurrency if agent.llm is not None else None
+    return build_capped_model(agent.model_string, max_concurrency=max_concurrency)
 
 
-def build_capped_model(model_string: str) -> Model:
-    """Native model wrapped with ``ConcurrencyLimitedModel`` when ``max_connections`` is set."""
+def build_capped_model(model_string: str, *, max_concurrency: int | None = None) -> Model:
+    """Native model wrapped with pydantic-ai ConcurrencyLimitedModel.
+
+    Effective limit is min(global compile.llm.max_concurrency when given,
+    provider max_connections when set). All models for a provider share one
+    ConcurrencyLimiter; default global 1 serializes local servers.
+    """
     model = build_model(model_string)
-    pid = provider_id_of(model_string)
-    limit = provider_max_connections(pid) if pid else None
-    if limit is not None and limit > 0:
-        return ConcurrencyLimitedModel(model, limiter=limit)
-    return model
+    pid = provider_id_of(model_string) or model_string
+    provider_limit = provider_max_connections(pid)
+    if max_concurrency is None and provider_limit is None:
+        return model
+    requested = max_concurrency if max_concurrency is not None else (provider_limit or 1)
+    limit = effective_concurrency(model_string, requested)
+    return ConcurrencyLimitedModel(model, limiter=_limiter_for(model_string, limit))
+
+
+def _limiter_for(model_string: str, limit: int) -> ConcurrencyLimiter:
+    pid = provider_id_of(model_string) or model_string
+    key = (pid, limit)
+    limiter = _CONCURRENCY_LIMITERS.get(key)
+    if limiter is None:
+        limiter = ConcurrencyLimiter(limit, name=f"provider:{pid}")
+        _CONCURRENCY_LIMITERS[key] = limiter
+    return limiter
 
 
 def estimate_prompt_tokens(agent: ModelHost, messages: Sequence[ModelMessage]) -> int | None:

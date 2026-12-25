@@ -632,7 +632,8 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
             capabilities.append(UsageGauge(self._on_usage_update))
         capabilities.append(ModelRuntimeHooks(self, usage_tracker=self.usage_tracker))
         if self.fallback_models:
-            fallbacks = [build_capped_model(m) for m in self.fallback_models if m]
+            max_conc = self.llm.max_concurrency if self.llm is not None else None
+            fallbacks = [build_capped_model(m, max_concurrency=max_conc) for m in self.fallback_models if m]
             if fallbacks:
                 capabilities.append(ModelFallback(*fallbacks))
         if self.delta_retry_enabled and type(self).supports_delta_retry:

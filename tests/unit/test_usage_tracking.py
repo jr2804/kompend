@@ -6,8 +6,11 @@ import threading
 from collections.abc import Iterator
 
 import pytest
+from pydantic_ai.models.concurrency import ConcurrencyLimitedModel
 
-from kompend.llm.providers import effective_workers, provider_max_connections, set_provider_configs
+from kompend.agents.base import models as base_models
+from kompend.agents.base.models import build_capped_model
+from kompend.llm.providers import effective_concurrency, effective_workers, provider_max_connections, set_provider_configs
 from kompend.llm.usage import UsageTracker, tokens_per_second
 
 
@@ -171,6 +174,23 @@ class TestProviderMaxConnections:
     def test_no_slash_model_string(self) -> None:
         set_provider_configs({"foo": {"max_connections": 1}})
         assert effective_workers("foo", 3) == 1
+
+    def test_effective_concurrency_uses_provider_cap(self) -> None:
+        set_provider_configs({"my-llm": {"base_url": "http://x", "max_connections": 2}})
+        assert effective_concurrency("my-llm/model", 5) == 2
+        assert effective_concurrency("my-llm/model", 1) == 1
+        set_provider_configs({})
+        assert effective_concurrency("my-llm/model", 5) == 5
+
+    def test_build_capped_model_shares_provider_limiter(self) -> None:
+
+        set_provider_configs({"my-llm": {"base_url": "http://x", "max_connections": 3}})
+        first = build_capped_model("my-llm/model-a", max_concurrency=5)
+        second = build_capped_model("my-llm/model-b", max_concurrency=5)
+        assert isinstance(first, ConcurrencyLimitedModel)
+        assert isinstance(second, ConcurrencyLimitedModel)
+        assert ("my-llm", 3) in base_models._CONCURRENCY_LIMITERS
+        assert first._limiter is second._limiter  # noqa: SLF001
 
 
 @pytest.fixture(autouse=True)
