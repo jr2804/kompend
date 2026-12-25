@@ -715,12 +715,15 @@ class TestMergeSimilarConcepts:
             {"name": "Posteriorgram", "sources": ["a.pdf"], "definitions": ["x"]},
             {"name": "Phoneme Posteriorgram", "sources": ["b.pdf"], "definitions": ["y"]},
         ]
+        vectors = {
+            "Posteriorgram": [1.0, 0.0, 0.0],
+            "Posteriorgram. x": [1.0, 0.0, 0.0],
+            "Phoneme Posteriorgram": [0.9, 0.1, 0.0],
+            "Phoneme Posteriorgram. y": [0.9, 0.1, 0.0],
+        }
         with patch("kompend.compilation.flows.assembly.make_provider") as mock_factory:
             mock_provider = mock_factory.return_value
-            mock_provider.embed.side_effect = [
-                [1.0, 0.0, 0.0],  # "Posteriorgram"
-                [0.9, 0.1, 0.0],  # "Phoneme Posteriorgram" — very similar
-            ]
+            mock_provider.embed.side_effect = lambda text: vectors[text]
             result = merge_similar_concepts(
                 concepts,
                 "any",
@@ -739,12 +742,15 @@ class TestMergeSimilarConcepts:
             {"name": "Listening Effort", "sources": ["a.pdf"], "definitions": ["x"]},
             {"name": "Speech Intelligibility", "sources": ["b.pdf"], "definitions": ["y"]},
         ]
+        vectors = {
+            "Listening Effort": [1.0, 0.0, 0.0],
+            "Listening Effort. x": [1.0, 0.0, 0.0],
+            "Speech Intelligibility": [0.0, 1.0, 0.0],
+            "Speech Intelligibility. y": [0.0, 1.0, 0.0],
+        }
         with patch("kompend.compilation.flows.assembly.make_provider") as mock_factory:
             mock_provider = mock_factory.return_value
-            mock_provider.embed.side_effect = [
-                [1.0, 0.0, 0.0],  # "Listening Effort"
-                [0.0, 1.0, 0.0],  # "Speech Intelligibility" — orthogonal
-            ]
+            mock_provider.embed.side_effect = lambda text: vectors[text]
             result = merge_similar_concepts(
                 concepts,
                 "any",

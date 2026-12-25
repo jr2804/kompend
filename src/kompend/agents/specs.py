@@ -29,6 +29,8 @@ class AgentName(StrEnum):
     CONTEXT_CHUNK = "context_chunk"
     DECISION = "decision"
     ADAPTATION = "adaptation"
+    REFINEMENT_GATE = "refinement_gate"
+    CONCEPT_MERGE = "concept_merge"
     QUERY_INTENT = "query_intent"
     FIGURE_RELEVANCE = "figure_relevance"
     REFERENCE_NAVIGATION_LIST = "reference_navigation_list"
@@ -67,6 +69,8 @@ _MODULES: dict[AgentName, str] = {
     AgentName.CONTEXT_CHUNK: "kompend.agents.context_chunk",
     AgentName.DECISION: "kompend.agents.decision",
     AgentName.ADAPTATION: "kompend.agents.decision",
+    AgentName.REFINEMENT_GATE: "kompend.agents.decision",
+    AgentName.CONCEPT_MERGE: "kompend.agents.decision",
     AgentName.QUERY_INTENT: "kompend.agents.decision",
     AgentName.FIGURE_RELEVANCE: "kompend.agents.decision",
     AgentName.REFERENCE_NAVIGATION_LIST: "kompend.agents.decision",

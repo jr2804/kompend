@@ -26,6 +26,7 @@ from kompend.core.config.models.attachments import AttachmentsConfig
 from kompend.core.config.models.compile import (
     BudgetConfig,
     CompileConfig,
+    ConceptMergeProfile,
     ExtractionConfig,
     SkillConfig,
 )
@@ -87,6 +88,7 @@ __all__ = [
     "CompactionConfig",
     "CompileConfig",
     "Compiler",
+    "ConceptMergeProfile",
     "ContextManagerPreset",
     "DecisionConfig",
     "DedupConfig",

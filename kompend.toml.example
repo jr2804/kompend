@@ -248,10 +248,21 @@ search_snippet_chars = 300 # max chars of a search-result snippet (RAG / RRF / h
 # ── Compile settings ────────────────────────────────────────────────────
 
 [compile]
-# Compiler backend: graph (heading-based extraction) | wicer (iterative compile-evaluate-refine).
-# Both wrap the TwoPhaseCompiler, which runs bibliographic reference extraction
+# Compiler backend: graph (heading-based extraction) is the normal compile path.
+# It wraps the TwoPhaseCompiler, which runs bibliographic reference extraction
 # as a pre-pass before the main extraction phase.
+# "wicer" is the EXPERIMENTAL whole-corpus compile-evaluate-refine backend
+# (benchmark-only): it is refused unless experimental_wicer_whole_corpus is
+# set below, because a new pin set changes the generation conversation id and
+# invalidates every finished transcript. Use 'kompend refine' for targeted
+# refinement of selected pages/concepts/sources instead.
 compiler = "graph"  # wicer
+
+# Experimental consent for the whole-corpus WiCER backend (false by default):
+# 'compiler = "wicer"' is only honored when this is true. Kept for
+# paper-compatible benchmarks; targeted refinement ('kompend refine') is the
+# supported path and needs no flag.
+# experimental_wicer_whole_corpus = false
 
 # Image handling: file (extract to disk) | base64 (inline) | none (skip images)
 image_mode = "file"  # base64 | none
@@ -382,6 +393,14 @@ respect_gitignore = true
 wicer_max_iterations = 0
 # WiCER wall-clock budget (seconds) — a timeout-class stop, not a size cap.
 wicer_max_seconds = 1800
+# 'kompend refine' (targeted refinement) rounds. The default of 1 keeps a
+# refinement a single gated candidate: probes, evaluation, diagnosis and
+# regeneration of the affected units only, accepted on strict improvement.
+refine_max_iterations = 1
+# 'kompend refine' wall-clock budget (seconds), 0 = unbounded. Covers the
+# refinement only — baseline loading and parse/chunk/resolve caches are not
+# charged to it.
+refine_max_seconds = 1800
 # Warning thresholds — they never exclude content. Short or numerous pages
 # are still compiled; only pages without any body text are dropped.
 min_content_length = 50        # warn below this many body chars (after stripping headings)
@@ -462,9 +481,10 @@ summary_traversal_min_nodes = 50
 # A longer source is read in several windows — it is never shortened.
 capture_source_char_max = 4000
 
-# Concept dedup thresholds (Phase 1 — name+definition embedding merge)
-concept_merge_threshold = 0.82       # cosine similarity to merge concepts
-concept_string_merge_threshold = 0.70  # Jaccard fallback when no embeddings
+# Concept dedup thresholds (weighted name + name/definition embedding merge).
+# The merge score is name_weight * name_similarity + (1 - name_weight) * full_similarity.
+concept_merge_threshold = 0.82       # combined similarity above which concepts cluster
+concept_string_merge_threshold = 0.70  # string/alias fallback when no embeddings
 # Guard: the largest fraction of the concept pool one merge may absorb. A merge
 # that would remove more than this is refused and logged, not applied — a
 # collapse of that size means the threshold is matching a domain, not a concept.
@@ -475,6 +495,25 @@ concept_merge_max_sources = 24
 # only when its similarity is at least this fraction of the cluster's own best
 # pair. A margin relative to the cluster — not an absolute similarity value.
 concept_merge_similarity_margin = 0.95
+# Name signal: weight of name similarity in the combined score, and the minimum
+# name similarity a pair needs before embeddings may merge it. Lowering the
+# weight lets shared domain definitions dominate again.
+concept_merge_name_weight = 0.5
+concept_merge_name_min_similarity = 0.5
+# Dominant-cluster fallback: when one embedding cluster holds more than this
+# share of the pool (pools of at least 8 concepts), skip the embedding merge
+# and fall back to deterministic string/alias merging. 1.0 disables it.
+concept_merge_dominant_share = 0.5
+# Optional decision-model adjudication for borderline pairs below the threshold:
+# band width in similarity units and the most pairs sent per merge. 0 disables.
+concept_merge_borderline_band = 0.03
+concept_merge_decision_max_pairs = 32
+# Per-embedding-model calibration profiles, keyed by embedding model string or
+# slug (e.g. "embeddinggemma-2:440m"). Unset fields fall back to the keys above.
+concept_merge_profiles = {}
+# [compile.budget.concept_merge_profiles."embeddinggemma-2:440m"]
+# threshold = 0.88
+# name_weight = 0.55
 jaccard_min_token_len = 1            # ignore tokens shorter than this in Jaccard
 edge_min_title_len = 4               # min title chars to create a cross-source edge
 
@@ -536,6 +575,16 @@ prompt_cache = true
 # when that provider sets one). Default 1 is safe for a local single-slot
 # server; raise it for hosted APIs that accept parallel requests.
 max_concurrency = 1
+
+# Adaptive reasoning (pydantic-ai-harness AdaptiveReasoning): deliberate effort
+# on a new prompt or failed tool result, routine effort after successful tool
+# results. Off by default; changing effort can invalidate provider prompt caches
+# on models without mid-conversation effort support.
+# adaptive_reasoning = false
+# adaptive_reasoning_deliberate = "high"
+# adaptive_reasoning_routine = "low"
+# Per-stage reasoning overrides (keys: extraction, agentic_generation, ...):
+# reasoning_by_stage = { extraction = "low", agentic_generation = "none" }
 
 # Agent notebook (memory capability) for the stages where one agent instance
 # handles many outputs: summarisation, verification, remediation, distillation.
@@ -733,8 +782,9 @@ context_manager = "default"  # aggressive, sliding; or false to disable
 # Per-role model overrides — use a different model for specific LLM roles.
 # Keys are LLMRole enum values (see kompend.llm.roles.LLMRole).
 # Common roles: "compile.extract", "compile.generate", "wicer.probe",
-# "wicer.judge", "vlm", "search.crag", "search.hyde", "synthesize",
-# "verify", "capture", "organize.categorize", "doctor", "agent".
+# "wicer.judge", "decision.refinement-gate", "vlm", "search.crag",
+# "search.hyde", "synthesize", "verify", "capture", "organize.categorize",
+# "doctor", "agent".
 # When a role is not listed here, the default_model is used.
 # [compile.llm.role_models]
 # "compile.extract" = "ollama/gpt-oss:20b"

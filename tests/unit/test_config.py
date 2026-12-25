@@ -221,6 +221,48 @@ class TestEnvVars:
         assert result["trust"]["user_tracking"] is False
 
 
+class TestRefinementConfig:
+    """knox-yedl.1: targeted-refinement budgets + the experimental WiCER consent flag."""
+
+    def test_defaults(self) -> None:
+        config = KompendConfig()
+        assert config.compile.budget.refine_max_iterations == 1
+        assert config.compile.budget.refine_max_seconds == 1800
+        assert config.compile.experimental_wicer_whole_corpus is False
+
+    def test_project_config_overrides(self, tmp_path: Any, monkeypatch: Any) -> None:
+        (tmp_path / "kompend.toml").write_text(
+            "[compile]\nexperimental_wicer_whole_corpus = true\n\n[compile.budget]\nrefine_max_iterations = 3\nrefine_max_seconds = 60\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        cfg = resolve_config(base_dir=tmp_path)
+        assert cfg.get("compile.experimental_wicer_whole_corpus") is True
+        assert cfg.get("compile.budget.refine_max_iterations") == 3
+        assert cfg.get("compile.budget.refine_max_seconds") == 60
+
+    def test_env_overrides(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("KOMP_BUDGET_REFINE_MAX_ITERATIONS", "2")
+        monkeypatch.setenv("KOMP_EXPERIMENTAL_WICER_WHOLE_CORPUS", "true")
+        result = read_env_vars()
+        assert result["compile"]["budget"]["refine_max_iterations"] == 2
+        assert result["compile"]["experimental_wicer_whole_corpus"] is True
+
+    def test_from_resolved_carries_the_refinement_keys(self, tmp_path: Any, monkeypatch: Any) -> None:
+        (tmp_path / "kompend.toml").write_text(
+            "[compile]\nexperimental_wicer_whole_corpus = true\n\n[compile.budget]\nrefine_max_iterations = 2\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        # from_resolved refuses an empty default_model; the keys under test are
+        # unrelated to it, so a placeholder model is enough.
+        monkeypatch.setenv(EnvVar.LLM_DEFAULT_MODEL.value, "ollama/gpt-oss:20b")
+        cfg = resolve_config(base_dir=tmp_path)
+        config = PipelineConfig.from_resolved(cfg, source_dir=tmp_path / "sources", output_dir=tmp_path / "wiki", input_files=None)
+        assert config.experimental_wicer_whole_corpus is True
+        assert config.budget.refine_max_iterations == 2
+
+
 class TestRerankerBackend:
     """``search.reranker.backend`` — the re-rank stage's implementation."""
 
@@ -1389,3 +1431,32 @@ class TestSummaryTraversal:
             BudgetConfig.model_validate({"summary_traversal_max_windows": 0})
         with pytest.raises(ValidationError):
             BudgetConfig.model_validate({"summary_traversal_min_nodes": 0})
+
+
+class TestConceptMergeConfig:
+    def test_env_overrides_for_new_keys(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_NAME_WEIGHT", "0.6")
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_NAME_MIN_SIMILARITY", "0.65")
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_DOMINANT_SHARE", "0.4")
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_BORDERLINE_BAND", "0.05")
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_DECISION_MAX_PAIRS", "12")
+        result = read_env_vars()["compile"]["budget"]
+        assert result["concept_merge_name_weight"] == 0.6
+        assert result["concept_merge_name_min_similarity"] == 0.65
+        assert result["concept_merge_dominant_share"] == 0.4
+        assert result["concept_merge_borderline_band"] == 0.05
+        assert result["concept_merge_decision_max_pairs"] == 12
+
+    def test_profile_resolves_from_project_toml(self, monkeypatch: Any, tmp_path: Path) -> None:
+        (tmp_path / "kompend.toml").write_text(
+            "[compile.budget]\nconcept_merge_threshold = 0.9\n"
+            '[compile.budget.concept_merge_profiles."embeddinggemma-2:440m"]\nthreshold = 0.86\nname_weight = 0.6\n',
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+        budget = resolve_config().kompend.compile.budget
+        assert budget.concept_merge_threshold == 0.9
+        profile = budget.concept_merge_profiles["embeddinggemma-2:440m"]
+        assert profile.threshold == 0.86
+        assert profile.name_weight == 0.6
+        assert profile.name_min_similarity is None

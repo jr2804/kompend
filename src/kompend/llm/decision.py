@@ -92,6 +92,18 @@ class UnitAdaptationOutcome:
 
 
 @dataclass(frozen=True)
+class ConceptMergeOutcome:
+    """What the decision model said about one borderline concept pair.
+
+    ``same_concept`` is ``None`` unless ``state`` is ``ANSWERED``: an
+    unavailable judgement never promotes a borderline pair to a merge.
+    """
+
+    state: DecisionState
+    same_concept: bool | None = None
+
+
+@dataclass(frozen=True)
 class NavigationOutcome:
     """What the decision model said about one piece of a document, and whether it spoke.
 
@@ -103,6 +115,19 @@ class NavigationOutcome:
     verdict: bool | None = None
 
 
+@dataclass(frozen=True)
+class RefinementGateOutcome:
+    """What the decision model said about a borderline refinement candidate.
+
+    ``accept`` is ``None`` unless ``state`` is ``ANSWERED``: an unavailable
+    adjudication never accepts a candidate — the improvement gate then keeps
+    the baseline (fail closed), exactly as it does for a deterministic tie.
+    """
+
+    state: DecisionState
+    accept: bool | None = None
+
+
 class ErrorDecision(BaseModel):
     """A decision model's verdict on a failed pipeline step."""
 
@@ -110,6 +135,42 @@ class ErrorDecision(BaseModel):
     shrink: bool = Field(
         default=False,
         description="Retry the unit at half size. Only the generation shrink loop reads this; every other caller ignores it.",
+    )
+
+
+class ConceptMergeDecision(BaseModel):
+    """A decision model's verdict on a borderline concept pair.
+
+    One boolean, like every judge verdict: the grammar carries one narrow
+    answer per request. ``same_concept`` is true only when both entries name
+    the same concept and should be one page.
+    """
+
+    same_concept: bool = Field(
+        description=(
+            "True when both entries name the same concept and belong on one page - the same notion, "
+            "an acronym and its expansion, a synonym or a rename. False for distinct concepts, "
+            "neighbouring methods or tools, sibling parameters, or entries of different entity types."
+        )
+    )
+
+
+class RefinementGateDecision(BaseModel):
+    """A decision model's verdict on a borderline refinement candidate.
+
+    One boolean, like every judge verdict: the grammar carries one narrow
+    answer per request. ``accept`` is true only when the metrics show the
+    candidate is worth keeping despite their mixed signals — the deterministic
+    gate already accepted strict improvements and rejected strict
+    regressions, so only the marginal band reaches this verdict.
+    """
+
+    accept: bool = Field(
+        description=(
+            "True when the candidate wiki is worth keeping over the baseline despite mixed "
+            "improvement metrics (some metrics up, some down, no strict improvement and no "
+            "strict regression). False when the baseline should be kept and refinement stopped."
+        )
     )
 
 
@@ -188,6 +249,8 @@ class CitationPresenceVerdict(BaseModel):
 #: ``decision-schema``) instead of finding out from a dead tier.
 DECISION_RESULT_TYPES: Final[tuple[tuple[str, type[BaseModel]], ...]] = (
     ("error-triage", ErrorDecision),
+    ("concept-merge-verdict", ConceptMergeDecision),
+    ("refinement-gate-verdict", RefinementGateDecision),
     ("query-intent", QueryIntentDecision),
     ("figure-relevance", FigureRelevanceDecision),
     ("source-search-verdict", CandidateVerdict),

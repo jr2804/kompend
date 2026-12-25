@@ -69,6 +69,8 @@ class TestDecisionSchemaCheck:
 
         assert names == [
             "error-triage",
+            "concept-merge-verdict",
+            "refinement-gate-verdict",
             "query-intent",
             "figure-relevance",
             "source-search-verdict",

@@ -19,6 +19,7 @@ Two things are pinned here:
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from itertools import permutations
@@ -26,7 +27,10 @@ from typing import Any
 
 import pytest
 
-from kompend.compilation.flows.assembly import merge_similar_concepts
+from kompend.compilation.flows.assembly import ConceptMergeSettings, MergeStrategy, diagnose_concept_merge, merge_concepts_for_budget, merge_similar_concepts
+from kompend.core.cache.store import CacheStore
+from kompend.core.config import BudgetConfig, ConceptMergeProfile, DecisionConfig
+from kompend.llm.decision import ConceptMergeOutcome, DecisionState
 
 #: The text each concept is embedded as ("<name>. <definition>").
 _VECTORS: dict[str, list[float]] = {}
@@ -201,6 +205,7 @@ class TestDominantClusterWarning:
 
         assert "largest cluster holds 10 of 10 concepts (100%)" in caplog.text
         assert "concept_merge_threshold" in caplog.text
+        assert "skipping embedding merge" in caplog.text
 
     def test_balanced_clusters_stay_quiet(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         vectors = {
@@ -232,14 +237,13 @@ class TestDominantClusterWarning:
 class TestReductionGuard:
     """A merge that would swallow the pool is refused, not applied."""
 
-    def test_a_collapse_of_the_whole_pool_is_refused(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-        """Every concept identical → one cluster → the wholesale merge is refused.
+    def test_a_dominant_cluster_skips_embedding_merge_instead_of_partial_top_k(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """Ten concepts in one embedding cluster: skip the embedding merge.
 
-        The refusal no longer means "nothing happens": the cluster is merged
-        pairwise up to the pool's own budget, so ten identical concepts
-        become five pairs — half the pool removed, which is exactly what
-        ``max_reduction=0.5`` allows, and no concept holds more than two
-        sources.
+        The old guard merged an arbitrary top-k share of a mis-calibrated
+        pool. Now the dominant cluster is detected before merging, the
+        embedding merge is skipped and the deterministic string/alias merge
+        runs instead: with distinct names nothing collapses.
         """
         vectors = {f"C{i}": [1.0, 0.0] for i in range(10)}
         monkeypatch.setattr(
@@ -258,9 +262,9 @@ class TestReductionGuard:
                 max_reduction=0.5,
             )
 
-        assert len(merged) == 5, "only the budget's share of the pool may go"
-        assert all(len(concept["sources"]) == 2 for concept in merged)
-        assert any("refused" in record.message for record in caplog.records)
+        assert len(merged) == 10, "a dominant embedding cluster must not collapse by top-k"
+        assert all(len(concept["sources"]) == 1 for concept in merged)
+        assert any("skipping embedding merge" in record.message for record in caplog.records)
 
     def test_a_merge_within_budget_still_applies(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """One pair merged out of four is a 25% reduction — inside the budget."""
@@ -472,12 +476,16 @@ class TestOversizedCluster:
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
                 max_reduction=0.5,
+                max_sources=3,
                 similarity_margin=0.95,
             )
 
-        # Twelve concepts became four (one per topic) plus the eight
+        # Twelve concepts became four (one per topic) plus the twelve
         # untouched fillers: the revisions collapsed, nothing else did.
-        assert len(merged) == 12
+        # max_sources=3 forces the cluster through the pairwise top-k path;
+        # the pool of 24 keeps the cluster at exactly 50%, so it is not
+        # dominant and the embedding path runs.
+        assert len(merged) == 16
         topics = [concept for concept in merged if len(concept["sources"]) > 1]
         assert len(topics) == 4, "each topic must collapse into exactly one concept"
         for topic in topics:
@@ -552,6 +560,640 @@ class TestTwoWholeClusters:
         assert len(collapsed) == 2, "each cluster merged into one concept"
 
 
+class TestNameSignalAndDefinitionBias:
+    """A shared domain-template definition must not merge distinct concepts."""
+
+    def test_name_gate_blocks_same_definition_bias(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "Alpha": [1.0, 0.0, 0.0, 0.0],
+            "Beta": [0.0, 1.0, 0.0, 0.0],
+            "Alpha. A quality metric in speech assessment": [1.0, 0.0, 0.0, 0.0],
+            "Beta. A quality metric in speech assessment": [0.99, 0.05, 0.0, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        shared = "A quality metric in speech assessment"
+        concepts = [
+            _concept("Alpha", "s1", definition=shared),
+            _concept("Beta", "s2", definition=shared),
+        ]
+
+        merged = merge_similar_concepts(concepts, "fake/model", threshold=0.8, string_threshold=0.7, jaccard_min_token_len=1)
+
+        assert len(merged) == 2, "similar definitions alone must not merge distinct names"
+
+    def test_weighted_score_keeps_low_name_similarity_apart(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "Alpha": [1.0, 0.0, 0.0, 0.0],
+            "Beta": [0.0, 1.0, 0.0, 0.0],
+            "Alpha. d": [1.0, 0.0, 0.0, 0.0],
+            "Beta. d": [0.99, 0.05, 0.0, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept("Alpha", "s1", definition="d"), _concept("Beta", "s2", definition="d")]
+
+        # Gate disabled: the weighted score is 0.5 * lexical + 0.5 * 0.99,
+        # which stays below 0.8 because the lexical name similarity is low.
+        merged = merge_similar_concepts(
+            concepts,
+            "fake/model",
+            threshold=0.8,
+            string_threshold=0.7,
+            jaccard_min_token_len=1,
+            name_min_similarity=0.0,
+        )
+
+        assert len(merged) == 2
+
+    def test_close_names_with_matching_definitions_still_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "Signal Drift": [1.0, 0.0, 0.0],
+            "Signal Drifting": [0.99, 0.141, 0.0],
+            "Signal Drift. Movement of a clock": [1.0, 0.0, 0.0],
+            "Signal Drifting. Movement of a clock": [0.99, 0.141, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [
+            _concept("Signal Drift", "s1", definition="Movement of a clock"),
+            _concept("Signal Drifting", "s2", definition="Movement of a clock"),
+        ]
+
+        merged = merge_similar_concepts(concepts, "fake/model", threshold=0.82, string_threshold=0.7, jaccard_min_token_len=1)
+
+        assert len(merged) == 1
+
+
+class TestAliasAndTypeRules:
+    """Deterministic aliases merge; types and distinct acronyms do not."""
+
+    def test_acronym_and_expansion_merge_with_orthogonal_embeddings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "PESQ": [1.0, 0.0],
+            "Perceptual Evaluation of Speech Quality": [0.0, 1.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept("PESQ", "s1"), _concept("Perceptual Evaluation of Speech Quality", "s2")]
+
+        merged = merge_similar_concepts(concepts, "fake/model", threshold=0.99, string_threshold=0.9, jaccard_min_token_len=1)
+
+        assert len(merged) == 1
+        assert merged[0]["name"] == "Perceptual Evaluation of Speech Quality"
+
+    def test_parenthetical_acronym_merges_without_embeddings(self) -> None:
+        concepts = [
+            _concept("Deep Neural Networks (DNNs)", "s1"),
+            _concept("DNN", "s2"),
+        ]
+
+        merged = merge_similar_concepts(concepts, "hash", threshold=0.99, string_threshold=0.95, jaccard_min_token_len=1)
+
+        assert len(merged) == 1
+
+    def test_reordered_name_tokens_merge_deterministically(self) -> None:
+        concepts = [
+            _concept("Speech Quality, Perceptual Evaluation of", "s1"),
+            _concept("Perceptual Evaluation of Speech Quality", "s2"),
+        ]
+
+        merged = merge_similar_concepts(concepts, "hash", threshold=0.99, string_threshold=0.95, jaccard_min_token_len=1)
+
+        assert len(merged) == 1
+
+    def test_distinct_acronyms_never_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "PESQ": [1.0, 0.0, 0.0],
+            "POLQA": [1.0, 0.0, 0.0],
+            "PESQ. d": [1.0, 0.0, 0.0],
+            "POLQA. d": [1.0, 0.0, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [
+            _concept("PESQ", "s1", definition="d"),
+            _concept("POLQA", "s2", definition="d"),
+        ]
+
+        merged = merge_similar_concepts(concepts, "fake/model", threshold=0.8, string_threshold=0.7, jaccard_min_token_len=1)
+
+        assert len(merged) == 2
+
+    def test_cross_type_entries_do_not_merge_without_explicit_alias(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "Speech Quality": [1.0, 0.0, 0.0],
+            "Speech Quality Group": [1.0, 0.0, 0.0],
+            "Speech Quality. d": [1.0, 0.0, 0.0],
+            "Speech Quality Group. d": [1.0, 0.0, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts: list[dict[str, Any]] = [
+            _concept("Speech Quality", "s1", definition="d"),
+            {"name": "Speech Quality Group", "kind": "entity", "type": "Organization", "sources": ["s2"], "definitions": ["d"]},
+        ]
+
+        merged = merge_similar_concepts(concepts, "fake/model", threshold=0.8, string_threshold=0.7, jaccard_min_token_len=1)
+
+        assert len(merged) == 2
+
+    def test_explicit_alias_allows_cross_type_merge(self) -> None:
+        concepts: list[dict[str, Any]] = [
+            {
+                "name": "PESQ",
+                "kind": "concept",
+                "aliases": ["Perceptual Evaluation of Speech Quality"],
+                "sources": ["s1"],
+                "definitions": ["d"],
+            },
+            {
+                "name": "Perceptual Evaluation of Speech Quality",
+                "kind": "entity",
+                "type": "Standard",
+                "sources": ["s2"],
+                "definitions": ["d"],
+            },
+        ]
+
+        merged = merge_similar_concepts(concepts, "hash", threshold=0.99, string_threshold=0.95, jaccard_min_token_len=1)
+
+        assert len(merged) == 1
+        assert sorted(merged[0]["sources"]) == ["s1", "s2"]
+
+    def test_cross_type_acronym_expansion_is_not_an_explicit_alias(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "MOS": [1.0, 0.0],
+            "Mean Opinion Score": [1.0, 0.0],
+            "MOS. d": [1.0, 0.0],
+            "Mean Opinion Score. d": [1.0, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [
+            _concept("MOS", "s1", definition="d"),
+            {"name": "Mean Opinion Score", "kind": "entity", "type": "Standard", "sources": ["s2"], "definitions": ["d"]},
+        ]
+
+        merged = merge_similar_concepts(concepts, "fake/model", threshold=0.8, string_threshold=0.7, jaccard_min_token_len=1)
+
+        assert len(merged) == 2
+
+
+class TestDominantClusterFallback:
+    """A majority embedding cluster skips embedding merge for string/alias merge."""
+
+    def test_dominant_cluster_falls_back_and_records_diagnostics(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        names = [f"Concept {word}" for word in ("Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Kappa")]
+        vectors: dict[str, list[float]] = {}
+        for name in names:
+            vectors[name] = [1.0, 0.0, 0.0]
+            vectors[f"{name}. Shared domain definition"] = [1.0, 0.0, 0.0]
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"src-{name}", definition="Shared domain definition") for name in names]
+
+        report = diagnose_concept_merge(
+            concepts,
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.99,
+            borderline_band=0.0,
+            sweep=[0.82],
+        )
+
+        assert report.strategy is MergeStrategy.DOMINANT_FALLBACK
+        assert report.dominant is True
+        assert report.largest_cluster == 10
+        assert report.largest_cluster_share == 1.0
+        assert report.removed == 0
+        assert report.clusters == ()
+        assert report.threshold_sensitivity[0].dominant is True
+        assert report.threshold_sensitivity[0].strategy == "dominant_fallback"
+
+    def test_dominant_fallback_still_merges_deterministic_aliases(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        names = [f"Topic {word}" for word in ("Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta")]
+        vectors: dict[str, list[float]] = {}
+        for name in names:
+            vectors[name] = [1.0, 0.0, 0.0]
+        vectors["PESQ"] = [1.0, 0.0, 0.0]
+        vectors["Perceptual Evaluation of Speech Quality"] = [1.0, 0.0, 0.0]
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s-{name}") for name in names] + [
+            _concept("PESQ", "s-p"),
+            _concept("Perceptual Evaluation of Speech Quality", "s-exp"),
+        ]
+
+        merged = merge_similar_concepts(
+            concepts,
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.99,
+            jaccard_min_token_len=1,
+        )
+
+        assert len(merged) == 9
+        assert any(concept["name"] == "Perceptual Evaluation of Speech Quality" and len(concept["sources"]) == 2 for concept in merged)
+
+
+class TestModelProfileCalibration:
+    """Per-embedding-model profiles override the scalar budget values."""
+
+    def test_profile_resolves_by_model_string_or_slug(self) -> None:
+
+        budget = BudgetConfig(
+            concept_merge_threshold=0.9,
+            concept_merge_profiles={"embeddinggemma-2:440m": ConceptMergeProfile(threshold=0.6, name_weight=0.7, max_sources=3)},
+        )
+
+        matched = ConceptMergeSettings.from_budget(budget, "ollama/embeddinggemma-2:440m")
+        assert matched.threshold == 0.6
+        assert matched.name_weight == 0.7
+        assert matched.max_sources == 3
+        assert matched.string_threshold == budget.concept_string_merge_threshold
+
+        fallback = ConceptMergeSettings.from_budget(budget, "ollama/other-model")
+        assert fallback.threshold == 0.9
+        assert fallback.max_sources == budget.concept_merge_max_sources
+
+    def test_profile_threshold_changes_the_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        vectors = {
+            "Alpha": [1.0, 0.0],
+            "Beta": [1.0, 0.0],
+            "Alpha. def": [1.0, 0.0],
+            "Beta. def": [0.3, 0.9539],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept("Alpha", "s1", definition="def"), _concept("Beta", "s2", definition="def")]
+        strict = BudgetConfig(concept_merge_threshold=0.9, concept_merge_borderline_band=0.0)
+        relaxed = BudgetConfig(
+            concept_merge_threshold=0.9,
+            concept_merge_borderline_band=0.0,
+            concept_merge_profiles={"fake/model": ConceptMergeProfile(threshold=0.5)},
+        )
+
+        assert len(merge_concepts_for_budget(concepts, "fake/model", strict)) == 2
+        assert len(merge_concepts_for_budget(concepts, "fake/model", relaxed)) == 1
+
+
+class TestDecisionAdjudication:
+    """Borderline pairs go to the decision model; verdicts are cached and fail closed."""
+
+    def test_decision_accept_merges_borderline_pair_and_passes_definitions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(self._borderline_vectors()),
+        )
+        calls: list[dict[str, Any]] = []
+
+        def _decide(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            calls.append(kwargs)
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_merge", _decide)
+        merged = merge_similar_concepts(
+            self._borderline_concepts(),
+            "fake/model",
+            threshold=0.91,
+            string_threshold=0.7,
+            jaccard_min_token_len=1,
+            borderline_band=0.05,
+            decision=self._decision_config(),
+        )
+
+        assert len(merged) == 1
+        assert len(calls) == 1
+        assert calls[0]["name_a"] == "Alpha Method"
+        assert calls[0]["name_b"] == "Alpha Method Extended"
+        assert calls[0]["definition_a"] == "First concept"
+        assert calls[0]["definition_b"] == "Second concept"
+
+    def test_decision_reject_keeps_pair_separate_and_queues_review(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(self._borderline_vectors()),
+        )
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.decide_concept_merge",
+            lambda config, **kwargs: ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=False),
+        )
+
+        report = diagnose_concept_merge(
+            self._borderline_concepts(),
+            "fake/model",
+            threshold=0.91,
+            string_threshold=0.7,
+            borderline_band=0.05,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert report.removed == 0
+        assert len(report.decisions) == 1
+        assert report.decisions[0].state == DecisionState.ANSWERED.value
+        assert report.decisions[0].accepted is False
+        assert len(report.review_queue) == 1
+
+    def test_decision_unavailable_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(self._borderline_vectors()),
+        )
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.decide_concept_merge",
+            lambda config, **kwargs: ConceptMergeOutcome(state=DecisionState.UNAVAILABLE),
+        )
+
+        report = diagnose_concept_merge(
+            self._borderline_concepts(),
+            "fake/model",
+            threshold=0.91,
+            string_threshold=0.7,
+            borderline_band=0.05,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert report.removed == 0
+        assert report.decisions[0].state == DecisionState.UNAVAILABLE.value
+        assert report.decisions[0].accepted is False
+        assert len(report.review_queue) == 1
+
+    def test_decision_verdict_is_cached_by_pair_and_model(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(self._borderline_vectors()),
+        )
+        calls = 0
+
+        def _decide(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            nonlocal calls
+            calls += 1
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_merge", _decide)
+        cache = CacheStore(tmp_path)
+        decision_config = self._decision_config()
+
+        first = diagnose_concept_merge(
+            self._borderline_concepts(),
+            "fake/model",
+            threshold=0.91,
+            string_threshold=0.7,
+            borderline_band=0.05,
+            decision=decision_config,
+            cache=cache,
+            sweep=[],
+        )
+        second = diagnose_concept_merge(
+            self._borderline_concepts(),
+            "fake/model",
+            threshold=0.91,
+            string_threshold=0.7,
+            borderline_band=0.05,
+            decision=decision_config,
+            cache=cache,
+            sweep=[],
+        )
+
+        assert calls == 1
+        assert first.decisions[0].cached is False
+        assert second.decisions[0].cached is True
+        assert second.decisions[0].accepted is True
+        assert first.removed == second.removed == 1
+
+    def test_no_decision_call_for_obvious_match_or_non_match(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        vectors = {
+            "Gamma Signal": [1.0, 0.0, 0.0],
+            "Gamma Signal Two": [0.99, 0.141, 0.0],
+            "Delta Noise": [0.0, 1.0, 0.0],
+            "Gamma Signal. d": [1.0, 0.0, 0.0],
+            "Gamma Signal Two. d": [0.99, 0.141, 0.0],
+            "Delta Noise. d": [0.0, 1.0, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+
+        def _fail(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("the decision model must not be called for obvious pairs")
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_merge", _fail)
+        concepts = [
+            _concept("Gamma Signal", "s1", definition="d"),
+            _concept("Gamma Signal Two", "s2", definition="d"),
+            _concept("Delta Noise", "s3", definition="d"),
+        ]
+
+        merged = merge_similar_concepts(
+            concepts,
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            jaccard_min_token_len=1,
+            borderline_band=0.05,
+            decision=self._decision_config(),
+        )
+
+        assert len(merged) == 2
+
+    def test_decision_attempts_are_bounded_to_top_pairs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        vectors = {
+            "Alpha One": [1.0, 0.0, 0.0],
+            "Alpha Two": [1.0, 0.0, 0.0],
+            "Beta Three": [1.0, 0.0, 0.0],
+            "Alpha One. d": [1.0, 0.0, 0.0],
+            "Alpha Two. d": [0.78, 0.626, 0.0],
+            "Beta Three. d": [0.78, 0.0, 0.626],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        calls: list[dict[str, Any]] = []
+
+        def _decide(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            calls.append(kwargs)
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_merge", _decide)
+        concepts = [
+            _concept("Alpha One", "s1", definition="d"),
+            _concept("Alpha Two", "s2", definition="d"),
+            _concept("Beta Three", "s3", definition="d"),
+        ]
+
+        report = diagnose_concept_merge(
+            concepts,
+            "fake/model",
+            threshold=0.91,
+            string_threshold=0.7,
+            borderline_band=0.05,
+            decision_max_pairs=1,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert len(calls) == 1
+        assert len(report.decisions) == 1
+        assert report.decisions[0].accepted is True
+        assert report.removed == 1
+
+    @staticmethod
+    def _borderline_concepts() -> list[dict[str, Any]]:
+        return [
+            _concept("Alpha Method", "s1", definition="First concept"),
+            _concept("Alpha Method Extended", "s2", definition="Second concept"),
+        ]
+
+    @staticmethod
+    def _borderline_vectors() -> dict[str, list[float]]:
+        return {
+            "Alpha Method": [1.0, 0.0, 0.0],
+            "Alpha Method Extended": [0.99, 0.141, 0.0],
+            "Alpha Method. First concept": [1.0, 0.0, 0.0],
+            "Alpha Method Extended. Second concept": [0.78, 0.626, 0.0],
+        }
+
+    @staticmethod
+    def _decision_config() -> Any:
+
+        return DecisionConfig(enabled=True, model="typesafe/jev-latest")
+
+
+class TestDiagnosticsReport:
+    """Dry-run report carries the full calibration picture and is deterministic."""
+
+    def test_report_contains_distribution_pairs_clusters_and_sweep(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        vectors = {
+            "Alpha One": [1.0, 0.0, 0.0],
+            "Alpha Two": [0.99, 0.141, 0.0],
+            "Beta One": [0.0, 1.0, 0.0],
+            "Beta Two": [0.01, 0.9999, 0.0],
+            "Alpha One. d": [1.0, 0.0, 0.0],
+            "Alpha Two. d": [0.99, 0.141, 0.0],
+            "Beta One. d": [0.0, 1.0, 0.0],
+            "Beta Two. d": [0.01, 0.9999, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s-{name}", definition="d") for name in ("Alpha One", "Alpha Two", "Beta One", "Beta Two")]
+        snapshot = [dict(concept) for concept in concepts]
+
+        report = diagnose_concept_merge(
+            concepts,
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            sweep=[0.5, 0.82, 0.99],
+        )
+
+        assert concepts == snapshot, "diagnostics must not mutate the pool"
+        assert report.pool_size == 4
+        assert report.strategy is MergeStrategy.EMBEDDING
+        assert report.nearest_neighbor.count == 4
+        assert report.nearest_neighbor.median is not None
+        assert report.candidate_pairs
+        assert any(pair.above_threshold for pair in report.candidate_pairs)
+        assert report.clusters
+        assert all(cluster.outcome in {"merged_whole", "merged_pairwise", "partial", "refused"} for cluster in report.clusters)
+        assert [entry.threshold for entry in report.threshold_sensitivity] == [0.5, 0.82, 0.99]
+        removed_by_threshold = {entry.threshold: entry.removed for entry in report.threshold_sensitivity}
+        assert removed_by_threshold[0.5] >= removed_by_threshold[0.99]
+        assert json.loads(report.to_json())["pool_size"] == 4
+
+    def test_report_shows_guard_and_top_k_outcome(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        vectors = _revisions_and_fillers()
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"src-{name}") for name in vectors]
+
+        report = diagnose_concept_merge(
+            concepts,
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            max_reduction=0.5,
+            max_sources=3,
+            similarity_margin=0.95,
+            sweep=[0.82],
+        )
+
+        topic_cluster = next(cluster for cluster in report.clusters if cluster.size == 12)
+        assert topic_cluster.guard == "max_sources"
+        assert topic_cluster.outcome == "partial"
+        assert topic_cluster.merged_pairs == 8
+        assert len(topic_cluster.merged_groups) == 4
+        assert all(len(group) == 3 for group in topic_cluster.merged_groups)
+        assert report.removed == 8
+
+    def test_report_is_deterministic_across_input_orders(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        vectors = {
+            "Alpha One": [1.0, 0.0, 0.0],
+            "Alpha Two": [0.99, 0.141, 0.0],
+            "Beta One": [0.0, 1.0, 0.0],
+            "Beta Two": [0.01, 0.9999, 0.0],
+            "Alpha One. d": [1.0, 0.0, 0.0],
+            "Alpha Two. d": [0.99, 0.141, 0.0],
+            "Beta One. d": [0.0, 1.0, 0.0],
+            "Beta Two. d": [0.01, 0.9999, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s-{name}", definition="d") for name in ("Alpha One", "Alpha Two", "Beta One", "Beta Two")]
+
+        def _report(order: list[dict[str, Any]]) -> dict[str, Any]:
+            return diagnose_concept_merge(
+                [dict(concept) for concept in order],
+                "fake/model",
+                threshold=0.82,
+                string_threshold=0.7,
+                sweep=[0.5, 0.82, 0.99],
+            ).to_dict()
+
+        expected = _report(concepts)
+        for order in permutations(concepts):
+            assert _report(list(order)) == expected
+
+
 def _two_clusters() -> dict[str, list[float]]:
     """Two clusters of four near-duplicate concepts each, plus two singletons.
 
@@ -578,19 +1220,19 @@ def _concept(name: str, *sources: str, definition: str = "") -> dict[str, Any]:
 
 
 def _revisions_and_fillers() -> dict[str, list[float]]:
-    """Four topics (three revisions each) and eight concepts far from them.
+    """Four topics (three revisions each) and twelve concepts far from them.
 
     The four topics sit at a similarity of 0.85 from each other — above the
     clustering threshold, so they land in one cluster, and far below the
     revisions' 0.999, so the margin keeps them apart. The fillers sit in
-    their own clusters and give the pool the size the budget is derived
-    from.
+    their own clusters and keep the topic cluster at exactly half the pool
+    (24 concepts), below the dominant-cluster share.
     """
     bases = {
-        "alpha": [1.0, 0.0, 0.0, 0.0],
-        "beta": [0.85, 0.5268, 0.0, 0.0],
-        "gamma": [0.85, 0.2416, 0.4681, 0.0],
-        "delta": [0.85, 0.2416, 0.1477, 0.4442],
+        "alpha": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "beta": [0.85, 0.5268, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "gamma": [0.85, 0.2416, 0.4681, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "delta": [0.85, 0.2416, 0.1477, 0.4442, 0.0, 0.0, 0.0, 0.0],
     }
     vectors: dict[str, list[float]] = {}
     for topic, base in bases.items():
@@ -598,14 +1240,18 @@ def _revisions_and_fillers() -> dict[str, list[float]]:
             name = f"{topic} r{revision}"
             vectors[name] = _revision(base, revision) if revision else _unit(base)
     fillers = {
-        "filler a": [0.0, 1.0, 0.0, 0.0],
-        "filler b": [0.0, 0.0, 1.0, 0.0],
-        "filler c": [0.0, 0.0, 0.0, 1.0],
-        "filler d": [0.0, -1.0, 0.0, 0.0],
-        "filler e": [0.0, 0.0, -1.0, 0.0],
-        "filler f": [0.0, 0.0, 0.0, -1.0],
-        "filler g": [0.0, 0.7071, 0.7071, 0.0],
-        "filler h": [0.0, 0.7071, -0.7071, 0.0],
+        "filler a": [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "filler b": [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "filler c": [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        "filler d": [0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "filler e": [0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "filler f": [0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0],
+        "filler g": [0.0, 0.7071, 0.7071, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "filler h": [0.0, 0.7071, -0.7071, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "filler i": [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        "filler j": [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        "filler k": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        "filler l": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
     }
     for name, vec in fillers.items():
         vectors[name] = _unit(vec)

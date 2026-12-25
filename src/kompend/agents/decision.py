@@ -27,6 +27,8 @@ from kompend.core.config._configs import DecisionConfig
 from kompend.core.utils.exceptions import LLMTransientError
 from kompend.llm.decision import (
     CitationPresenceVerdict,
+    ConceptMergeDecision,
+    ConceptMergeOutcome,
     DecisionState,
     ErrorActionOutcome,
     ErrorDecision,
@@ -35,6 +37,8 @@ from kompend.llm.decision import (
     QueryIntentDecision,
     QueryIntentVerdict,
     ReferenceListVerdict,
+    RefinementGateDecision,
+    RefinementGateOutcome,
     UnitAdaptationOutcome,
     decision_model_string,
 )
@@ -349,6 +353,31 @@ SPEC_CITATION_PRESENCE: Final[AgentSpec] = AgentSpec(
 )
 
 
+@dataclass
+class ConceptMergeDeps:
+    """Deps for one borderline concept-pair adjudication.
+
+    Attributes:
+        name_a: First entry's name, verbatim.
+        definition_a: First entry's definition, verbatim (may be empty).
+        type_a: First entry's kind/type label (default ``concept``).
+        name_b: Second entry's name, verbatim.
+        definition_b: Second entry's definition, verbatim (may be empty).
+        type_b: Second entry's kind/type label (default ``concept``).
+        timeout: Per-call timeout in seconds.
+        source_id: Log/provenance label.
+    """
+
+    name_a: str
+    definition_a: str = ""
+    type_a: str = "concept"
+    name_b: str = ""
+    definition_b: str = ""
+    type_b: str = "concept"
+    timeout: float = 10.0
+    source_id: str = "concept-merge"
+
+
 class ReferenceListAgent(KompendAgentBase[ReferenceListVerdict, ReferenceNavigationDeps]):
     """Decision model that says whether a piece of a document holds bibliographic entries."""
 
@@ -446,6 +475,179 @@ def _decide_navigation(
         return NavigationOutcome(state=DecisionState.ANSWERED, verdict=bool(getattr(verdict, field)))
     logger.warning("Decision model unavailable (%s) - leaving the piece unjudged", last_exc)
     return NavigationOutcome(state=DecisionState.UNAVAILABLE)
+
+
+SPEC_CONCEPT_MERGE: Final[AgentSpec] = AgentSpec(
+    name="concept_merge",
+    result_type=ConceptMergeDecision,
+    deps_type=ConceptMergeDeps,
+    template_name="concept_merge.md.j2",
+    system_template_name="concept_merge_system.md.j2",
+    template_prefix="decision/",
+    temperature=0.0,
+)
+
+
+class ConceptMergeAgent(KompendAgentBase[ConceptMergeDecision, ConceptMergeDeps]):
+    """Decision model that says whether two borderline concepts are one concept."""
+
+    spec: ClassVar[AgentSpec | None] = SPEC_CONCEPT_MERGE
+    temperature: float | None = 0.0
+
+
+#: Builds (or reuses) the decision agent for one model string. Concurrent
+#: callers supply a per-thread cache so a worker reuses its agent per model.
+type ConceptMergeAgentFactory = Callable[[str], KompendAgentBase[ConceptMergeDecision, ConceptMergeDeps]]
+
+
+@dataclass
+class RefinementGateDeps:
+    """Deps for one borderline refinement-candidate adjudication.
+
+    Attributes:
+        baseline_metrics: The baseline's gate metrics, rendered compactly
+            (probe count, passed, catastrophic, mean score, citation coverage).
+        candidate_metrics: The candidate's metrics over the same probe set.
+        context: Optional run context (target pages, iteration).
+        timeout: Per-call timeout in seconds.
+        source_id: Log/provenance label.
+    """
+
+    baseline_metrics: str
+    candidate_metrics: str
+    context: str = ""
+    timeout: float = 10.0
+    source_id: str = "refine-gate"
+
+
+def decide_concept_merge(
+    config: DecisionConfig | None,
+    *,
+    name_a: str,
+    name_b: str,
+    definition_a: str = "",
+    definition_b: str = "",
+    type_a: str = "concept",
+    type_b: str = "concept",
+    fallback_models: Sequence[str] | None = None,
+    agent_factory: ConceptMergeAgentFactory | None = None,
+) -> ConceptMergeOutcome:
+    """Ask the decision model whether two borderline concepts are one concept.
+
+    Returns a :class:`ConceptMergeOutcome`: ``ANSWERED`` carries the verdict,
+    ``NOT_CONFIGURED`` means the sidecar is off (caller keeps the deterministic
+    path), ``UNAVAILABLE`` means a configured model did not answer (the caller
+    keeps the pair separate - fail closed). A quota-dead primary fails over to
+    the configured fallback chain before the call is declared unavailable.
+    """
+    model_string = decision_model_string(config)
+    if model_string is None or config is None:
+        return ConceptMergeOutcome(state=DecisionState.NOT_CONFIGURED)
+    models = [model_string, *_failover_candidates(model_string, fallback_models)]
+    last_exc: Exception | None = None
+    for position, candidate in enumerate(models):
+        agent = agent_factory(candidate) if agent_factory is not None else ConceptMergeAgent(model_string=candidate, timeout=config.timeout, retries=0)
+        try:
+            decision = agent.run(
+                ConceptMergeDeps(
+                    name_a=name_a,
+                    definition_a=definition_a,
+                    type_a=type_a,
+                    name_b=name_b,
+                    definition_b=definition_b,
+                    type_b=type_b,
+                    timeout=config.timeout,
+                )
+            )
+        except Exception as exc:  # ponytail: a sidecar failure must never break the pipeline
+            last_exc = exc
+            if _is_dead_model_error(exc) and position + 1 < len(models):
+                logger.warning(
+                    "Decision model '%s' is dead (%s) - failing over to '%s'",
+                    candidate,
+                    exc,
+                    models[position + 1],
+                )
+                continue
+            logger.warning("Decision model unavailable (%s) - keeping the borderline pair separate", exc)
+            return ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
+        if position > 0:
+            logger.info("Decision model failed over to '%s'", candidate)
+        return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=bool(decision.same_concept))
+    logger.warning("Decision model unavailable (%s) - keeping the borderline pair separate", last_exc)
+    return ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
+
+
+SPEC_REFINEMENT_GATE: Final[AgentSpec] = AgentSpec(
+    name="refinement_gate",
+    result_type=RefinementGateDecision,
+    deps_type=RefinementGateDeps,
+    template_name="refinement_gate.md.j2",
+    system_template_name="refinement_gate_system.md.j2",
+    template_prefix="decision/",
+    temperature=0.0,
+)
+
+
+class RefinementGateAgent(KompendAgentBase[RefinementGateDecision, RefinementGateDeps]):
+    """Decision model that adjudicates a borderline refinement candidate."""
+
+    spec: ClassVar[AgentSpec | None] = SPEC_REFINEMENT_GATE
+    temperature: float | None = 0.0
+
+
+def decide_refinement_gate(
+    config: DecisionConfig | None,
+    *,
+    baseline_metrics: str,
+    candidate_metrics: str,
+    context: str = "",
+    fallback_models: Sequence[str] | None = None,
+) -> RefinementGateOutcome:
+    """Ask the decision model whether a borderline candidate is worth keeping.
+
+    Only the marginal band reaches this call: the deterministic gate already
+    accepted strict improvements and rejected strict regressions. Returns a
+    :class:`RefinementGateOutcome`: ``ANSWERED`` carries the verdict,
+    ``NOT_CONFIGURED`` means the sidecar is off (the caller keeps the
+    baseline — fail closed), ``UNAVAILABLE`` means a configured model did not
+    answer (same remedy). A quota-dead primary fails over to the configured
+    fallback chain before the call is declared unavailable.
+    """
+    model_string = decision_model_string(config)
+    if model_string is None or config is None:
+        return RefinementGateOutcome(state=DecisionState.NOT_CONFIGURED)
+    models = [model_string, *_failover_candidates(model_string, fallback_models)]
+    last_exc: Exception | None = None
+    for position, candidate in enumerate(models):
+        agent = RefinementGateAgent(model_string=candidate, timeout=config.timeout, retries=0)
+        try:
+            decision = agent.run(
+                RefinementGateDeps(
+                    baseline_metrics=baseline_metrics,
+                    candidate_metrics=candidate_metrics,
+                    context=context,
+                    timeout=config.timeout,
+                )
+            )
+        except Exception as exc:  # ponytail: a sidecar failure must never break the pipeline
+            last_exc = exc
+            if _is_dead_model_error(exc) and position + 1 < len(models):
+                logger.warning(
+                    "Decision model '%s' is dead (%s) - failing over to '%s'",
+                    candidate,
+                    exc,
+                    models[position + 1],
+                )
+                continue
+            logger.warning("Decision model unavailable (%s) - keeping the baseline", exc)
+            return RefinementGateOutcome(state=DecisionState.UNAVAILABLE)
+        if position > 0:
+            logger.info("Decision model failed over to '%s'", candidate)
+        logger.info("Decision model: refinement gate accept=%s", decision.accept)
+        return RefinementGateOutcome(state=DecisionState.ANSWERED, accept=bool(decision.accept))
+    logger.warning("Decision model unavailable (%s) - keeping the baseline", last_exc)
+    return RefinementGateOutcome(state=DecisionState.UNAVAILABLE)
 
 
 def _failover_candidates(primary: str, fallback_models: Sequence[str] | None) -> list[str]:

@@ -105,49 +105,107 @@ right and the model is wrong for the job.
 ## Concept merge and entities
 
 Merging runs before generation and decides how many pages exist. This is
-where page counts come from — not from the generation loop.
+where page counts come from - not from the generation loop.
 
 | Parameter | Default | Effect | Recommendation |
 |---|---|---|---|
-| `compile.budget.concept_merge_threshold` | `0.82` | cosine over name+definition above which concepts cluster | **the** page-count knob; see the calibration below |
-| `compile.budget.concept_merge_string_threshold` | `0.7` | name-similarity fallback when no embedding model is configured | leave unless you run without embeddings |
+| `compile.budget.concept_merge_threshold` | `0.82` | combined weighted similarity above which concepts cluster | **the** page-count knob; calibrate per embedding model below |
+| `compile.budget.concept_merge_string_threshold` | `0.7` | string/alias fallback when no embedding model is configured | leave unless you run without embeddings |
+| `compile.budget.concept_merge_name_weight` | `0.5` | weight of name similarity vs name+definition similarity | raise when a shared domain template inflates definitions |
+| `compile.budget.concept_merge_name_min_similarity` | `0.5` | minimum name similarity before embeddings may merge a pair | raise to stop same-domain neighbours merging |
 | `compile.budget.concept_merge_max_reduction` | `0.5` | largest fraction of the pool one merge may remove | **keep `0.5`**; see below |
 | `compile.budget.concept_merge_max_sources` | `24` | largest number of sources one merged concept may hold | lower for multi-document corpora to stop domain-level merges |
 | `compile.budget.concept_merge_similarity_margin` | `0.95` | inside an oversized cluster, only pairs at least this fraction of the cluster's best pair merge | leave; it is relative, so it needs no calibration |
+| `compile.budget.concept_merge_dominant_share` | `0.5` | largest pool share one embedding cluster may hold before the embedding merge is skipped | lower only if a smaller majority should also fall back; `1.0` disables it |
+| `compile.budget.concept_merge_borderline_band` | `0.03` | band below the threshold where the optional decision model may adjudicate | set `0` to disable decision calls |
+| `compile.budget.concept_merge_decision_max_pairs` | `32` | most borderline pairs the decision model is asked about per merge | lower to cap cost; `0` disables adjudication |
+| `compile.budget.concept_merge_profiles` | `{}` | per-embedding-model overrides keyed by model string or slug | calibrate each embedding model once and store it here |
 | `compile.budget.jaccard_min_token_len` | `1` | shortest token the string merge considers | raise if acronyms merge spuriously |
-| `compile.embedding.model` | unset | embedding model for the merge (and semantic search tier) | unset = name-similarity merge only; set for cross-document corpora |
+| `compile.embedding.model` | unset | embedding model for the merge (and semantic search tier) | unset = string/alias merge only; set for cross-document corpora |
 | `compile.budget.entity_min_sources` | `2` | an entity spanning fewer sources folds into its source summary page | `2` for multi-source corpora, `1` for single-document vaults that still want entity pages |
 | `compile.budget.entity_min_sources_by_type` | `{}` | per-type overrides of the entity source gate | use for standards/bodies you always want paged |
 
 !!! warning "Do not raise `concept_merge_max_reduction` to shrink a wiki"
     Measured on a 982-concept pool (two large specifications): the budget
     changes nothing between `0.3` and `0.7`, is non-monotonic and
-    order-dependent at `0.9` (99–710 concepts depending on concept order),
+    order-dependent at `0.9` (99-710 concepts depending on concept order),
     and at `1.0` collapses the corpus to **14 concepts**. The budget is a
     safety guard against a mis-set threshold, not a size dial. If the pool
-    is too large, raise `concept_merge_threshold` — and read the merged
+    is too large, calibrate `concept_merge_threshold` - and read the merged
     groups before believing the count.
+
+### How the merge decides
+
+- **Name signal first.** The pair score is
+  `name_weight * name_similarity + (1 - name_weight) * full_similarity`,
+  where name similarity is the best of normalized-name string similarity and
+  the name-only embedding cosine. A pair below `name_min_similarity` never
+  merges, so a shared domain-template definition cannot cluster distinct
+  concepts. Distinct acronyms never merge without an alias.
+- **Aliases and types are deterministic.** Normalized-key equality, reordered
+  name tokens, explicit `aliases`, parenthetical acronyms and acronym/initials
+  expansions merge before embeddings. Entries of different types (concept,
+  entity, person, organization, standard) do not merge without an explicit
+  alias.
+- **Complete-linkage clustering.** Every pair of members in a cluster clears
+  the threshold; a chain of near pairs cannot absorb the pool. The grouping is
+  deterministic in input order.
+- **Dominant-cluster fallback.** When one embedding cluster holds more than
+  `concept_merge_dominant_share` of a pool of at least 8 concepts, the
+  embedding merge is skipped and the deterministic string/alias merge runs
+  instead. The warning names the measured share and the threshold to fix; the
+  resulting wiki keeps the concepts separate instead of applying a partial
+  top-k collapse.
+- **Optional decision adjudication.** When `[decision]` is configured, pairs
+  in `[threshold - borderline_band, threshold)` (at most
+  `decision_max_pairs`, strongest first) are sent to the decision model, one
+  pair per request with names, types and definitions, bounded concurrency (8)
+  and cached in the `decision` cache layer. An accepted pair merges; a
+  rejected or unavailable one stays separate (fail closed). Pairs outside the
+  band never cost a model call. Rejected and unjudged pairs are the report's
+  `review_queue`.
 
 ### Calibrating the merge threshold
 
-At `0.82`, 916 of 982 concepts fell into 7 clusters: the embedding space is
-so dense that almost everything is "similar". The merge then does almost
-nothing by design and the budget refuses the rest. Raising the threshold
-makes the pairwise merge take only the closest pairs:
+The threshold is a property of the embedding model's similarity distribution,
+not of the pool. Measure it with the dry-run report before changing the
+default:
 
-| Threshold | Concepts after merge (budget `0.5`) | Reading |
-|---|---|---|
-| `0.82` | 663–760 (order-dependent) | budget refuses; ~770–860 pages |
-| `0.88` | 491–561 | budget is the cap; ~600 pages |
-| `0.90` | 491 | budget is the cap; ~595 pages |
+```python
+from kompend.compilation.flows import diagnose_concepts_for_budget
+from kompend.core.config import resolve_config
 
-Two cautions. First, what merges at those thresholds is not only true
-duplicates: neighbouring tools (`VBAP`, `SPAR`, `AllRAD`) and sibling
-parameters (`ICLD` estimation vs quantization) merge too. Second, roughly
-11 % of a measured pool was name-identical duplicates — the rest is
-extraction granularity (one concept per aspect: coding, decoding, panning).
-If you want fewer, broader pages, that is an extraction-prompt decision,
-not a merge setting.
+cfg = resolve_config()
+report = diagnose_concepts_for_budget(concepts, cfg.embedding.model, cfg.kompend.compile.budget)
+print(report.to_json())
+```
+
+The report carries the nearest-neighbor similarity distribution, eligible
+candidate pairs with their name/full component scores, cluster outcomes under
+the guards and top-k plan, decision-model records and review queue, and a
+threshold sweep (`report.threshold_sensitivity`) showing how many concepts
+merge at each swept threshold. Use the sweep to pick a threshold where the
+nearest-neighbor cluster stays well below `dominant_share`, then store it for
+that model:
+
+```toml
+[compile.budget.concept_merge_profiles."embeddinggemma-2:440m"]
+threshold = 0.88
+name_weight = 0.55
+```
+
+A profile key matches the full embedding model string or its slug after the
+provider separator, case-insensitively; unset fields keep the scalar budget
+values. Re-run the report after changing the embedding model - thresholds
+are not portable across embedding spaces.
+
+Two cautions. First, what merges at any threshold is not only true duplicates:
+neighbouring tools (`VBAP`, `SPAR`, `AllRAD`) and sibling parameters
+(`ICLD` estimation vs quantization) merge too if their names pass the gate.
+Second, roughly 11 % of a measured pool was name-identical duplicates - the
+rest is extraction granularity (one concept per aspect: coding, decoding,
+panning). If you want fewer, broader pages, that is an extraction-prompt
+decision, not a merge setting.
 
 ## Generation: segments, passes and research
 
@@ -346,13 +404,15 @@ them does not create any.
 | `compile.budget.min_concept_sources` | `2` | concepts below this source count are warned about, still paged |
 | `compile.budget.max_concept_pages` | `50` | every candidate page is generated; the log names how many exceeded the threshold |
 
-## WiCER and vision
+## Refinement and vision
 
 | Parameter | Default | Effect | Recommendation |
 |---|---|---|---|
-| `compile.compiler` | `graph` | `wicer` adds the probe/evaluate/refine loop after the blind compile | enable when correctness probing matters more than wall time |
-| `compile.budget.wicer_max_iterations` | `0` | `0` = until the loop converges | leave `0` with a `wicer_max_seconds` cap |
-| `compile.budget.wicer_max_seconds` | `1800` | derived per-pass refinement budget ceiling; the blind compile is not charged to it | raise for very large corpora |
+| `compile.compiler` | `graph` | `wicer` is the experimental whole-corpus loop — refused unless `compile.experimental_wicer_whole_corpus = true` | leave `graph`; quality follow-up is `kompend refine` |
+| `compile.budget.refine_max_iterations` | `1` | `kompend refine` rounds — each round is one gated candidate | raise only when an accepted candidate should seed another round |
+| `compile.budget.refine_max_seconds` | `1800` | `kompend refine` wall-clock budget (`0` unbounded); the baseline load and caches are not charged to it | raise for slow local models |
+| `compile.budget.wicer_max_iterations` | `0` | experimental whole-corpus loop: `0` = until the loop converges | leave `0` with a `wicer_max_seconds` cap |
+| `compile.budget.wicer_max_seconds` | `1800` | experimental loop's derived per-pass refinement budget ceiling; the blind compile is not charged to it | leave |
 | `compile.llm.vlm_model` | unset | image captioning model; unset disables captioning | set only with a capable VLM — a weak one captions worse than none |
 | `compile.vlm_context_chars` | `1200` | surrounding text per image caption request | leave |
 | `compile.vlm_min_image_bytes` / `_min_image_dimension` | `2048` / `64` | smallest images worth a VLM call | raise to cut captioning cost on icon-heavy corpora |

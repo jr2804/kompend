@@ -6,12 +6,22 @@ import pytest
 from pydantic_ai.exceptions import ModelQuotaExceededError
 
 from kompend.agents import decision as decision_module
-from kompend.agents.decision import DecisionAgent, DecisionDeps, decide_error_action, decide_unit_adaptation
+from kompend.agents.decision import (
+    ConceptMergeAgent,
+    ConceptMergeDeps,
+    DecisionAgent,
+    DecisionDeps,
+    decide_concept_merge,
+    decide_error_action,
+    decide_unit_adaptation,
+)
 from kompend.agents.failure import AgentFailureKind
 from kompend.compilation.adaptation import AdaptationSignal
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.utils.exceptions import LLMTransientError
 from kompend.llm.decision import (
+    ConceptMergeDecision,
+    ConceptMergeOutcome,
     DecisionState,
     ErrorAction,
     ErrorActionOutcome,
@@ -151,3 +161,45 @@ class TestDecideUnitAdaptation:
             context_budget=None,
             last_error="boom",
         )
+
+
+class TestDecideConceptMerge:
+    def test_disabled_returns_not_configured_without_building_an_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _fail(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("no agent may be built when the sidecar is disabled")
+
+        monkeypatch.setattr(decision_module, "ConceptMergeAgent", _fail)
+        outcome = decide_concept_merge(DecisionConfig(), name_a="PESQ", name_b="Perceptual Evaluation of Speech Quality")
+        assert outcome == ConceptMergeOutcome(state=DecisionState.NOT_CONFIGURED)
+
+    def test_verdict_comes_from_the_agent_with_definitions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[ConceptMergeDeps] = []
+
+        def _run(self: ConceptMergeAgent, deps: ConceptMergeDeps) -> ConceptMergeDecision:
+            seen.append(deps)
+            return ConceptMergeDecision(same_concept=True)
+
+        monkeypatch.setattr(ConceptMergeAgent, "run", _run)
+        config = DecisionConfig(enabled=True, model="typesafe/jev-latest")
+        outcome = decide_concept_merge(
+            config,
+            name_a="Alpha Method",
+            name_b="Alpha Method Extended",
+            definition_a="first",
+            definition_b="second",
+            type_a="concept",
+            type_b="concept",
+        )
+        assert outcome == ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+        assert seen[0].name_a == "Alpha Method"
+        assert seen[0].definition_b == "second"
+
+    def test_agent_failure_is_unavailable_and_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(self: ConceptMergeAgent, deps: ConceptMergeDeps) -> ConceptMergeDecision:
+            raise RuntimeError("sidecar down")
+
+        monkeypatch.setattr(ConceptMergeAgent, "run", _boom)
+        config = DecisionConfig(enabled=True, model="typesafe/jev-latest")
+        outcome = decide_concept_merge(config, name_a="Alpha", name_b="Beta")
+        assert outcome == ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
+        assert outcome.same_concept is None

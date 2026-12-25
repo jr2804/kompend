@@ -1,0 +1,37 @@
+---
+variables:
+  - name: name_a
+    required: true
+  - name: type_a
+    required: false
+  - name: definition_a
+    required: false
+  - name: name_b
+    required: true
+  - name: type_b
+    required: false
+  - name: definition_b
+    required: false
+role: decision.concept-merge
+response_format: text
+temperature: 0.0
+---
+Two entries extracted from the corpus:
+
+Entry A
+- name: {{ name_a }}
+{% if type_a %}- type: {{ type_a }}
+{% endif %}{% if definition_a %}- definition: {{ definition_a }}
+{% else %}- definition: (none)
+{% endif %}
+Entry B
+- name: {{ name_b }}
+{% if type_b %}- type: {{ type_b }}
+{% endif %}{% if definition_b %}- definition: {{ definition_b }}
+{% else %}- definition: (none)
+{% endif %}
+Answer one typed question: do Entry A and Entry B name exactly the same
+concept and belong on one page? Say yes for the same notion under different
+surface forms (acronym/expansion, synonym, rename) and no for distinct
+concepts, neighbouring tools or methods, sibling parameters, or entries of
+different types without an explicit alias. When uncertain, answer no.

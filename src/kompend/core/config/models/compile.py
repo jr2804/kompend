@@ -13,6 +13,28 @@ from kompend.core.config.models.output import OutputConfig
 from kompend.core.keys import MANDATORY_KINDS, EnvVar
 
 
+class ConceptMergeProfile(_KompendBaseModel):
+    """Per-embedding-model calibration overrides for concept merging.
+
+    A profile is selected by the configured embedding model string (the exact
+    string, or its model slug after the provider separator). Every field is
+    optional: an unset field keeps the corresponding ``BudgetConfig`` value.
+    Thresholds are model-specific because embedding spaces differ: a threshold
+    calibrated on one model is not a property of the concept pool.
+    """
+
+    threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    string_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_reduction: float | None = Field(default=None, gt=0.0, le=1.0)
+    max_sources: int | None = Field(default=None, ge=0)
+    similarity_margin: float | None = Field(default=None, gt=0.0, le=1.0)
+    name_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    name_min_similarity: float | None = Field(default=None, ge=0.0, le=1.0)
+    dominant_share: float | None = Field(default=None, gt=0.0, le=1.0)
+    borderline_band: float | None = Field(default=None, ge=0.0, le=0.5)
+    decision_max_pairs: int | None = Field(default=None, ge=0)
+
+
 class BudgetConfig(_KompendBaseModel):
     """Token budgets and structural limits for LLM operations.
 
@@ -34,6 +56,16 @@ class BudgetConfig(_KompendBaseModel):
     #: disables the limit. A timeout is a legitimate stop reason; it never
     #: discards the wiki that was already compiled.
     wicer_max_seconds: int = Field(default=1800, ge=0, validation_alias=EnvVar.BUDGET_WICER_MAX_SECONDS)
+    #: Maximum refinement rounds of ``kompend refine`` (targeted refinement).
+    #: The default of ``1`` keeps a refinement a single gated candidate:
+    #: probe, evaluate, diagnose, regenerate the affected units, and accept
+    #: only on strict improvement. Raising it lets an accepted candidate seed
+    #: the next round.
+    refine_max_iterations: int = Field(default=1, ge=1, validation_alias=EnvVar.BUDGET_REFINE_MAX_ITERATIONS)
+    #: Wall-clock budget for one ``kompend refine`` run, in seconds. ``0``
+    #: disables the limit. The clock covers the refinement only - loading the
+    #: baseline and the parse/chunk/resolve caches are not charged to it.
+    refine_max_seconds: int = Field(default=1800, ge=0, validation_alias=EnvVar.BUDGET_REFINE_MAX_SECONDS)
     #: Warning threshold for the body length of a group/node. Content below
     #: it is kept — the value never excludes anything.
     min_content_length: int = Field(default=50, validation_alias=EnvVar.BUDGET_MIN_CONTENT_LENGTH)
@@ -138,6 +170,26 @@ class BudgetConfig(_KompendBaseModel):
     #: cluster's own best pair — a margin relative to the cluster, never an
     #: absolute similarity constant. ``1.0`` merges the best pairs only.
     concept_merge_similarity_margin: float = Field(default=0.95, gt=0.0, le=1.0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_SIMILARITY_MARGIN)
+    #: Weight of the name signal in the combined merge similarity; the rest is
+    #: the name+definition embedding similarity. Separating the signals keeps a
+    #: shared domain-template definition from clustering distinct concepts.
+    concept_merge_name_weight: float = Field(default=0.5, ge=0.0, le=1.0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_NAME_WEIGHT)
+    #: Minimum name similarity a pair needs before its embedding similarity may
+    #: merge it. A deterministic alias match bypasses this gate.
+    concept_merge_name_min_similarity: float = Field(default=0.5, ge=0.0, le=1.0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_NAME_MIN_SIMILARITY)
+    #: Largest share of the pool one cluster may hold before the merge treats
+    #: it as a dominant cluster: embedding merge is skipped and the deterministic
+    #: string/alias merge takes over. ``1.0`` disables the fallback.
+    concept_merge_dominant_share: float = Field(default=0.5, gt=0.0, le=1.0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_DOMINANT_SHARE)
+    #: Width of the borderline similarity band below the merge threshold. Pairs
+    #: inside it may be adjudicated by the decision model; ``0`` disables it.
+    concept_merge_borderline_band: float = Field(default=0.03, ge=0.0, le=0.5, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_BORDERLINE_BAND)
+    #: Most borderline pairs one run may send to the decision model. Pairs are
+    #: taken closest to the threshold first. ``0`` disables adjudication.
+    concept_merge_decision_max_pairs: int = Field(default=32, ge=0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_DECISION_MAX_PAIRS)
+    #: Per-embedding-model calibration profiles, keyed by embedding model
+    #: string (or its slug). Each field overrides the scalar value above.
+    concept_merge_profiles: dict[str, ConceptMergeProfile] = Field(default_factory=dict)
     jaccard_min_token_len: int = Field(default=1, validation_alias=EnvVar.BUDGET_JACCARD_MIN_TOKEN_LEN)
     edge_min_title_len: int = Field(default=4, validation_alias=EnvVar.BUDGET_EDGE_MIN_TITLE_LEN)
 
@@ -185,6 +237,13 @@ class CompileConfig(_KompendBaseModel):
     output_dir: str = "wiki"
 
     compiler: Compiler = Compiler.GRAPH
+    #: Experimental consent for the whole-corpus WiCER backend. ``compiler =
+    #: "wicer"`` alone no longer selects it - the factory refuses the backend
+    #: without this flag, because a new pin set changes the generation
+    #: conversation id and invalidates every finished transcript. Targeted
+    #: refinement (``kompend refine``) is the supported path; the flag keeps
+    #: the paper-compatible benchmark mode reachable and explicit.
+    experimental_wicer_whole_corpus: bool = Field(default=False, validation_alias=EnvVar.EXPERIMENTAL_WICER_WHOLE_CORPUS)
     image_mode: ImageMode = Field(default=ImageMode.FILE, validation_alias=EnvVar.IMAGE_MODE)
     vlm_min_image_bytes: int = 2048
     vlm_min_image_dimension: int = 64
