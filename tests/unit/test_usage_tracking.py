@@ -108,6 +108,29 @@ class TestUsageTracker:
         assert snapshot.recent_tok_s >= 0.0
         assert snapshot.completion_tokens == 50
 
+    def test_records_per_stage_cache_and_reasoning_tokens(self) -> None:
+        t = UsageTracker()
+        t.record(
+            prompt_tokens=100,
+            completion_tokens=20,
+            model="m",
+            elapsed_s=2.0,
+            stage="extraction",
+            cache_read_tokens=80,
+            cache_write_tokens=10,
+            reasoning_tokens=7,
+        )
+        t.record(prompt_tokens=50, completion_tokens=10, model="m", elapsed_s=1.0, stage="agentic_generation")
+        stage = t.per_stage["extraction"]
+        assert stage["prompt"] == 100
+        assert stage["completion"] == 20
+        assert stage["reasoning"] == 7
+        assert stage["cache_read"] == 80
+        assert stage["cache_write"] == 10
+        assert stage["calls"] == 1
+        snapshot = t.to_snapshot()
+        assert snapshot.per_stage["agentic_generation"]["prompt"] == 50
+
 
 class TestMeasuredDensity:
     """The run's own chars-per-token, once enough requests exist.

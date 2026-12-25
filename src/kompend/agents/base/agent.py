@@ -45,6 +45,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.decision import DecisionModel
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai_harness import AdaptiveReasoning
 from pydantic_ai_harness.compaction import ContextUsageMeasuredEvent, ReportContextUsage
 
 from kompend.agents.base.context import (
@@ -450,7 +451,13 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                 else:
                     self.retries = 0
             if self.reasoning_effort is None:
-                self.reasoning_effort = llm.reasoning_effort
+                stage_keys = [self.stage]
+                if self.spec is not None:
+                    stage_keys.append(self.spec.name)
+                self.reasoning_effort = next(
+                    (llm.reasoning_by_stage[key] for key in stage_keys if key in llm.reasoning_by_stage),
+                    llm.reasoning_effort,
+                )
             if self.context_manager is None:
                 self.context_manager = llm.context_manager
             if self.compaction is None:
@@ -638,6 +645,13 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                 capabilities.append(ModelFallback(*fallbacks))
         if self.delta_retry_enabled and type(self).supports_delta_retry:
             capabilities.append(self._make_delta_retry_hook())
+        if self.llm is not None and self.llm.adaptive_reasoning and not isinstance(top_model, DecisionModel):
+            capabilities.append(
+                AdaptiveReasoning(
+                    deliberate=self.llm.adaptive_reasoning_deliberate,
+                    routine=self.llm.adaptive_reasoning_routine,
+                )
+            )
         capabilities.extend(self.extra_capabilities)
         # Every request's timeout is measured against what this model can
         # finish: the ceiling is the bound, the fit is the plan. Attached

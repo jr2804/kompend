@@ -84,6 +84,14 @@ class LLMConfig(_KompendBaseModel):
     #: provider's max_connections caps this value when set; the default 1
     #: is safe for local single-slot inference servers.
     max_concurrency: int = Field(default=1, ge=1, validation_alias=EnvVar.LLM_MAX_CONCURRENCY)
+    #: Per-stage reasoning overrides keyed by stage/spec name (e.g. extraction,
+    #: agentic_generation, decision). Falls back to reasoning_effort.
+    reasoning_by_stage: dict[str, ReasoningEffort] = Field(default_factory=dict)
+    #: Use pydantic-ai-harness AdaptiveReasoning per step (deliberate on new
+    #: prompt/failed tool, routine after successful tool results).
+    adaptive_reasoning: bool = Field(default=False, validation_alias=EnvVar.LLM_ADAPTIVE_REASONING)
+    adaptive_reasoning_deliberate: Literal["minimal", "low", "medium", "high", "xhigh", "max"] = "high"
+    adaptive_reasoning_routine: Literal["minimal", "low", "medium", "high", "xhigh", "max"] = "low"
     #: Output-validation retry budget for plain (single-shot) agents: how
     #: often a model answer may fail schema validation before the run fails.
     output_retries: int = Field(default=2, validation_alias=EnvVar.LLM_OUTPUT_RETRIES)

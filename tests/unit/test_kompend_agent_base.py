@@ -24,6 +24,7 @@ from kompend.agents.base.deadline import RequestDeadline
 from kompend.agents.base.model_hooks import ModelRuntimeHooks
 from kompend.agents.context_manager import GrowthGatedCompaction
 from kompend.agents.deps import PipelineAgentDeps
+from kompend.agents.generation import make_agentic_generation_agent
 from kompend.core.config import CompactionConfig, ContextManagerPreset, ReasoningEffort
 from kompend.core.config._configs import LLMConfig, LlmDataFormat
 from kompend.llm.request_budget import chars_to_tokens, usable_window_tokens
@@ -472,6 +473,21 @@ class TestRequestDeadlineHardBound:
         assert updated.model_settings is not None
         assert updated.model_settings["timeout"] == 42.0
         assert updated.model_settings["request_timeout"] == 42.0
+
+
+class TestStageReasoning:
+    def test_stage_override_and_adaptive_reasoning(self) -> None:
+
+        llm = LLMConfig(
+            default_model="ollama/test",
+            reasoning_effort=ReasoningEffort.LOW,
+            reasoning_by_stage={"agentic_generation": ReasoningEffort.NONE},
+            adaptive_reasoning=True,
+        )
+        agent = make_agentic_generation_agent(model_string="ollama/test", llm=llm)
+        assert agent.reasoning_effort == ReasoningEffort.NONE
+        built = agent._build_agent()  # noqa: SLF001 - building proves AdaptiveReasoning wiring type-checks
+        assert built is not None
 
 
 def _gated(agent: KompendAgentBase[Any, Any]) -> GrowthGatedCompaction:

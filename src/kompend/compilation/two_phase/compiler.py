@@ -342,6 +342,14 @@ class TwoPhaseCompiler(BaseCompiler):
             wiki.metadata["batch_failures"] = self._batch_tracker.failed
             wiki.metadata["batch_total"] = self._batch_tracker.total
 
+        if self._usage_tracker.per_stage:
+            stage_summary = ", ".join(
+                f"{stage}: {int(v['calls'])} call(s) {int(v['prompt'])}p/{int(v['completion'])}c"
+                + (f" reasoning={int(v['reasoning'])}" if v.get("reasoning") else "")
+                + (f" cache_read={int(v['cache_read'])}" if v.get("cache_read") else "")
+                for stage, v in sorted(self._usage_tracker.per_stage.items())
+            )
+            logger.info("TwoPhase: LLM usage by stage - %s", stage_summary)
         total_elapsed = time.monotonic() - compile_start
         overall_rate = self._usage_tracker.overall_rate()
         recent_rate = self._usage_tracker.recent_rate()

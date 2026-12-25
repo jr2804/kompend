@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from kompend.llm.throughput import CallSample, Throughput, fit
 
@@ -39,6 +39,8 @@ class UsageTracker:
     call_count: int = 0
     total_ttft_s: float = 0.0
     per_model: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: Per-stage token/time totals keyed by agent stage name.
+    per_stage: dict[str, dict[str, float]] = field(default_factory=dict)
     # Latest context-window utilization reported by ContextManagerCapability.
     context_tokens: int = 0
     context_budget: int = 0
@@ -64,6 +66,10 @@ class UsageTracker:
         ttft_s: float = 0.0,
         elapsed_s: float = 0.0,
         prompt_chars: int = 0,
+        stage: str = "",
+        cache_read_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        reasoning_tokens: int = 0,
     ) -> None:
         """Record one successful completion. Thread-safe.
 
@@ -87,6 +93,26 @@ class UsageTracker:
             entry["prompt"] += prompt_tokens
             entry["completion"] += completion_tokens
             entry["calls"] += 1
+            if stage:
+                stage_entry = self.per_stage.setdefault(
+                    stage,
+                    {
+                        "prompt": 0,
+                        "completion": 0,
+                        "reasoning": 0,
+                        "cache_read": 0,
+                        "cache_write": 0,
+                        "calls": 0,
+                        "elapsed_s": 0.0,
+                    },
+                )
+                stage_entry["prompt"] += prompt_tokens
+                stage_entry["completion"] += completion_tokens
+                stage_entry["reasoning"] += reasoning_tokens
+                stage_entry["cache_read"] += cache_read_tokens
+                stage_entry["cache_write"] += cache_write_tokens
+                stage_entry["calls"] += 1
+                stage_entry["elapsed_s"] += elapsed_s
             if completion_tokens > 0:
                 self._events.append((self._clock(), completion_tokens))
             if elapsed_s > 0.0:
@@ -210,6 +236,7 @@ class UsageTracker:
             overall_tok_s=round(self.overall_rate(), 2),
             recent_tok_s=round(self.recent_rate(), 2),
             per_model={model: dict(counts) for model, counts in self.per_model.items()},
+            per_stage={stage: dict(counts) for stage, counts in self.per_stage.items()},
             context_tokens=self.context_tokens,
             context_budget=self.context_budget,
         )
@@ -225,6 +252,7 @@ class UsageSnapshot(BaseModel):
     overall_tok_s: float
     recent_tok_s: float
     per_model: dict[str, dict[str, int]]
+    per_stage: dict[str, dict[str, float]] = Field(default_factory=dict)
     context_tokens: int
     context_budget: int
 

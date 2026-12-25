@@ -63,6 +63,10 @@ class ModelRuntimeHooks(AbstractCapability[AgentDepsT]):
                 model=model_label,
                 elapsed_s=elapsed_s,
                 prompt_chars=prompt_text_chars(request_context.messages),
+                stage=getattr(self.host, "stage", "unknown"),
+                cache_read_tokens=getattr(usage, "cache_read_tokens", 0) or 0,
+                cache_write_tokens=getattr(usage, "cache_write_tokens", 0) or 0,
+                reasoning_tokens=getattr(usage, "output_reasoning_tokens", 0) or 0,
             )
 
         self._save_debug(response, request_context)
@@ -110,6 +114,10 @@ class ModelHookHost(_DebugSource, Protocol):
 
     model_string: str
     result_type: type
+
+    @property
+    def stage(self) -> str:
+        """Pipeline stage label used for per-stage usage accounting."""
 
 
 class UsageTrackingModel(WrapperModel):
