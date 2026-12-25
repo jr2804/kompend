@@ -25,7 +25,7 @@ from kompend.compilation.adaptation import ShrinkOutcome
 from kompend.compilation.concept_broker import ConceptBroker
 from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.compilation.flows.assembly import (
-    merge_similar_concepts,
+    merge_concepts_for_budget,
 )
 from kompend.compilation.flows.generation.budget import (
     _MAX_CONTEXT_CLAMPS,
@@ -236,15 +236,14 @@ def prepare_concepts(compiler: TwoPhaseRuntime, extractions: ExtractionSet) -> l
     concepts = extractions.concept_pages()
     embed_model = compiler._config.embedding.model
     budget = compiler._config.budget
-    concepts = merge_similar_concepts(
+    concepts = merge_concepts_for_budget(
         concepts,
         embed_model,
-        threshold=budget.concept_merge_threshold,
-        string_threshold=budget.concept_string_merge_threshold,
-        jaccard_min_token_len=budget.jaccard_min_token_len,
-        max_reduction=budget.concept_merge_max_reduction,
-        max_sources=budget.concept_merge_max_sources,
-        similarity_margin=budget.concept_merge_similarity_margin,
+        budget,
+        decision=compiler._config.decision,
+        fallback_models=compiler._config.llm.fallback_chain,
+        cache=compiler._cache_store,
+        ignore_model=compiler._config.cache_ignore_model,
     )
     concepts = _with_entity_pages(compiler, extractions, concepts)
     concepts, unnameable = drop_unnameable_concepts(concepts)

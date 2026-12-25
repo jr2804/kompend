@@ -166,7 +166,6 @@ def _stub_generate(compiler: TwoPhaseCompiler) -> Callable[..., CompiledWiki]:
 
 def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Unchanged/added/modified sources reuse extraction and unit transcripts."""
-
     sources = tmp_path / "sources"
     sources.mkdir()
     a = sources / "a.md"
@@ -245,7 +244,8 @@ def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monk
 
     first = TwoPhaseCompiler(config=config, context_window=cw).compile(_chunks([a]))
     assert first.nodes
-    assert calls["extract"] and calls["generate"]
+    assert calls["extract"]
+    assert calls["generate"]
 
     calls["extract"].clear()
     calls["generate"].clear()
@@ -264,7 +264,6 @@ def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monk
 
 def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Independent sources extract concurrently when max_concurrency > 1."""
-
     sources = tmp_path / "sources"
     sources.mkdir()
     files = []

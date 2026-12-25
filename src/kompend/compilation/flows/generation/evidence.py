@@ -55,6 +55,7 @@ _STOPWORDS: Final[frozenset[str]] = frozenset(
 )
 _DEFAULT_PASSAGE_CHARS: Final[int] = 1600
 _DEFAULT_PASSAGES_PER_CONCEPT: Final[int] = 3
+_MAX_RELATED_BRIEFS: Final[int] = 3
 
 
 def build_evidence_pack(
@@ -124,7 +125,7 @@ def build_evidence_pack(
         related.sort(key=lambda item: (-item[0], item[1]))
         if related and related[0][0] > 0:
             lines.append("Related concept briefs (for cross-linking, not full page bodies):")
-            for _score, other_name, other_def in related[:3]:
+            for _score, other_name, other_def in related[:_MAX_RELATED_BRIEFS]:
                 lines.append(f"- {other_name}: {other_def}" if other_def else f"- {other_name}")
         lines.append("Relevant source passages (cite with [label] using the exact label; call read_segment for more):")
         for _score, idx in scored[:max_passages]:
