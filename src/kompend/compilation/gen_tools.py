@@ -24,10 +24,13 @@ import asyncio
 from collections.abc import Sequence
 from typing import Any, Final
 
-from pydantic_ai import RunContext, Tool
+from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.messages import ModelMessage, ModelResponse
 
 from kompend.agents.types import ResearchRefusal, ToolGenerationDeps
+from kompend.compilation.concept_keys import normalize_concept_key
+from kompend.compilation.page_gate import _placeholder_reasons
+from kompend.compilation.schema import GenerationPage
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.templates import get_template_loader
 from kompend.llm.format import encode_for_llm
@@ -52,6 +55,7 @@ def build_gen_tools() -> list[Tool[ToolGenerationDeps]]:
     """Return the list of PydanticAI Tool objects for agentic generation."""
     return [
         Tool(read_segment),
+        Tool(save_page),
         Tool(search_sources),
         Tool(read_source_window),
         Tool(fetch_concepts),
@@ -97,6 +101,47 @@ def _segment_heading(text: str, start: int) -> str:
         return ""
     end = text.find("\n", index)
     return text[index:end] if end >= 0 else ""
+
+
+async def save_page(
+    ctx: RunContext[ToolGenerationDeps],
+    title: str,
+    content: str,
+    provenance: list[str] | None = None,
+    related: list[str] | None = None,
+    kind: str = "concept",
+    slug: str = "",
+) -> str:
+    """Submit one finished wiki page immediately.
+
+    A page is validated as soon as it is submitted: empty provenance, filler
+    body text or an unusable title raises ModelRetry for this page only, while
+    pages already saved in the session remain valid. Call once per page; the
+    final result can be {"pages": []} after all pages are saved.
+    """
+    page = GenerationPage(
+        title=title.strip(),
+        slug=slug.strip(),
+        content=content,
+        provenance=[str(p).strip() for p in (provenance or []) if str(p).strip()],
+        related=[str(r).strip() for r in (related or []) if str(r).strip()],
+        kind=kind or "concept",
+    )
+    if not page.title:
+        raise ModelRetry("A page needs a non-empty title; save_page again with the concept title.")
+    reasons = _placeholder_reasons(page)
+    if reasons:
+        raise ModelRetry(
+            f"Page '{page.title}' rejected ({'; '.join(reasons)}). Cite exact source labels in provenance "
+            "and in inline [sources/...] markers, then call save_page again for this page."
+        )
+    key = normalize_concept_key(page.title)
+    for idx, existing in enumerate(ctx.deps.saved_pages):
+        if normalize_concept_key(existing.title) == key:
+            ctx.deps.saved_pages[idx] = page
+            return f"Updated page '{page.title}'."
+    ctx.deps.saved_pages.append(page)
+    return f"Saved page '{page.title}' ({len(page.content)} chars) to the wiki submission."
 
 
 async def search_sources(
@@ -273,4 +318,10 @@ async def fetch_concepts(
     batch: list[dict[str, Any]] = broker.fetch(ctx.deps.source_id, limit=max(limit, 1))
     if not batch:
         return "[]"
+    if ctx.deps.evidence_by_concept:
+        enriched: list[dict[str, Any]] = []
+        for concept in batch:
+            context = ctx.deps.evidence_by_concept.get(normalize_concept_key(str(concept.get("name", ""))))
+            enriched.append({**concept, "context": context} if context else concept)
+        return encode_for_llm(enriched, LlmDataFormat.JSON)
     return encode_for_llm(batch, LlmDataFormat.JSON)

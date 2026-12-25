@@ -14,19 +14,20 @@ role: compile.generate
 response_format: json_object
 ---
 
-Generate wiki pages for the concepts in this source segment.
+Generate wiki pages for the concepts assigned to this source segment.
 
-Use **read_segment(offset=0)** to load the first window of the source
-content; the reply names the next offset, so read the windows that cover
-the concepts you generate. Then use **fetch_concepts()** to retrieve
-concept batches (up to 10 per call).
-When a concept is central but this segment only touches it, **search_sources()**
-names the other sources of this compile that mention it and
-**read_source_window()** reads any of them in full.
+Call **fetch_concepts()** to retrieve concept batches (up to 10 per call).
+Each concept includes a compact `context` evidence pack with its definition
+and source passages; write from those passages and cite their source labels.
+Use **read_segment(offset=...)**, **search_sources()** and
+**read_source_window()** only when the evidence pack is insufficient.
 
-Return one page for **every** concept in the batch you fetched, in this same
-pass - a pass that fetches ten concepts and returns one page wastes nine
-prefills of the segment context.
+Submit each finished page immediately with **save_page()**, one page per
+call. A rejected page can be fixed and saved again without losing sibling
+pages. When every fetched concept has a saved page, return the final JSON
+object with an empty pages list: `{"pages": []}`. Pages supplied in the
+final `pages` list are still accepted for compatibility, but save_page is
+the primary path.
 
 {% if pinned_facts %}
 MUST-PRESERVE FACTS (hard constraint, WiCER refinement input):

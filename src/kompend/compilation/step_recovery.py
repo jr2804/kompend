@@ -28,9 +28,10 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, repair_messages
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, repair_messages
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, StepStore
 
+from kompend.compilation.schema import GenerationPage
 from kompend.core.cache.store import make_cache_key
 
 #: pydantic-ai's implicit structured-output tool name
@@ -155,3 +156,37 @@ def extract_final_output[ResultT: BaseModel](messages: Sequence[ModelMessage], r
                     # resumes the conversation with an LLM turn instead.
                     return None
     return None
+
+
+def extract_saved_pages(messages: Sequence[ModelMessage]) -> list[GenerationPage]:
+    """Rebuild pages submitted through save_page() from a stored transcript.
+
+    Only calls that completed with the tool's success confirmation count;
+    a rejected placeholder attempt (ModelRetry) never enters the wiki. This
+    is the durable per-page resume record: pages saved before a crash or
+    output-limit still replay without re-calling the model.
+    """
+    returns: dict[str, ToolReturnPart] = {}
+    for message in messages:
+        if isinstance(message, ModelRequest):
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    returns[part.tool_call_id] = part
+    pages: list[GenerationPage] = []
+    for message in messages:
+        if not isinstance(message, ModelResponse):
+            continue
+        for part in message.parts:
+            if not (isinstance(part, ToolCallPart) and part.tool_name == "save_page"):
+                continue
+            result = returns.get(part.tool_call_id)
+            if result is None or not str(result.content).startswith(("Saved page", "Updated page")):
+                continue
+            try:
+                args = part.args_as_dict()
+                if not isinstance(args, dict):
+                    continue
+                pages.append(GenerationPage.model_validate(args))
+            except (ValidationError, ValueError, TypeError):
+                continue
+    return pages

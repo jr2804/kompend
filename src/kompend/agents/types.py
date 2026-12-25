@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, NotRequired, Protocol, TypedDict
 
+from kompend.compilation.schema import GenerationPage
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.models import ImageRef
 
@@ -165,6 +166,13 @@ class ToolGenerationDeps(BaseGenerationDeps):
     #: ``search_sources()`` and ``read_source_window()`` charge it and answer
     #: with a redirect once it is spent; ``read_segment()`` never does.
     research_budget: ResearchBudget | None = None
+    #: Pages submitted one at a time through ``save_page()``. The flow absorbs
+    #: them together with any final-result pages; valid saved pages survive a
+    #: later failure/retry.
+    saved_pages: list[GenerationPage] = field(default_factory=list)
+    #: Normalized concept name -> compact evidence pack (definition + relevant
+    #: source passages) built deterministically by the generation flow.
+    evidence_by_concept: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

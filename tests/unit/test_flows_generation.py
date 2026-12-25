@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -73,6 +74,33 @@ class TestAgenticPassLoop:
         assert agent.run.call_count == 2
         assert any(node.title == "Listening Effort" for node in wiki.nodes)
         # One batch outcome per unit, not one per pass.
+        assert compiler._batch_tracker.total == 1
+
+    def test_save_page_pages_survive_empty_final_result(self) -> None:
+        """Pages submitted via save_page() need no multi-page final payload."""
+        compiler = _compiler()
+        agent = MagicMock()
+
+        def _run(deps: Any, **kwargs: object) -> GenerationOutput:
+            del kwargs
+            deps.saved_pages.append(
+                GenerationPage(
+                    title="Listening Effort",
+                    content="The effort to understand speech [sources/src.pdf].",
+                    provenance=["sources/src.pdf"],
+                )
+            )
+            return GenerationOutput(pages=[])
+
+        agent.run.side_effect = _run
+
+        with (
+            patch.object(compiler, "extract", return_value=_extraction_set()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+        ):
+            wiki = compiler.compile(_chunks())
+
+        assert any(node.title == "Listening Effort" for node in wiki.nodes)
         assert compiler._batch_tracker.total == 1
 
     def test_a_spent_session_budget_does_not_abort_the_segment(self) -> None:

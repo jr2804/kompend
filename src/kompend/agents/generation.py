@@ -41,9 +41,13 @@ _loader = get_template_loader()
 
 
 def _generation_validate_output(ctx: RunContext[ToolGenerationDeps], output: GenerationOutput) -> GenerationOutput:
-    """Validate generation output for the agentic flow."""
-    if not output.pages:
-        raise ModelRetry("You returned an empty pages list. Generate at least one wiki page.")
+    """Validate generation output for the agentic flow.
+
+    Pages may already have been submitted one by one through save_page(); an
+    empty final_result pages list is then valid and means "all pages saved".
+    """
+    if not output.pages and not ctx.deps.saved_pages:
+        raise ModelRetry("No pages submitted. Call save_page(page) for each concept, or return a non-empty pages list.")
     _fix_slugs_locally(output.pages)
     return output
 

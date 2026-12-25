@@ -29,10 +29,7 @@ from kompend.compilation.flows.generation.segments import (
     prepare_source_segments,
 )
 from kompend.compilation.flows.generation.writer import (
-    PlaceholderMarker,
-    PlaceholderPageError,
     _allowed_kind,
-    _placeholder_reasons,
     _resolve_page_kind,
     _sanitize_entity_type,
     assemble_wiki,
@@ -40,6 +37,7 @@ from kompend.compilation.flows.generation.writer import (
     drop_unnameable_concepts,
     learn_wikilink_aliases,
 )
+from kompend.compilation.page_gate import PlaceholderMarker, PlaceholderPageError, _placeholder_reasons
 
 __all__ = [
     "PlaceholderMarker",

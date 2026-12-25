@@ -8,15 +8,18 @@ submissions before they can reach the wiki.
 from __future__ import annotations
 
 import re
-from enum import StrEnum
-from typing import Any, Final
+from typing import Any
 
-from kompend.agents.failure import EmptyAnswerError
 from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.compilation.flows.assembly import (
     attach_attributes_to_nodes,
     attach_tags_to_nodes,
     build_edges,
+)
+from kompend.compilation.page_gate import (
+    _MIN_PAGE_TITLE_CHARS,
+    PlaceholderPageError,
+    _placeholder_reasons,
 )
 from kompend.compilation.schema import GenerationOutput, GenerationPage
 from kompend.compilation.two_phase import ExtractionSet, TwoPhaseRuntime, compute_quality_score, slugify
@@ -36,45 +39,7 @@ from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
 _SOURCE_WIKILINK_RE = re.compile(r"\[\[\s*(sources/[^\]\n]+?)\s*\]\]")
 
 
-#: A page title shorter than this many characters (a bare "x") is a
-#: placeholder identity, never a real page title. Two characters ("3D") pass.
-_MIN_PAGE_TITLE_CHARS: Final[int] = 2
-
 logger = get_logger(__name__)
-
-
-class PlaceholderMarker(StrEnum):
-    """Filler phrases that mark a page body as a placeholder.
-
-    The two-phase writer can self-test its ``final_result`` tool and submit
-    filler instead of a summary: a run recorded in ``steps.db`` accepted a
-    page whose whole body was "Placeholder removed", and a reviewed wiki
-    carried a page body announcing itself as prose written to test
-    submission. None of these phrases occur in real source material, so a
-    body containing one is a placeholder, never a summary.
-    """
-
-    #: The observed artifact body, verbatim.
-    PLACEHOLDER_REMOVED = "placeholder removed"
-    #: The classic typesetter filler.
-    LOREM_IPSUM = "lorem ipsum"
-    #: Announces the body as standing text rather than written prose.
-    PLACEHOLDER_TEXT = "placeholder text"
-    #: Announces the body as generic filler ("Body text here with …").
-    BODY_TEXT_HERE = "body text here"
-    #: Self-describing test language ("… prose to test submission").
-    PROSE_TO_TEST = "prose to test"
-
-
-class PlaceholderPageError(EmptyAnswerError):
-    """A ``final_result`` submission carried a placeholder page.
-
-    Subclasses :class:`~kompend.agents.failure.EmptyAnswerError` so the
-    agentic pass loop applies its existing, proven remedy for "the model
-    returned nothing usable": the unit is recorded, the pass is retried or
-    the segment stops loudly — and the placeholder page is never silently
-    dropped and never written to the wiki.
-    """
 
 
 def drop_placeholder_pages(gen_output: GenerationOutput, *, unit: str) -> GenerationOutput:
@@ -141,27 +106,6 @@ def drop_unnameable_concepts(concepts: list[dict[str, Any]]) -> tuple[list[dict[
             continue
         kept.append(concept)
     return kept, dropped
-
-
-def _placeholder_reasons(page: GenerationPage) -> list[str]:
-    """Reasons *page* is a placeholder, empty when the page is legitimate.
-
-    A page with no provenance had no source to summarize (the generation
-    prompt requires ``provenance`` — a list of cited source filenames — on
-    every page), a filler body is the writer testing its own tool, and a
-    single-character title is a test identity, not a page name.
-    """
-    reasons: list[str] = []
-    if not [entry for entry in page.provenance if str(entry).strip()]:
-        reasons.append("empty provenance (no source chunks cited)")
-    body = (page.content or "").casefold()
-    markers = [marker.value for marker in PlaceholderMarker if marker.value in body]
-    if markers:
-        reasons.append(f"filler body text ({', '.join(markers)})")
-    title = (page.title or "").strip()
-    if title and len(title) < _MIN_PAGE_TITLE_CHARS:
-        reasons.append(f"title '{title}' is shorter than {_MIN_PAGE_TITLE_CHARS} characters")
-    return reasons
 
 
 def _resolve_page_kind(

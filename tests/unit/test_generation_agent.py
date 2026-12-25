@@ -10,7 +10,9 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
 
-from pydantic_ai import RunContext
+import pytest
+from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.test import TestModel
 from pydantic_ai_harness.compaction import ClearToolResults, TieredCompaction
 
@@ -18,9 +20,12 @@ from kompend.agents.base.context import resolve_context_capability
 from kompend.agents.context_manager import GrowthGatedCompaction
 from kompend.agents.generation import AgenticGenerationAgent, make_agentic_generation_agent
 from kompend.agents.types import ToolGenerationDeps
+from kompend.compilation.concept_broker import ConceptBroker
 from kompend.compilation.flows.generation import _allowed_kind, _categories_block, _resolve_page_kind
-from kompend.compilation.gen_tools import read_segment
+from kompend.compilation.flows.generation.evidence import build_evidence_pack
+from kompend.compilation.gen_tools import fetch_concepts, read_segment, save_page
 from kompend.compilation.schema import GenerationPage
+from kompend.compilation.step_recovery import extract_saved_pages
 from kompend.core.config._configs import ContextManagerPreset
 
 
@@ -40,6 +45,7 @@ class TestGenerationAgentConstruction:
             "list_known_titles",
             "read_segment",
             "read_source_window",
+            "save_page",
             "search_sources",
         ]
 
@@ -196,3 +202,78 @@ class TestResolvePageKind:
 
     def test_non_preassigned_invalid_kind_falls_back(self) -> None:
         assert _resolve_page_kind("garbage", "Random", {}, {}) == "concept"
+
+
+class TestPageLevelSaveTool:
+    """save_page validates and keeps one page per call; siblings survive."""
+
+    async def test_saves_valid_page_without_final_batch(self) -> None:
+        deps = ToolGenerationDeps(source_id="seg")
+        ctx = cast("RunContext[ToolGenerationDeps]", SimpleNamespace(deps=deps))
+        result = await save_page(
+            ctx,
+            title="Listening Effort",
+            content="The effort needed to understand speech [sources/a.pdf].",
+            provenance=["sources/a.pdf"],
+        )
+        assert result.startswith("Saved page")
+        assert [p.title for p in deps.saved_pages] == ["Listening Effort"]
+
+    async def test_rejected_placeholder_leaves_valid_sibling_saved(self) -> None:
+        deps = ToolGenerationDeps(source_id="seg")
+        ctx = cast("RunContext[ToolGenerationDeps]", SimpleNamespace(deps=deps))
+        await save_page(
+            ctx,
+            title="Good Page",
+            content="Content [sources/a.pdf].",
+            provenance=["sources/a.pdf"],
+        )
+        with pytest.raises(ModelRetry):
+            await save_page(ctx, title="Bad Page", content="No citation", provenance=[])
+        assert [p.title for p in deps.saved_pages] == ["Good Page"]
+
+    async def test_fetch_concepts_attaches_compact_context(self) -> None:
+
+        broker = ConceptBroker([{"name": "Listening Effort", "definition": "d"}], num_callers=1)
+        deps = ToolGenerationDeps(
+            source_id="seg_0",
+            concept_broker=broker,
+            evidence_by_concept={"listening effort": "Concept: Listening Effort\n- [sources/a.pdf @ chars 0-10] hearing aid effort"},
+        )
+        ctx = cast("RunContext[ToolGenerationDeps]", SimpleNamespace(deps=deps))
+        payload = await fetch_concepts(ctx, limit=5)
+        assert "listening effort" in payload.lower()
+        assert "sources/a.pdf" in payload
+
+
+class TestEvidencePack:
+    def test_picks_relevant_passage_with_source_and_offset(self) -> None:
+        pack = build_evidence_pack(
+            [{"name": "Listening Effort", "definition": "effort to understand speech", "sources": ["a.pdf"]}],
+            [
+                ("sources/a.pdf", "Unrelated preface about calendars and weather. " * 4),
+                ("sources/b.pdf", "Listening effort in hearing aids is measured with subjective scales. " * 4),
+            ],
+            window_chars=200,
+        )
+        assert "Listening Effort" in pack["listening effort"]
+        assert "sources/b.pdf" in pack["listening effort"]
+        assert "@ chars" in pack["listening effort"]
+
+    def test_transcript_saved_pages_replay_only_successful_calls(self) -> None:
+        ok_args = {
+            "title": "Listening Effort",
+            "content": "Text [sources/a.pdf].",
+            "provenance": ["sources/a.pdf"],
+            "related": [],
+            "kind": "concept",
+            "slug": "listening-effort",
+        }
+        messages = [
+            ModelResponse(parts=[ToolCallPart(tool_name="save_page", args=ok_args, tool_call_id="ok1")]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="save_page", content="Saved page 'Listening Effort'.", tool_call_id="ok1")]),
+            ModelResponse(parts=[ToolCallPart(tool_name="save_page", args={"title": "Bad"}, tool_call_id="bad1")]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="save_page", content="Rejected", tool_call_id="bad1")]),
+        ]
+        pages = extract_saved_pages(messages)
+        assert [p.title for p in pages] == ["Listening Effort"]

@@ -40,23 +40,25 @@ Rules:
 - If a concept only appears in one source, note that explicitly.
 
 Tool workflow:
-1. Call **read_segment(offset=0)** to load the first window of the source
-   content. The reply names the next offset; read the windows that cover the
-   concepts you generate, and re-read a window if you need it again.
-2. Call **fetch_concepts(limit=5)** to retrieve the next batch of concepts.
-   Each batch contains concepts you should generate wiki pages for.
-3. Generate one page per concept that is relevant to the source content you read.
-   Skip concepts that are not covered by this source. When you need a page
-   title that is not in the "Known page titles" list, call
-   **list_known_titles(offset)** — the offset named by the list, or by the
-   previous reply, loads the next window.
-4. When a concept is central but this segment only touches it, call
-   **search_sources(query)** to find the other sources of this compile that
-   mention it, then **read_source_window(stem, offset)** to read them. The
-   segment content stays your primary material; cite what you actually read.
-   Search at most twice for one concept. When the material is still not
-   there, skip that concept and move on — a page without material is worse
-   than no page, and hunting through a long source spends the whole pass.
-5. Return the pages as a JSON object with key "pages".
-6. If fetch_concepts returns an empty list, all concepts for this segment
-   have been exhausted — call no more tools and return the pages you have.
+1. Call **fetch_concepts(limit=5)** to retrieve the next batch of concepts.
+   Each concept carries a `context` field with its definition and compact,
+   source-attributed evidence passages selected for that concept. Those
+   passages are your primary material; cite their exact source labels.
+2. For every concept in the batch, write the page and submit it with
+   **save_page(title, content, provenance, related, kind, slug)**. Submit
+   ONE page per save_page call. If save_page rejects a page, fix only that
+   page and save it again - pages already saved stay valid.
+3. Call **read_segment(offset=...)** only when a concept's evidence pack is
+   missing or insufficient and you need more of the segment source (it
+   returns bounded windows and the next offset). Do not page through the
+   whole segment by default.
+4. When a concept is central but the evidence pack lacks material, call
+   **search_sources(query)** to find other sources that mention it, then
+   **read_source_window(stem, offset)** for the relevant window. Search at
+   most twice for one concept; skip a concept when no material exists.
+5. When you need a page title not shown in "Known page titles", call
+   **list_known_titles(offset)** to page through the rest.
+6. After all concepts in the batch are saved, call fetch_concepts again.
+   An empty list means nothing is left: stop calling tools and return a
+   final JSON object with an empty list, `{"pages": []}`. Do not put
+   already-saved pages into the final result.

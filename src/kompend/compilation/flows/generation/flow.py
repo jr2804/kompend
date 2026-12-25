@@ -33,6 +33,7 @@ from kompend.compilation.flows.generation.budget import (
     _known_titles_windows,
 )
 from kompend.compilation.flows.generation.context import plan_generation_request
+from kompend.compilation.flows.generation.evidence import build_evidence_pack
 from kompend.compilation.flows.generation.prompt import _categories_block, build_known_titles
 from kompend.compilation.flows.generation.segments import (
     _DEAD_REQUEST_KINDS,
@@ -55,11 +56,12 @@ from kompend.compilation.flows.generation.writer import (
     drop_placeholder_pages,
     drop_unnameable_concepts,
 )
-from kompend.compilation.schema import GenerationOutput
+from kompend.compilation.schema import GenerationOutput, GenerationPage
 from kompend.compilation.source_search import SourceIndex
 from kompend.compilation.step_recovery import (
     SegmentRecovery,
     extract_final_output,
+    extract_saved_pages,
     generation_conversation,
     pass_run_id,
     scan_prefix,
@@ -586,17 +588,15 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         )
         if recovery.snapshot is not None and not recovery.interrupted:
             recovered = extract_final_output(recovery.snapshot.messages, GenerationOutput)
-            # Absorb first: a transcript whose pages all carry empty content
-            # recovers nothing — the segment runs fresh instead of being
-            # skipped with zero pages. The same ingestion gate as the live
-            # path applies: a transcript whose final_result carries
-            # placeholder pages must not replay them into the wiki — the
-            # segment re-runs fresh and the rejection is recorded loudly.
+            recovery_pages = _combine_pages(
+                extract_saved_pages(recovery.snapshot.messages),
+                recovered.pages if recovered is not None else [],
+            )
             seg_titles = set()
             rejected_recovery = False
-            if recovered is not None:
+            if recovery_pages:
                 try:
-                    recovered = drop_placeholder_pages(recovered, unit=seg_label)
+                    gated = drop_placeholder_pages(GenerationOutput(pages=recovery_pages), unit=seg_label)
                 except PlaceholderPageError as exc:
                     rejected_recovery = True
                     record_unit_failure(
@@ -606,13 +606,13 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                         attempts=recovery.attempts,
                     )
                 else:
-                    seg_titles = _absorb_pages(recovered, seg_idx)
+                    seg_titles = _absorb_pages(gated, seg_idx)
             if seg_titles:
                 broker.mark_caller_consumed(seg_id, seg_titles)
                 caller_progress[seg_id] = sorted(seg_titles)
                 pages_done = min(pages_done + len(seg_titles), gen_progress_total)
                 logger.info(
-                    "TwoPhase: agentic %s recovered from the step store — skipping (%d page(s), attempt %d).",
+                    "TwoPhase: agentic %s recovered from the step store - skipping (%d page(s), attempt %d).",
                     seg_label,
                     len(seg_titles),
                     recovery.attempts,
@@ -630,12 +630,12 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 continue
             if rejected_recovery:
                 logger.info(
-                    "TwoPhase: agentic %s replayed a transcript carrying rejected placeholder page(s) — re-running fresh.",
+                    "TwoPhase: agentic %s replayed a saved page set carrying rejected placeholder page(s) - re-running fresh.",
                     seg_label,
                 )
             else:
                 logger.info(
-                    "TwoPhase: agentic %s has a finished transcript without a readable result — re-running fresh.",
+                    "TwoPhase: agentic %s has a finished transcript without a readable result - re-running fresh.",
                     seg_label,
                 )
             recovery = SegmentRecovery(snapshot=None, interrupted=False, attempts=recovery.attempts)
@@ -675,6 +675,12 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             step_store=step_store,
         )
 
+        unit_concepts = broker.remaining_concepts(seg_id)
+        evidence_pack = build_evidence_pack(
+            unit_concepts,
+            segment,
+            window_chars=min(3600, max(600, source_window_chars or 3600)),
+        )
         deps = ToolGenerationDeps(
             source_content=content_block,
             source_window_chars=source_window_chars,
@@ -686,7 +692,10 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             known_titles_page_chars=known_titles_page_chars,
             concept_broker=broker,
             source_index=source_index,
+            evidence_by_concept=evidence_pack,
         )
+        if resume_history is not None:
+            deps.saved_pages = extract_saved_pages(resume_history)
 
         # Force full concept coverage: small models often stop after the first
         # fetch_concepts batch instead of looping until the broker is drained.
@@ -799,9 +808,15 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     run_id=pass_run_id(seg_prefix, recovery.attempts + 1, passes) if seg_prefix else None,
                 )
                 resume_history = None  # only the first pass continues the old conversation
-                # Ingestion gate: a placeholder page never reaches the wiki.
-                # One junk page does not sink the honest pages beside it —
-                # the gate drops the offender and names it.
+                # Merge page-level save_page() submissions with any pages in
+                # the final result; each page was validated at save time and
+                # survives sibling failures/retries.
+                gen_output = GenerationOutput(
+                    pages=_combine_pages(
+                        list(deps.saved_pages),
+                        list(gen_output.pages) if gen_output is not None else [],
+                    )
+                )
                 gen_output = drop_placeholder_pages(gen_output, unit=seg_label)
             except LLMContextOverflowError as exc:
                 # The unit did not fit the provider's window. Loop 1 earns
@@ -950,6 +965,15 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     last_verdict = "unjudged"
                     retry_pass = passes < cap
             debug_file = getattr(agent, "_last_debug_file", None)
+
+            if gen_output is None and deps.saved_pages:
+                try:
+                    gen_output = drop_placeholder_pages(
+                        GenerationOutput(pages=_combine_pages(list(deps.saved_pages), [])),
+                        unit=seg_label,
+                    )
+                except PlaceholderPageError:
+                    gen_output = None
 
             if gen_output is None:
                 if last_kind is AgentFailureKind.REQUEST_BUDGET:
@@ -1202,6 +1226,20 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             budget_spent=tuple(budget_spent_segments),
         ),
     )
+
+
+def _combine_pages(saved: list[GenerationPage], final: list[GenerationPage]) -> list[GenerationPage]:
+    """Merge page-level saves and any final-result pages, deduped by title."""
+    by_key: dict[str, GenerationPage] = {}
+    order: list[str] = []
+    for page in [*saved, *final]:
+        if not (page.content or "").strip():
+            continue
+        key = normalize_concept_key(page.title or "")
+        if key not in by_key:
+            order.append(key)
+        by_key[key] = page
+    return [by_key[k] for k in order]
 
 
 def _plan_units(
