@@ -724,17 +724,6 @@ context_manager = "default"  # aggressive, sliding; or false to disable
 # shapes how eagerly the trigger adapts, never an absolute token count.
 # fallback_step_fraction = 0.9
 
-# RLM (Recursive Language Model) — lets agents explore large contexts by
-# writing Python code in a sandboxed REPL instead of packing everything
-# into the prompt. Composes with context_manager above.
-[compile.llm.rlm]
-enable = false                    # on/off switch
-# max_tool_calls = 50             # tool-call budget for the whole run (UsageLimits)
-# code_timeout = 60.0             # seconds per code execution
-# sub_model = "ollama/gpt-oss:20b"  # llm_query sub-model (default: main model)
-# max_depth = 2                   # rlm_query recursion depth (0 = non-recursive)
-# node_budget = 32                # total recursive rlm_query calls per root run
-
 # Per-role model overrides — use a different model for specific LLM roles.
 # Keys are LLMRole enum values (see kompend.llm.roles.LLMRole).
 # Common roles: "compile.extract", "compile.generate", "wicer.probe",

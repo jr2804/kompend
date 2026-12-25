@@ -66,7 +66,6 @@ class _Host:
         self._agent = MagicMock()
         self._prompt_cache = False
         self._last_debug_file = None
-        self._rlm_usage_limits = None
         self._tokens = tokens
         self.measured: list[ModelMessage] = []
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from kompend.core.config import ReasoningEffort, RlmConfig
+from kompend.core.config import ReasoningEffort
 from kompend.core.config._configs import DisplayConfig, LLMConfig
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.vocab import Verbosity
@@ -135,7 +135,6 @@ class HybridRetriever:
         skills: dict[str, str] | None = None,
         reasoning_effort: ReasoningEffort | None = None,
         model: str = "",
-        rlm: RlmConfig | None = None,
         llm: LLMConfig | None = None,
     ) -> SynthesisResult:
         """Synthesize an answer from search results.
@@ -151,7 +150,6 @@ class HybridRetriever:
             verbosity=verbosity,
             skills=skills,
             reasoning_effort=reasoning_effort,
-            rlm=rlm,
             llm=llm,
         )
 

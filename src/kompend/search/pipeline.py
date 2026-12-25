@@ -19,7 +19,7 @@ from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.failure import record_unit_failure
 from kompend.agents.search import CragGradeAgent, HydeAgent, QueryExpansionAgent
 from kompend.agents.types import QuerySearchProtocol
-from kompend.core.config import ReasoningEffort, RlmConfig
+from kompend.core.config import ReasoningEffort
 from kompend.core.config._configs import DisplayConfig, LLMConfig, RerankerBackend
 from kompend.core.models import CompiledWiki
 from kompend.core.templates import TemplateLoader, get_template_loader
@@ -165,7 +165,6 @@ class EnhancedRetriever:
         verbosity: str = Verbosity.STANDARD,
         skills: dict[str, str] | None = None,
         reasoning_effort: ReasoningEffort | None = None,
-        rlm: RlmConfig | None = None,
         retriever: QuerySearchProtocol | None = None,
         context_window: int | None = None,
     ) -> SynthesisResult:
@@ -177,7 +176,6 @@ class EnhancedRetriever:
             verbosity=verbosity,
             skills=skills,
             reasoning_effort=reasoning_effort,
-            rlm=rlm,
             retriever=retriever,
             context_window=context_window,
             llm=self._llm,

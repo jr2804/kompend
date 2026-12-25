@@ -62,7 +62,6 @@ class _DeadlineHost(Protocol):
     timeout: float
     model_string: str
     usage_tracker: UsageTracker | None
-    _rlm_usage_limits: UsageLimits | None
 
 
 def invoke_agent(
@@ -265,13 +264,9 @@ def transient_backoff(agent: RetryHost) -> float:
 
 
 def usage_limits_for(agent: RetryHost, deps: DepsT) -> UsageLimits | None:
-    """Per-run UsageLimits; default is the RLM preset limits (or None).
-
-    pydantic-ai's implicit default caps a run at 50 requests, which is
-    tighter than multi-turn tool agents need - overriding agents derive
-    their honest budget from deps via :func:`session_limits`.
-    """
-    return agent._rlm_usage_limits
+    """Per-run UsageLimits; default is None (an overriding agent derives its budget)."""
+    del agent, deps
+    return None
 
 
 def session_limits(
@@ -294,8 +289,6 @@ def session_limits(
     agent knows what one work item costs. Everything that is the same
     for all sessions lives here.
     """
-    if agent._rlm_usage_limits is not None:
-        return agent._rlm_usage_limits
     planned = session_plan(units, per_unit, session_overhead=session_overhead) + retry_requests(agent)
     return UsageLimits(request_limit=math.ceil(planned * headroom_frac))
 
@@ -317,11 +310,8 @@ def session_deadline_s(
     once there are enough samples - a model that answers a request in 20 s gets
     20 s per turn, not the 120 s ceiling the request allows.
 
-    Returns ``None`` for an unbounded session (RLM presets carry their own
-    bounds) or when there is nothing to plan.
+    Returns ``None`` when there is nothing to plan.
     """
-    if agent._rlm_usage_limits is not None:
-        return None
     planned = session_plan(units, per_unit, session_overhead=session_overhead)
     if planned <= 0:
         return None

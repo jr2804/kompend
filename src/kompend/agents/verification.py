@@ -17,7 +17,7 @@ from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, Kompend
 from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import VerificationDeps
 from kompend.compilation.verification_tools import build_verification_tools
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 
 SPEC: Final[AgentSpec] = AgentSpec(
     name="verification",
@@ -62,7 +62,6 @@ def make_verification_agent(
     retries: int = UNSET_RETRIES,
     output_retries: int | None = None,
     context_window: int | None = None,
-    rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
     memory_dir: Path | None = None,
 ) -> VerificationAgent:
@@ -91,7 +90,6 @@ def make_verification_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         tools=build_verification_tools(),
     )

@@ -43,7 +43,7 @@ through this package — no other module reads config files or env vars directly
 - `models/` — Section models, one module per config section:
   - `root.py` - `KompendConfig`, `PathsConfig`, `NotesConfig`, `TrustConfig`,
     and the single `DEFAULTS = KompendConfig().model_dump()`. Its
-  - `llm.py` (`LLMConfig`, `RlmConfig`, `EmbeddingConfig`, provider endpoints),
+  - `llm.py` (`LLMConfig`, `EmbeddingConfig`, provider endpoints),
     `compile.py` (`CompileConfig`, `BudgetConfig`, `ExtractionConfig`,
     `SkillConfig`), `ingest.py` (`IngestConfig`, `DownloaderConfig`,
     `OrganizeConfig`, `IgnoreConfig`), `search.py` (`SearchConfig` and its
@@ -195,7 +195,7 @@ values are config-only — override per-run with `--set key=val` (see CLI DOX).
 - **`kompend.toml.example` is the schema contract** — it must always reflect the
   current keys, defaults, and valid options. Treat it like a living spec.
 - **`checks/schema.py` walks the live pydantic model, not `DEFAULTS`** — optional
-  nested models (e.g. `compile.llm.rlm`) store `None` in the `DEFAULTS` dump,
+  optional nested models store `None` in the `DEFAULTS` dump,
   so `flat_keys(DEFAULTS)` silently misses their leaves. `schema_leaf_keys()`
   / `schema_defaults()` recurse `KompendConfig` field types to surface them.
   Only report a nested-model leaf when the user actually wrote its parent

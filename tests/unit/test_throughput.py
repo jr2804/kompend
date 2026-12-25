@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from pydantic_ai import UsageLimits
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models.test import TestModel
 
@@ -152,7 +151,7 @@ class TestRequestDeadline:
 
         result = asyncio.run(capability.before_model_request(None, self._context()))
 
-        assert result.model_settings == {"timeout": 17.5}
+        assert result.model_settings == {"timeout": 17.5, "request_timeout": 17.5}
 
     def test_the_original_context_is_not_mutated(self) -> None:
         context = self._context()
@@ -183,7 +182,6 @@ class _Host:
     """Minimal RetryHost stand-in: everything the deadline needs, nothing else."""
 
     llm = None
-    _rlm_usage_limits = None
     timeout = 120.0
     model_string = "ollama/test"
     usage_tracker: UsageTracker | None = None
@@ -214,12 +212,6 @@ class TestSessionDeadline:
 
         assert deadline is not None
         assert deadline < 25 * 120.0
-
-    def test_an_rlm_session_keeps_its_own_bounds(self) -> None:
-        host = _Host()
-        host._rlm_usage_limits = UsageLimits(request_limit=1)
-
-        assert session_deadline_s(host, units=10, per_unit=2) is None
 
     def test_nothing_to_plan_means_no_deadline(self) -> None:
         assert session_deadline_s(_Host(), units=0, per_unit=0, session_overhead=0) is None

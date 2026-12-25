@@ -51,7 +51,6 @@ dependencies = [
     "pydantic>=2.14.4",
     "wenmode>=0.15.3",
     "pydantic-ai-slim[openai,google,anthropic,groq,mistral,cohere,xai,openrouter,zai,typesafe,huggingface,voyageai,web-fetch,duckduckgo,cli,mcp,mcp-tasks]>=2.83.0",
-    "pydantic-ai-rlm>=0.1.2",
     "python-slugify[unidecode]>=9.2.0",
     "tomli-w>=1.2.0",
     "pyyaml>=6.0.3",

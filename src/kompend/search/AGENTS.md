@@ -61,7 +61,7 @@ selection, query classification, budget management, and tag filtering.
   semantics and a test pins the store to it. The query session tools thread
   the caller's filters through ``QueryAgentDeps`` into ``retriever.search``.
 - ``HybridRetriever.synthesize`` forwards **every** synthesis knob
-  (``verbosity``, ``skills``, ``reasoning_effort``, ``rlm``, ``llm``). A knob
+  (``verbosity``, ``skills``, ``reasoning_effort``, ``llm``). A knob
   it drops silently answers differently on the MCP path than on the CLI path,
   which passes them all — the drop is invisible until the two are compared.
 - ``pipeline.py``'s optional steps (query expansion, HyDE, neural rerank,

@@ -113,11 +113,10 @@ class ModelHookHost(_DebugSource, Protocol):
 
 
 class UsageTrackingModel(WrapperModel):
-    """Native ``WrapperModel`` recording usage for direct model calls (RLM).
+    """Native ``WrapperModel`` recording usage for direct model calls.
 
-    Agent runs use ``ModelRuntimeHooks``; direct ``model_request_sync`` calls
-    (RLM ``llm_query`` and child agents built inside the REPL) bypass agent
-    capabilities, so this wrapper records their usage at the model boundary.
+    Agent runs use ``ModelRuntimeHooks``; direct calls that bypass agent
+    capabilities are recorded by this wrapper at the model boundary.
     ``WrapperModel`` forwards ``prepare_request``, ``profile`` and
     ``context_window`` to the wrapped model unchanged.
     """

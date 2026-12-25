@@ -3,8 +3,7 @@
 Used by the ``kompend config check`` CLI command. For each provided file:
 
 - Walks every leaf key in the live :class:`KompendConfig` schema (so nested
-  model fields like ``compile.llm.rlm.enable`` are reachable even when the
-  parent defaults to ``None``).
+  model fields are reachable even when the parent defaults to ``None``).
 - For every key the user actually set in the TOML, report:
     * ``ok``         — value matches the schema default
     * ``modified``   — value is set and differs from the default
@@ -165,7 +164,7 @@ def _check_loaded(
         in_user_toml = key in user_keys
         user_value = get_dot(raw, key) if in_user_toml else None
 
-        # Leaves under an optional nested model (e.g. ``compile.llm.rlm.enable``)
+        # Leaves under an optional nested model
         # are only relevant when the user actually wrote through the
         # parent. If neither the parent nor the leaf is in the user's TOML
         # we silently skip them — we are not going to manufacture rows for
@@ -265,10 +264,8 @@ def _parent_key_present(raw: dict[str, Any], key: str) -> bool:
     """Return ``True`` if every section path from the root to *key*'s
     immediate parent is present in *raw*.
 
-    For ``compile.llm.rlm.enable`` the chain is
-    ``["compile", "compile.llm", "compile.llm.rlm"]`` — the parent of
-    the leaf is ``compile.llm.rlm``. We only surface nested-model leaves
-    when the user actually opened those sections in the TOML.
+    We only surface nested-model leaves when the user actually opened
+    those sections in the TOML.
     """
     parts = key.split(".")
     # All parent prefixes (length 1..len-1 inclusive); we want every one present.

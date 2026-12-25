@@ -17,7 +17,7 @@ from kompend.agents.base import DEFAULT_HEADROOM_FRAC, DEFAULT_SESSION_OVERHEAD,
 from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import DistillAgentDeps
 from kompend.compilation.distill_tools import build_distill_tools
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 
 SPEC: Final[AgentSpec] = AgentSpec(
     name="distill",
@@ -87,7 +87,6 @@ def make_distill_agent(
     output_retries: int | None = None,
     context_window: int | None = None,
     requests_per_group: int = 3,
-    rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
     memory_dir: Path | None = None,
 ) -> DistillAgent:
@@ -117,7 +116,6 @@ def make_distill_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         requests_per_group=requests_per_group,
         tools=build_distill_tools(),

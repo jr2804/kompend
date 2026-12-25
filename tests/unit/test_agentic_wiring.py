@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 import pytest
-from pydantic_ai import RunContext, UsageLimits
+from pydantic_ai import RunContext
 from pydantic_ai_harness.memory import MemoryStore
 
 from kompend.agents.base.context import default_trigger_fraction
@@ -547,13 +547,6 @@ class TestOtherAgenticSessionLimits:
     def test_generation_without_a_broker_keeps_the_default(self) -> None:
         agent = make_agentic_generation_agent(model_string="ollama/gpt-oss:20b")
         assert agent._usage_limits_for(ToolGenerationDeps(source_id="seg_0")) is None  # noqa: SLF001
-
-    def test_rlm_presets_win_over_the_derived_budget(self) -> None:
-        agent = make_context_chunk_agent("ollama/gpt-oss:20b")
-        preset = UsageLimits(request_limit=99)
-        agent._rlm_usage_limits = preset  # noqa: SLF001 - the base installs this preset when RLM is on
-        deps = ContextChunkDeps(doc_title="Doc", doc_summary="S", chunks=[])
-        assert agent._usage_limits_for(deps) is preset  # noqa: SLF001
 
 
 def test_build_pipeline_enricher_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -29,7 +29,7 @@ flowchart TD
     STAGE["Pipeline stage<br/>compile · query · lint · distill · doctor"]
     SPEC["AgentSpec registry<br/>32 specs · typed result + deps · template"]
     BASE["KompendAgentBase<br/>window planning · transient retry · failure classes<br/>compact input formats · output ceiling"]
-    CAP["Harness capabilities<br/>compaction · step persistence · memory<br/>RLM · conversation search · system reminders"]
+    CAP["Harness capabilities<br/>compaction · step persistence · memory<br/>conversation search · system reminders"]
     KM["ModelRuntimeHooks<br/>json_repair · usage tracking · native thinking"]
     LLM["Provider<br/>Ollama · OpenAI-compatible · Anthropic-protocol"]
 
@@ -65,8 +65,7 @@ The base class owns the cross-cutting policy so no agent re-implements it:
 
 On top of the base class, long-running agents opt into pydantic-ai harness
 capabilities: SQLite step persistence (so an interrupted segment resumes from
-its transcript), BM25 conversation search, system reminders, an RLM code
-REPL, and a notebook memory that summarisation, verification, remediation and
+its transcript), BM25 conversation search, system reminders, and a notebook memory that summarisation, verification, remediation and
 distillation read and write.
 
 ## The task inventory

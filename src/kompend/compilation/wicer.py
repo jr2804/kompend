@@ -659,7 +659,6 @@ class WiCERCompiler(BaseCompiler):
                 # as-is.
                 context_manager=self._loop_context_manager(),
                 context_window=self._context_window.max_input if self._context_window else None,
-                rlm=self._config.llm.rlm,
                 llm=self._config.llm,
             )
             output = agent.run(WicerProbeDeps(text=combined, source_id="wicer-probe"))

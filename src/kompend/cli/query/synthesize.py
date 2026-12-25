@@ -19,7 +19,7 @@ from kompend.cli.query.render import (
     structured_answer,
     wiki_link,
 )
-from kompend.core.config import ResolvedConfig, RlmConfig
+from kompend.core.config import ResolvedConfig
 from kompend.core.config._configs import DisplayConfig, LlmDataFormat
 from kompend.core.models import CompiledWiki
 from kompend.core.models.references import Reference
@@ -69,7 +69,6 @@ def synthesize_and_output(  # noqa: PLR0917
 
     try:
         reasoning_effort: str | None = cfg.kompend.compile.llm.reasoning_effort
-        rlm_cfg = RlmConfig.model_validate(cfg.kompend.compile.llm.rlm or {})
         cw_max = cw.max_input if cw is not None else None
         if enhanced is not None:
             synthesis = enhanced.synthesize(
@@ -77,7 +76,6 @@ def synthesize_and_output(  # noqa: PLR0917
                 results,
                 verbosity=verbosity,
                 reasoning_effort=reasoning_effort,
-                rlm=rlm_cfg,
                 retriever=retriever,
                 context_window=cw_max,
             )
@@ -87,7 +85,6 @@ def synthesize_and_output(  # noqa: PLR0917
                 results,
                 model=model,
                 verbosity=verbosity,
-                rlm=rlm_cfg,
                 retriever=retriever,
                 context_window=cw_max,
                 llm=cfg.kompend.compile.llm,

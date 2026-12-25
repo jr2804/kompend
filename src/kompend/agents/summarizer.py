@@ -18,7 +18,7 @@ from kompend.agents.base import DEFAULT_HEADROOM_FRAC, DEFAULT_SESSION_OVERHEAD,
 from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import SummarizerDeps
 from kompend.compilation.summarizer_tools import build_summarizer_tools
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 from kompend.core.templates import get_template_loader
 
 #: Requests between discipline reminders (see the generation agent's
@@ -119,7 +119,6 @@ def make_summarizer_agent(
     output_retries: int | None = None,
     context_window: int | None = None,
     requests_per_node: int = 2,
-    rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
     memory_dir: Path | None = None,
     direct: bool = False,
@@ -154,7 +153,6 @@ def make_summarizer_agent(
             retries=retries,
             output_retries=output_retries,
             context_window=context_window,
-            rlm=rlm,
             llm=llm,
             requests_per_node=requests_per_node,
         )
@@ -176,7 +174,6 @@ def make_summarizer_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         requests_per_node=requests_per_node,
         tools=build_summarizer_tools(),

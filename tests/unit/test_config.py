@@ -6,13 +6,13 @@ import json
 import os
 import tomllib
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from config_hierarchy import HierarchyError
 from pydantic import ValidationError
 
-from kompend.core.config import REDACTED_VALUE, RlmConfig, redact_config_value
+from kompend.core.config import REDACTED_VALUE, redact_config_value
 from kompend.core.config._configs import BudgetConfig, ExtractionConfig, KompendConfig, LLMConfig
 from kompend.core.config._core import (
     coerce_config_value,
@@ -1307,44 +1307,6 @@ class TestExtractionCategories:
 
         cfg = ExtractionConfig(categories={"procedure": "how-to pages"})
         assert cfg.categories == {"procedure": "how-to pages"}
-
-
-class TestRlmConfig:
-    """compile.llm.rlm group — table is the single source of truth."""
-
-    def test_default_disabled(self) -> None:
-        assert LLMConfig().rlm is None
-        assert RlmConfig().enable is False
-
-    def test_group_enable_switch(self) -> None:
-        assert RlmConfig.model_validate({"enable": True}).enable is True
-
-    def test_table_fields_apply(self) -> None:
-        cfg = RlmConfig.model_validate({"enable": True, "max_tool_calls": 150, "node_budget": 32})
-        assert cfg.enable
-        assert cfg.max_tool_calls == 150
-        assert cfg.node_budget == 32
-
-    def test_defaults(self) -> None:
-        cfg = RlmConfig(enable=True)
-        assert cfg.max_tool_calls == 50
-        assert cfg.code_timeout == 60.0
-
-    def test_scalar_shorthand_rejected(self) -> None:
-        with pytest.raises(ValidationError):
-            RlmConfig.model_validate("aggressive")
-        with pytest.raises(ValidationError):
-            LLMConfig(rlm=cast("RlmConfig | None", True))
-
-    def test_llm_config_accepts_group(self) -> None:
-        cfg = LLMConfig(rlm={"enable": True, "max_tool_calls": 200})
-        assert cfg.rlm is not None
-        assert cfg.rlm.enable
-        assert cfg.rlm.max_tool_calls == 200
-
-    def test_unknown_group_key_rejected(self) -> None:
-        with pytest.raises(ValidationError):
-            RlmConfig.model_validate({"enabled": True})
 
 
 class TestCompactionJudgeRemoved:

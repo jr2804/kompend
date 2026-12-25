@@ -49,7 +49,7 @@ class ContextShape(StrEnum):
     ``SINGLE`` is one request per unit; ``WINDOWED`` pre-splits content into
     request-sized units; ``SESSION`` threads a conversation and tools;
     ``NESTED`` is a call made by another capability (compaction summarizer,
-    relevance judge, RLM child).
+    relevance judge).
     """
 
     SINGLE = "single"

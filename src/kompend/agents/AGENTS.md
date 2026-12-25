@@ -29,7 +29,7 @@ it. Add a `SPEC` or a registry entry in `agents/specs.py` instead of hand-wiring
 
 Prompt or validation behaviour a template cannot express belongs on the spec as
 `user_prompt` / `system_prompt` / `validate_output`. The hook receives `(agent,
-deps)`, so it reads `agent.rlm`, `agent.skills` and `agent._template_loader`; the
+deps)`, so it reads `agent.skills` and `agent._template_loader`; the
 base installs it as the method. Never override `render_*` or `validate_output`.
 
 ### The `base/` package
@@ -45,7 +45,7 @@ surface, so importers never name a submodule:
 | `base/spec.py` | `AgentSpec` (data-only agent definition), `agent_class()`, `install_hooks()` and `build_agent()`; the agent modules' `SPEC` constants are the definitions |
 | `base/deps.py` | `AgentDeps` protocol, `ResultT`/`DepsT` typevars, `resolve_retry_budget()`, the `UNSET_*` sentinels |
 | `base/models.py` | native top-level model assembly (`build_capped_model`, `thinking_setting`), the request-fit price (`estimate_prompt_tokens`) plus `request_text_chars` |
-| `base/context.py` | context-manager and RLM capability assembly, judge resolution, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
+| `base/context.py` | context-manager capability assembly, judge resolution, `_CONTEXT_PRESETS`, `resolve_compact_on_request` |
 | `base/retries.py` | pre-send input-fit gate (with `base/input_fit.py`, which prices every request of a run - a retry carries the failed answer), transient-retry loop, failure mapping, cache-rejection sniffing, session limits |
 | `base/delta_retry.py` | the delta-retry salvage hook and its six helpers |
 | `base/protocols.py` | `ContextHost`, `ModelHost`, `RetryHost`, `DeltaRetryHost` — the agent surface each helper reads |
@@ -130,27 +130,13 @@ The base class provides:
   `compact_on_request: ClassVar[bool]` adds model-triggered `CompactOnRequest`
   for history-threading agents; `auto_compaction = False` (extraction) drops
   the capability - a request that is the payload cannot be shrunk by it.
-- **RLM (code exploration)** — `RLMCapability` (`rlm.py`, optional
-  `[rlm]` extra) attaches from the `compile.llm.rlm` group (`RlmConfig`;
-  `enable` is the only switch; explicit fields override the preset
-  baseline). It registers an `execute_code` tool (sandboxed REPL, deps
-  context from `rlm_context_field`) plus RLM instructions, usage-tracked
-  via `ModelRuntimeHooks` / `UsageTrackingModel`. With `max_depth > 0` the REPL also exposes
-  `rlm_query(prompt, slice)` — a child agent recursing to the depth budget,
-  guarded by a per-root-run node budget (default 16) and cycle detection on (depth,
-  prompt, context fingerprint). The per-run REPL cache is keyed by `id(deps)`
-  and a lookup must confirm the entry still belongs to that deps object (ids
-  are recycled; a stale REPL would run against the previous namespace, guard
-  and model). When RLM is enabled the `rlm_context_field` deps value is
-  replaced in rendered prompts by `RLM_CONTEXT_PLACEHOLDER` (the deps keep the
-  full value for the REPL). Disabled by default (`rlm=False`).
 - **Skill injection** — `compile.skills` entries append to the system prompt under `## Skill: <name>`
 - **Output validation + retry** — PydanticAI validates against
   `result_type`; `ModelRetry` triggers a retry with feedback
 - **Output schema is build-time** — `result_type` snapshots at build; reassigning it is silently ignored (`knox-t5ol`).
 - **Usage tracking** — token usage recorded per call
 - **Usage limits** — `run()`/`run_with_messages()` pass `_usage_limits_for(deps)`
-  (default: the RLM preset limits, else None → pydantic-ai's implicit 50-request
+  (default: None → pydantic-ai's implicit 50-request
   cap). Session agents override `_session_limits(units=…, per_unit=…)`: planned
   turns + a fixed 2-request cost + `_retry_requests()`, scaled by
   `headroom_frac` (units/per-unit cost from `budget.*`, the rest class
@@ -256,9 +242,9 @@ optional debug dump, applies `kompend.llm.postprocess.repair_structured_response
 response the graph validates - stream or not - and resamples a blank
 structured chat answer once via `RetryModelRequest` before raising
 `EmptyAnswerError`. Repair and the blank guard are skipped for `DecisionModel`
-instances and text output mode. Direct model calls that bypass an agent
-(RLM `llm_query`, child agents) record through `UsageTrackingModel`, a native
-`WrapperModel` that forwards profile/window unchanged. History compression
+instances and text output mode. Direct model calls that bypass an agent record through
+`UsageTrackingModel`, a native `WrapperModel` that forwards profile/window
+unchanged. History compression
 lives on the Agent layer; the doctrine lives in `templates/compaction/`.
 
 ### Dependency types (`types.py`, `deps.py`)

@@ -10,7 +10,7 @@ from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, Kompend
 from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import ContextChunkDeps
 from kompend.compilation.context_chunk_tools import CONTEXT_CHUNK_TEXT_PREVIEW_CHARS, build_context_chunk_tools
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 
 
 def _context_chunk_user_prompt(agent: Any, deps: ContextChunkDeps) -> str:
@@ -67,7 +67,6 @@ def make_context_chunk_agent(
     retries: int = UNSET_RETRIES,
     output_retries: int | None = None,
     context_window: int | None = None,
-    rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
 ) -> ContextChunkAgent:
     """Build a :class:`ContextChunkAgent` with tools + harness capabilities.
@@ -86,7 +85,6 @@ def make_context_chunk_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         tools=build_context_chunk_tools(),
     )

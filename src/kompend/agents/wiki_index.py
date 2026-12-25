@@ -9,7 +9,7 @@ from kompend.agents.deps import PipelineAgentDeps
 from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import OverviewDeps
 from kompend.compilation.overview_tools import build_overview_tools
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 
 SPEC_WIKI_INDEX: Final[AgentSpec] = AgentSpec(
     name="wiki_index",
@@ -58,7 +58,6 @@ def make_agentic_overview_agent(
     retries: int = UNSET_RETRIES,
     output_retries: int | None = None,
     context_window: int | None = None,
-    rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
 ) -> AgenticOverviewAgent:
     """Factory for :class:`AgenticOverviewAgent` with harness capabilities.
@@ -77,7 +76,6 @@ def make_agentic_overview_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         tools=build_overview_tools(),
     )

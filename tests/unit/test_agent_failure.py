@@ -341,7 +341,6 @@ class TestBoundaryLogging:
         _agent = None
         _prompt_cache: bool = False
         _last_debug_file = None
-        _rlm_usage_limits = None
 
         def _build_agent(self) -> None:
             """Never reached: ``failure()`` only logs and maps."""

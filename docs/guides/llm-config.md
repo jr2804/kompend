@@ -663,35 +663,6 @@ Set via `KOMP_LLM_REASONING_EFFORT`. A server that needs a native value the
 ladder cannot produce can name it per model with
 `[providers.<name>.models."<model>"] explicit_reasoning_effort = "..."`.
 
-## RLM (code-exploration mode)
-
-RLM lets the agent explore the document context **with code** instead of
-having the whole context packed into the prompt. When enabled, the context
-attribute is replaced by a placeholder in the rendered prompt, and an
-`execute_code` REPL is attached with the full context pre-loaded as a
-`context` variable. The model runs search/aggregation code against it, so
-conversation size stays bounded even for corpora larger than the model's
-context window.
-
-```toml
-[compile.llm.rlm]
-enable = true               # on/off switch
-max_tool_calls = 150        # tool-call budget for the whole run (UsageLimits)
-code_timeout = 120.0        # seconds per code execution
-sub_model = "ollama/qwen3:8b"  # llm_query sub-model; defaults to the primary
-max_depth = 2               # rlm_query recursion depth (0 = non-recursive)
-node_budget = 32            # total recursive rlm_query calls per root run
-```
-
-Requires a local model that calls tools — a weak or non-agentic model may
-ignore the `execute_code` tool and answer from the placeholder, which
-contains no content.
-
-Verify against a live local model with
-`uv run python scripts/verify/verify_rlm.py` (runs the query agent with RLM on
-vs. off over a synthetic corpus larger than the model's context window;
-skips cleanly when Ollama is unavailable).
-
 ## Token usage observability
 
 Every successful call feeds a shared

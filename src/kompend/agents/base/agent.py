@@ -52,7 +52,6 @@ from kompend.agents.base.context import (
     on_usage_update,
     resolve_compact_on_request,
     resolve_context_capability,
-    resolve_rlm_capability,
 )
 from kompend.agents.base.deadline import MIN_TURN_TIMEOUT_S, DeadlineState, RequestDeadline
 from kompend.agents.base.delta_retry import (
@@ -89,9 +88,6 @@ from kompend.agents.base.retries import (
 )
 from kompend.agents.base.spec import AgentSpec, install_hooks
 from kompend.agents.instrument import configure_observability
-from kompend.agents.rlm import (
-    RLMCapability,
-)
 from kompend.agents.types import PipelineAgentDeps
 from kompend.core.config._configs import (
     CompactionConfig,
@@ -99,7 +95,6 @@ from kompend.core.config._configs import (
     LLMConfig,
     LlmDataFormat,
     ReasoningEffort,
-    RlmConfig,
 )
 from kompend.core.templates import TemplateLoader, get_template_loader
 from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
@@ -118,13 +113,6 @@ _DEFAULT_ANSWER_TOKENS: int = 512
 
 #: Sliding-window defaults live in :mod:`kompend.agents.context_manager` so
 #: the ``sliding`` preset and the summarizer's fallback cannot drift apart.
-
-#: Placeholder replacing the inlined context in prompts when RLM is
-#: enabled — the context stays available in the deps (REPL ``context``
-#: variable) but is not packed into the prompt.
-RLM_CONTEXT_PLACEHOLDER: str = (
-    "(The full context is not inlined in this prompt. It is pre-loaded as the `context` variable of the execute_code REPL — explore it there.)"
-)
 
 logger = get_logger(__name__)
 
@@ -169,11 +157,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     #: read per request by :class:`RequestDeadline`; never part of config.
     _deadline: DeadlineState = field(default_factory=DeadlineState, init=False, repr=False)
     temperature: float | None = None
-    #: RLM configuration from the ``compile.llm.rlm`` group
-    #: (:class:`~kompend.core.config._configs.RlmConfig`); ``None`` disables.
-    rlm: RlmConfig | None = None
-    #: Deps attribute holding the document context for the RLM REPL.
-    rlm_context_field: str = "text"
     #: The ``compile.llm`` config group. When a construction site hands it
     #: over, every limit the site did not set explicitly is taken from the
     #: config (see :meth:`_apply_config_defaults`).
@@ -232,7 +215,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     _current_source_id: str = field(default="", init=False, repr=False)
     _delta_retry_state: dict[int, JSONValue] = field(default_factory=dict, init=False, repr=False)
     _last_debug_file: Path | None = field(default=None, init=False, repr=False)
-    _rlm_usage_limits: UsageLimits | None = field(default=None, init=False, repr=False)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Copy a declared spec's prompt wiring onto the class.
@@ -255,11 +237,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         # Resolve result_type / deps_type from the generic type params.
         self._resolve_type_params()
         self._template_loader = get_template_loader()
-        # Normalize RLM: a disabled RlmConfig must not be truthy — prompt
-        # rendering checks ``if self.rlm:`` to swap the context for the
-        # RLM placeholder, and a Pydantic model is always truthy.
-        if isinstance(self.rlm, RlmConfig) and not self.rlm.enable:
-            self.rlm = None
         self._apply_config_defaults()
 
     @property
@@ -277,10 +254,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         Only variables declared in the template's frontmatter are passed,
         avoiding warnings about unused variables.
 
-        When RLM is enabled, the deps attribute named by ``rlm_context_field``
-        is replaced with a placeholder in the rendered prompt — the full
-        context stays in the deps (available to the REPL ``context`` variable)
-        but is not inlined, so the model actually explores it via code.
         """
         template_file = f"{self.template_prefix}{self.template_name}"
         meta = self._template_loader.get_meta(template_file)
@@ -292,8 +265,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
         # config, and a template that declares nothing renders unchanged.
         vars_dict = {**self._prompt_vars(deps), **vars_dict}
         filtered = {k: v for k, v in vars_dict.items() if k in declared}
-        if self.rlm and self.rlm_context_field in filtered:
-            filtered[self.rlm_context_field] = RLM_CONTEXT_PLACEHOLDER
         return self._template_loader.render(template_file, **filtered)
 
     def render_system_prompt(self, deps: DepsT) -> str:
@@ -666,16 +637,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
                 capabilities.append(ModelFallback(*fallbacks))
         if self.delta_retry_enabled and type(self).supports_delta_retry:
             capabilities.append(self._make_delta_retry_hook())
-        rlm_capability = self._resolve_rlm_capability(top_model)
-        if rlm_capability is not None:
-            capabilities.append(rlm_capability)
-            self._rlm_usage_limits = UsageLimits(
-                tool_calls_limit=rlm_capability.max_tool_calls,
-                # pydantic-ai's default request_limit (50) binds before the
-                # tool-call budget: each tool call costs >=1 model request, and
-                # retries can double a turn. Derive from max_tool_calls.
-                request_limit=rlm_capability.max_tool_calls * 2 + 5,
-            )
         capabilities.extend(self.extra_capabilities)
         # Every request's timeout is measured against what this model can
         # finish: the ceiling is the bound, the fit is the plan. Attached
@@ -752,10 +713,6 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     ) -> AbstractCapability[DepsT] | None:
         """Delegate to :func:`kompend.agents.base.context.resolve_compact_on_request`."""
         return resolve_compact_on_request(self, capability)
-
-    def _resolve_rlm_capability(self, model: Model) -> RLMCapability | None:
-        """Delegate to :func:`kompend.agents.base.context.resolve_rlm_capability`."""
-        return resolve_rlm_capability(self, model)
 
     # ── compaction callbacks ─────────────────────────────
 

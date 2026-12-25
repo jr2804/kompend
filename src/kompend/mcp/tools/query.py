@@ -6,7 +6,7 @@ from typing import Any
 from kompend.cli.args.query import SearchMode
 from kompend.cli.cmds.knowledge.query import _parse_attr_filters
 from kompend.cli.cmds.pipeline.status import collect_stats
-from kompend.core.config import RlmConfig, resolve_config
+from kompend.core.config import resolve_config
 from kompend.core.models import load_wiki_from_files
 from kompend.core.paths import VECTORS_DB_FILE, vault_paths
 from kompend.core.pipeline.references import ReferenceStore
@@ -108,7 +108,6 @@ def query_wiki(
                     model=model,
                     retriever=retriever,
                     reasoning_effort=cfg.kompend.compile.llm.reasoning_effort,
-                    rlm=RlmConfig.model_validate(cfg.kompend.compile.llm.rlm or {}),
                     llm=cfg.kompend.compile.llm,
                 )
                 bibliography = [format_reference_line(hit.reference) for hit in search_bibliography(query, ReferenceStore(vp.references_file).all_references())]

@@ -43,7 +43,6 @@ from kompend.core.config.models.llm import (
     LLMConfig,
     ProviderEndpoint,
     ProviderModelConfig,
-    RlmConfig,
 )
 from kompend.core.config.models.memory import (
     DEFAULT_MATCHERS,
@@ -121,7 +120,6 @@ __all__ = [
     "QueryConfig",
     "ReasoningEffort",
     "RerankerBackend",
-    "RlmConfig",
     "SearchConfig",
     "SearchContextualConfig",
     "SearchCragConfig",

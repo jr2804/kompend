@@ -118,41 +118,6 @@ class TestCheckConfigFile:
         assert not report.has_errors
         assert not any(e.status == STATUS_ERROR for e in report.entries)
 
-    def test_nested_model_leaves_are_reachable(self, tmp_path: Path) -> None:
-        """Optional nested model leaves (e.g. compile.llm.rlm.enable) MUST appear
-        in the diff once the user touches the parent section, even when the
-        schema default holds None at that path.
-        """
-        cfg = tmp_path / "cfg.toml"
-        cfg.write_text(
-            "[compile.llm.rlm]\nenable = true\n",
-            encoding="utf-8",
-        )
-        report = check_config_file(cfg)
-        enable = next(
-            (e for e in report.entries if e.key == "compile.llm.rlm.enable"),
-            None,
-        )
-        assert enable is not None
-        assert enable.set_in_toml is True
-        assert enable.current is True
-        # schema default for enable is False → user modified it.
-        assert enable.default is False
-        assert enable.status == STATUS_MODIFIED
-
-    def test_nested_model_leaves_skipped_when_parent_absent(self, tmp_path: Path) -> None:
-        """If the user did not touch compile.llm.rlm at all, we don't surface
-        those leaves as 'ok' rows — keeping output focused on what the user wrote.
-        """
-        cfg = tmp_path / "cfg.toml"
-        cfg.write_text(
-            "[compile]\nworkers = 4\n",
-            encoding="utf-8",
-        )
-        report = check_config_file(cfg)
-        keys = [e.key for e in report.entries if e.key.startswith("compile.llm.rlm")]
-        assert keys == []
-
     def test_list_field_with_default_factory(self, tmp_path: Path) -> None:
         """Pydantic field with ``default_factory=list`` must compare as equal
         to ``[]``, not as ``PydanticUndefined``.

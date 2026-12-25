@@ -66,7 +66,7 @@ All agents inherit from `KompendAgentBase[ResultT, DepsT]` — a kompend wrapper
   templates loaded by `TemplateLoader`. No prompt text lives in Python.
 - **Prompt hooks** — agents whose prompt is computed rather than templated
   declare `user_prompt` / `system_prompt` on the spec. The hook receives
-  `(agent, deps)`, so it can read `agent.rlm`, `agent.skills` and
+  `(agent, deps)`, so it can read `agent.skills` and
   `agent._template_loader`; `install_hooks()` installs it on the materialised
   class. Never override `render_*` or `validate_output` in a concrete class.
 - **Skill injection** — user-defined skills are appended to the system
@@ -173,7 +173,7 @@ Native models run unwrapped. A pydantic-ai capability
 dumps, repairs malformed structured output (`json_repair` salvage via
 `kompend.llm.postprocess`), and resamples a blank structured chat answer
 once before `EmptyAnswerError`. Decision models are never intercepted as
-chat JSON. Direct model calls (RLM) record through the native
+chat JSON. Direct model calls record through the native
 `WrapperModel`-based `UsageTrackingModel`. Reasoning effort maps to
 pydantic-ai's native `thinking` model setting.
 

@@ -61,7 +61,7 @@ class AgentSpec:
     retries: int | AgentRetries | None = None
     #: Optional prompt hooks for agents whose prompt is computed, not
     #: templated. The hook receives the agent instance and the deps, so it can
-    #: read ``agent.rlm`` / ``agent.skills`` / ``agent._template_loader`` the
+    #: read ``agent.skills`` / ``agent._template_loader`` the
     #: way the class method it replaces did.
     user_prompt: Callable[[Any, Any], str] | None = None
     system_prompt: Callable[[Any, Any], str] | None = None

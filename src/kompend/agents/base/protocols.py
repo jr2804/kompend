@@ -27,7 +27,6 @@ from kompend.core.config._configs import (
     CompactionConfig,
     ContextManagerPreset,
     LLMConfig,
-    RlmConfig,
 )
 from kompend.llm.usage import UsageTracker
 from kompend.types import JSONValue
@@ -43,10 +42,6 @@ class ContextHost(Protocol):
     compaction: CompactionConfig | None
     #: Resolved context window, ``None`` when the catalog is to decide.
     context_window: int | None
-    #: ``compile.llm.rlm`` group, ``None`` when RLM is off.
-    rlm: RlmConfig | None
-    #: Deps field the RLM tool exposes as its working context.
-    rlm_context_field: str
     #: Per-run token accounting; ``None`` in tests and dry runs.
     usage_tracker: UsageTracker | None
     #: The resolved ``provider/model`` string; the density fit is keyed on it.
@@ -103,8 +98,6 @@ class RetryHost(Protocol):
     #: Whether this agent still asks the provider for prompt caching.
     _prompt_cache: bool
     _last_debug_file: Path | None
-    #: RLM preset limits, when the agent configured them.
-    _rlm_usage_limits: UsageLimits | None
 
 
 class DeltaRetryHost(Protocol):

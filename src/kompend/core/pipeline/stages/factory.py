@@ -377,7 +377,6 @@ def build_pipeline(
             skills=config.skills,
             context_window=cw.max_input,
             requests_per_node=config.budget.summary_requests_per_node,
-            rlm=config.llm.rlm,
             llm=config.llm,
             memory_dir=config.paths.agent_memory_dir,
             direct=True,
@@ -401,7 +400,6 @@ def build_pipeline(
                 # quickly instead of being planned for a window it lacks.
                 context_window=cw.max_input,
                 requests_per_node=config.budget.summary_requests_per_node,
-                rlm=config.llm.rlm,
                 llm=config.llm.model_copy(update={"fallback_chain": fallback_chain[index + 1 :]}),
                 memory_dir=config.paths.agent_memory_dir,
                 direct=True,
@@ -414,7 +412,6 @@ def build_pipeline(
                 timeout=config.llm.request_ceiling_s,
                 skills=config.skills,
                 context_window=cw.max_input,
-                rlm=config.llm.rlm,
                 llm=config.llm,
             )
         resolver = build_resolver_chain(config)

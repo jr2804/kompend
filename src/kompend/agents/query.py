@@ -31,7 +31,6 @@ from __future__ import annotations
 from typing import Any, ClassVar, Final
 
 from kompend.agents.base import (
-    RLM_CONTEXT_PLACEHOLDER,
     UNSET_RETRIES,
     UNSET_TIMEOUT,
     AgentSpec,
@@ -41,7 +40,7 @@ from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import QueryAgentDeps, QuerySearchProtocol
 from kompend.compilation.query_tools import build_query_tools
 from kompend.core.config import ReasoningEffort
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 
 
 def _query_user_prompt(agent: Any, deps: QueryAgentDeps) -> str:
@@ -52,8 +51,6 @@ def _query_user_prompt(agent: Any, deps: QueryAgentDeps) -> str:
 def _query_system_prompt(agent: Any, deps: QueryAgentDeps) -> str:
     """Render the session template with the upfront context + skills."""
     ctx = deps.context
-    if agent.rlm:
-        ctx = RLM_CONTEXT_PLACEHOLDER
     prompt = agent._template_loader.render(  # noqa: SLF001
         f"{agent.template_prefix}{agent.system_template_name}",
         context=ctx,
@@ -101,8 +98,6 @@ def make_query_agent(
     output_retries: int | None = None,
     context_window: int | None = None,
     reasoning_effort: ReasoningEffort | None = None,
-    rlm: RlmConfig | None = None,
-    rlm_context_field: str = "context",
     llm: LLMConfig | None = None,
 ) -> QueryAgent:
     """Build a :class:`QueryAgent` with harness capabilities.
@@ -122,9 +117,7 @@ def make_query_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         reasoning_effort=reasoning_effort,
-        rlm_context_field=rlm_context_field,
         tools=build_query_tools() if retriever is not None else [],
     )

@@ -1,12 +1,10 @@
-"""Context-management and RLM capability assembly for the agent base.
+"""Context-management capability assembly for the agent base.
 
-Turns the ``compile.context_manager`` / ``compile.llm.rlm`` config groups
-into pydantic-ai capabilities: compaction preset →
-:class:`SlidingWindowCompaction` or the fallback summarizer, RLM →
-:class:`RLMCapability` with its sub-model. Both read only construction
-state off the agent (preset, window, rlm group, usage tracker), so they
-live here as free functions; the agent class keeps thin delegating
-methods.
+Turns the ``compile.context_manager`` config group into pydantic-ai
+capabilities: compaction preset -> :class:`SlidingWindowCompaction` or the
+fallback summarizer. They read only construction state off the agent
+(preset, window, usage tracker), so they live here as free functions; the
+agent class keeps thin delegating methods.
 
 The agent is typed as :class:`~kompend.agents.base.protocols.ContextHost`
 rather than :class:`KompendAgentBase`: ``agent.py`` imports this module,
@@ -28,7 +26,6 @@ from pydantic_ai_harness.compaction import (
 )
 
 from kompend.agents.base.deps import DepsT
-from kompend.agents.base.model_hooks import UsageTrackingModel
 from kompend.agents.base.protocols import ContextHost
 from kompend.agents.context_manager import (
     _SLIDING_COMPRESS_THRESHOLD,
@@ -36,10 +33,8 @@ from kompend.agents.context_manager import (
     build_fallback_compaction,
     build_sliding_compaction,
 )
-from kompend.agents.rlm import _DEFAULT_NODE_BUDGET, RLMCapability
-from kompend.core.config._configs import CompactionConfig, ContextManagerPreset, RlmConfig
+from kompend.core.config._configs import CompactionConfig, ContextManagerPreset
 from kompend.core.templates import get_template_loader
-from kompend.llm.models import build_model
 from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 from kompend.logging import get_logger
 
@@ -182,47 +177,6 @@ def resolve_compact_on_request(
     if not agent.compact_on_request or capability is None:
         return None
     return CompactOnRequest()
-
-
-def resolve_rlm_capability(
-    agent: ContextHost,
-    model: Model,
-) -> RLMCapability | None:
-    """Build the RLM capability from the ``compile.llm.rlm`` group.
-
-    Returns ``None`` when RLM is disabled (``rlm`` unset or
-    ``enable = false``). The sub-model defaults to the agent's top-level
-    model (same failover chain); ``sub_model`` resolves via
-    ``build_model`` and is wrapped in :class:`model hooks` for usage
-    tracking.
-
-    Args:
-        agent: The agent whose ``rlm`` group and ``rlm_context_field``
-            construction state feed the capability.
-        model: The top-level (failover) model — reused as the
-            ``llm_query`` sub-model when ``sub_model`` is unset.
-    """
-    rlm = agent.rlm
-    if not isinstance(rlm, RlmConfig) or not rlm.enable:
-        return None
-    max_tool_calls = rlm.max_tool_calls
-    code_timeout = rlm.code_timeout
-    sub_model_str = rlm.sub_model
-    depth = rlm.max_depth
-    node_budget = rlm.node_budget
-    tracker = agent.usage_tracker
-    plain_sub: Model = build_model(sub_model_str) if sub_model_str else model
-    sub_model: Model = UsageTrackingModel(plain_sub, usage_tracker=tracker) if tracker is not None else plain_sub
-    main_model: Model = UsageTrackingModel(model, usage_tracker=tracker) if tracker is not None else model
-    return RLMCapability(
-        context_field=agent.rlm_context_field,
-        code_timeout=code_timeout,
-        sub_model=sub_model,
-        max_tool_calls=max_tool_calls,
-        main_model=main_model,
-        depth=depth,
-        node_budget=node_budget or _DEFAULT_NODE_BUDGET,
-    )
 
 
 def on_usage_update(agent: ContextHost, usage: ContextUsageMeasuredEvent) -> None:

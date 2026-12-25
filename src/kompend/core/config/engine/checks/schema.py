@@ -49,7 +49,7 @@ def schema_defaults() -> dict[str, Any]:
     """The authoritative default for every :func:`schema_leaf_keys` entry.
 
     Read from the live model rather than the :data:`DEFAULTS` dump, which holds
-    ``None`` for optional parents (e.g. ``LLMConfig.rlm``) and would hide the
+    ``None`` for optional parents and would hide the
     real default of a leaf underneath.
     """
     return {key: leaf.default for key, leaf in _schema_walk().items()}

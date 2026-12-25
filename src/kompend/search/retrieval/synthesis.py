@@ -14,7 +14,7 @@ from kompend.agents.context import ContextContract, ContextGovernor, ContextShap
 from kompend.agents.failure import record_unit_failure
 from kompend.agents.query import QueryAgent, make_query_agent
 from kompend.agents.types import QueryAgentDeps, QuerySearchProtocol
-from kompend.core.config import ReasoningEffort, RlmConfig
+from kompend.core.config import ReasoningEffort
 from kompend.core.config._configs import LLMConfig
 from kompend.core.vocab import Verbosity
 from kompend.llm.context_window import ContextSource, ContextWindow, answer_reserve_tokens
@@ -35,7 +35,6 @@ def synthesize_results(
     verbosity: str = Verbosity.STANDARD,
     skills: dict[str, str] | None = None,
     reasoning_effort: ReasoningEffort | None = None,
-    rlm: RlmConfig | None = None,
     query_agent: QueryAgent | None = None,
     retriever: QuerySearchProtocol | None = None,
     context_window: int | None = None,
@@ -47,8 +46,7 @@ def synthesize_results(
     numbered context lines, and passes them to :class:`QueryAgent` as the
     first-turn context. With a ``retriever``, the wiki tools are
     registered and the model may search and read pages itself when the
-    context is insufficient. The ``rlm`` kwarg enables RLM code-
-    exploration over the synthesized context (``compile.llm.rlm`` config).
+    context is insufficient.
     """
     if not model:
         citations: list[Citation] = []
@@ -111,7 +109,6 @@ def synthesize_results(
                 retriever=retriever,
                 skills=skills or {},
                 reasoning_effort=reasoning_effort,
-                rlm=rlm,
                 context_window=context_window,
                 llm=llm,
             )

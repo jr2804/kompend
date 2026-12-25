@@ -670,7 +670,6 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             reasoning_effort=compiler._config.llm.reasoning_effort,
             context_manager=compiler._config.llm.context_manager,
             context_window=compiler._context_window.max_input,
-            rlm=compiler._config.llm.rlm,
             usage_tracker=compiler._usage_tracker,
             llm=compiler._config.llm,
             step_store=step_store,

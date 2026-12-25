@@ -26,7 +26,7 @@ from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import ToolGenerationDeps
 from kompend.compilation.gen_tools import build_gen_tools
 from kompend.compilation.schema import GenerationOutput, GenerationPage
-from kompend.core.config._configs import ContextManagerPreset, LLMConfig, ReasoningEffort, RlmConfig
+from kompend.core.config._configs import ContextManagerPreset, LLMConfig, ReasoningEffort
 from kompend.core.models.enums import NodeType
 from kompend.core.templates import get_template_loader
 from kompend.core.text.slug import slugify
@@ -134,7 +134,7 @@ class AgenticGenerationAgent(KompendAgentBase[GenerationOutput, ToolGenerationDe
         """
         broker = deps.concept_broker
         if broker is None:
-            return self._rlm_usage_limits
+            return None
         return self._session_limits(units=broker.remaining(deps.source_id), per_unit=self.requests_per_concept)
 
 
@@ -149,7 +149,6 @@ def make_agentic_generation_agent(
     reasoning_effort: ReasoningEffort | None = None,
     context_manager: ContextManagerPreset | bool | None = None,
     context_window: int | None = None,
-    rlm: RlmConfig | None = None,
     usage_tracker: UsageTracker | None = None,
     llm: LLMConfig | None = None,
     step_store: StepStore | None = None,
@@ -197,7 +196,6 @@ def make_agentic_generation_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         delta_retry_enabled=delta_retry_enabled,
         reasoning_effort=reasoning_effort,

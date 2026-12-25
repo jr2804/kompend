@@ -8,7 +8,7 @@ from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, Kompend
 from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import WriteDeps
 from kompend.compilation.write_tools import build_write_tools
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 
 
 def _write_user_prompt(agent: Any, deps: WriteDeps) -> str:
@@ -48,7 +48,6 @@ def make_write_agent(
     retries: int = UNSET_RETRIES,
     output_retries: int | None = None,
     context_window: int | None = None,
-    rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
 ) -> WriteAgent:
     """Build a :class:`WriteAgent` with the standard session capabilities."""
@@ -62,7 +61,6 @@ def make_write_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         tools=build_write_tools(),
     )

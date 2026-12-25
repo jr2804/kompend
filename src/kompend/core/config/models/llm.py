@@ -15,21 +15,6 @@ from kompend.core.vocab import LlmDataFormat
 _CONTEXT_OFF_WORDS: Final[frozenset[str]] = frozenset({"", "off", "false", "none", "no"})
 
 
-class RlmConfig(_KompendBaseModel):
-    """RLM (recursive research-loop) agent configuration (``[compile.llm.rlm]``).
-
-    ``enable`` turns the capability on; the remaining fields set the
-    execution budget directly.
-    """
-
-    enable: bool = False
-    max_tool_calls: int = 50
-    code_timeout: float = 60.0
-    sub_model: str | None = None
-    max_depth: int = 2
-    node_budget: int | None = None
-
-
 class CompactionConfig(_KompendBaseModel):
     """Context-compaction tuning (``[compile.llm.compaction]``).
 
@@ -141,10 +126,6 @@ class LLMConfig(_KompendBaseModel):
         default=ContextManagerPreset.DEFAULT,
         validation_alias=EnvVar.LLM_CONTEXT_MANAGER,
     )
-    #: RLM recursive research-loop configuration (see :class:`RlmConfig`);
-    #: ``None`` disables. Only the group form is accepted — no scalar
-    #: shorthand.
-    rlm: RlmConfig | None = None
     compaction: CompactionConfig = Field(default_factory=CompactionConfig)
     #: How a multi-chunk source is extracted (see the "Extraction strategies"
     #: section in docs/guides/llm-config.md). ``incremental`` (default) keeps

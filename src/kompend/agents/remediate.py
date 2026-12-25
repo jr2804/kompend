@@ -11,7 +11,7 @@ from kompend.agents.base import UNSET_RETRIES, UNSET_TIMEOUT, AgentSpec, Kompend
 from kompend.agents.factory import build_harness, build_session_agent
 from kompend.agents.types import RemediationDeps
 from kompend.compilation.remediate_tools import build_remediation_tools
-from kompend.core.config._configs import LLMConfig, RlmConfig
+from kompend.core.config._configs import LLMConfig
 
 SPEC: Final[AgentSpec] = AgentSpec(
     name="remediation",
@@ -53,7 +53,6 @@ def make_remediation_agent(
     retries: int = UNSET_RETRIES,
     output_retries: int | None = None,
     context_window: int | None = None,
-    rlm: RlmConfig | None = None,
     llm: LLMConfig | None = None,
     memory_dir: Path | None = None,
 ) -> RemediationAgent:
@@ -82,7 +81,6 @@ def make_remediation_agent(
         retries=retries,
         output_retries=output_retries,
         context_window=context_window,
-        rlm=rlm,
         llm=llm,
         tools=build_remediation_tools(),
     )
