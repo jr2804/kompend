@@ -1,6 +1,7 @@
 """Knowledge compilation MCP tools."""
 
 import dataclasses
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,21 +13,29 @@ from kompend.capture.capture import capture
 from kompend.capture.consolidate import consolidate
 from kompend.capture.distill import distill
 from kompend.capture.learn import learn
+from kompend.compilation import RefinementTargets, TargetedRefiner
+from kompend.compilation.two_phase import TwoPhaseCompiler
+from kompend.core.cache.wiki import write_wiki_cache
 from kompend.core.config import (
     EmbeddingConfig,
     LLMConfig,
     resolve_config,
 )
-from kompend.core.models import MetadataField, WikiField
+from kompend.core.models import MetadataField, WikiField, load_cached_wiki
 from kompend.core.models.attachments import AttachmentManifest
 from kompend.core.paths import vault_paths
 from kompend.core.pipeline.config import Compiler, ImageMode, OutputConfig, OutputFormat, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
+from kompend.core.pipeline.stages.compile import save_compiled_wiki
+from kompend.core.pipeline.stages.factory import build_two_phase_compiler
+from kompend.core.pipeline.stages.parse import parse_and_chunk
+from kompend.core.pipeline.stages.resolve import resolve_chunks
 from kompend.core.text.matching import SemanticMatcher
 from kompend.logging import get_logger
 from kompend.mcp.tools._helpers import ToolStatus
 from kompend.preprocessing.parsers import build_parser
 from kompend.rag.embedding_pydantic import make_provider
+from kompend.trust import filter_wiki
 
 logger = get_logger(__name__)
 
@@ -137,6 +146,75 @@ def compile_wiki(
     except Exception as exc:
         logger.exception("Compilation failed")
         return {"status": ToolStatus.ERROR, "message": str(exc)}
+
+
+def refine_wiki(
+    pages: list[str] | None = None,
+    concepts: list[str] | None = None,
+    sources: list[str] | None = None,
+    wiki_dir: str | None = None,
+) -> dict[str, Any]:
+    """Refine selected wiki pages behind the improvement gate (CLI refine parity)."""
+    targets = RefinementTargets(
+        pages=tuple(pages or ()),
+        concepts=tuple(concepts or ()),
+        sources=tuple(sources or ()),
+    )
+    if targets.is_empty:
+        return {"status": ToolStatus.ERROR, "message": "refine_wiki needs at least one target page/concept/source."}
+    vp = vault_paths(wiki_dir)
+    baseline = load_cached_wiki(vp.base_dir)
+    if baseline is None:
+        return {"status": ToolStatus.ERROR, "message": f"No compiled wiki found at {vp.base_dir}. Run compile first."}
+    cfg = resolve_config(base_dir=vp.base_dir)
+    pipeline_config = PipelineConfig.from_resolved(
+        cfg,
+        source_dir=vp.sources_dir,
+        output_dir=vp.output_dir,
+        input_files=None,
+    )
+    pipeline = build_pipeline(pipeline_config)
+    compiler = pipeline.compiler
+    if not isinstance(compiler, TwoPhaseCompiler):
+        compiler = build_two_phase_compiler(pipeline_config)
+    start = time.monotonic()
+    try:
+        trees = parse_and_chunk(pipeline, splitting=pipeline.splitter)
+        resolved = resolve_chunks(pipeline, trees)
+        refiner = TargetedRefiner(pipeline_config, compiler=compiler)
+        wiki, report = refiner.refine(baseline, resolved, trees=trees, targets=targets)
+        elapsed = time.monotonic() - start
+        if pipeline_config.privacy_filter:
+            wiki, _ = filter_wiki(wiki)
+        write_wiki_cache(wiki, vp.base_dir)
+        save_compiled_wiki(pipeline, wiki)
+        if pipeline.output_writer is not None:
+            pipeline.output_writer.write(wiki, vp.output_dir)
+    except Exception as exc:
+        logger.exception("Targeted refinement failed")
+        return {"status": ToolStatus.ERROR, "message": str(exc)}
+    return {
+        "status": ToolStatus.OK,
+        "accepted": report.accepted,
+        "stop_reason": report.stop_reason,
+        "duration_s": round(elapsed, 1),
+        "scope_pages": report.scope_pages,
+        "scope_concepts": report.scope_concepts,
+        "pinned_facts": report.pinned_facts,
+        "iterations": [
+            {
+                "iteration": item.iteration,
+                "probes": item.probes,
+                "accepted": item.accepted,
+                "reason": item.reason,
+                "adjudication": item.adjudication,
+                "unevaluated": item.unevaluated,
+                "baseline": item.baseline.as_dict(),
+                "candidate": item.candidate.as_dict() if item.candidate is not None else None,
+            }
+            for item in report.iterations
+        ],
+    }
 
 
 def wiki_capture(

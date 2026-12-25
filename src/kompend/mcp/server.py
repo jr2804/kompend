@@ -50,6 +50,7 @@ from kompend.mcp.tools import (
     references_export,
     references_fetch,
     references_list,
+    refine_wiki,
     review,
     sources_attr,
     sources_attr_rm,
@@ -81,6 +82,7 @@ def _register_all(srv: FastMCP) -> None:  # noqa: PLR0915 — one registration p
     """Register every kompend tool on a FastMCP instance."""
     srv.tool(name="wiki_parse")(parse_document)
     srv.tool(name="wiki_compile")(compile_wiki)
+    srv.tool(name="wiki_refine")(refine_wiki)
     srv.tool(name="wiki_capture")(wiki_capture)
     srv.tool(name="wiki_learn")(wiki_learn)
     srv.tool(name="wiki_write")(wiki_write)

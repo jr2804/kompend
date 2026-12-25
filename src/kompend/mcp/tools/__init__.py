@@ -33,6 +33,7 @@ from kompend.mcp.tools.config import (
 from kompend.mcp.tools.knowledge import (
     compile_wiki,
     parse_document,
+    refine_wiki,
     wiki_attachment_info,
     wiki_capture,
     wiki_consolidate,
@@ -116,6 +117,7 @@ __all__ = [
     "references_export",
     "references_fetch",
     "references_list",
+    "refine_wiki",
     "review",
     "sources_attr",
     "sources_attr_rm",
