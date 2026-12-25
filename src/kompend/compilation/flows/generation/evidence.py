@@ -73,6 +73,14 @@ def build_evidence_pack(
         return {}
     chunks = _chunk_segment(segment, window_chars)
     chunk_tokens = [_tokens(text) for _, _, text in chunks]
+    briefs: list[tuple[str, str, set[str]]] = []
+    for concept in concepts:
+        cname = str(concept.get(ExtractionField.NAME, "")).strip()
+        if not cname:
+            continue
+        cdefs = concept.get("definitions") or concept.get(ExtractionField.DEFINITION, "")
+        cdef = "; ".join(str(d) for d in cdefs if str(d).strip()) if isinstance(cdefs, list) else str(cdefs or "").strip()
+        briefs.append((cname, cdef, _tokens(cname + " " + cdef)))
     pack: dict[str, str] = {}
     for concept in concepts:
         name = str(concept.get(ExtractionField.NAME, "")).strip()
@@ -108,6 +116,16 @@ def build_evidence_pack(
         aspects = concept.get("aspects") or []
         if aspects:
             lines.append("Aspects: " + "; ".join(str(a) for a in aspects))
+        related = [
+            (len((name_tokens | def_tokens) & other_tokens), other_name, other_def)
+            for other_name, other_def, other_tokens in briefs
+            if normalize_concept_key(other_name) != key
+        ]
+        related.sort(key=lambda item: (-item[0], item[1]))
+        if related and related[0][0] > 0:
+            lines.append("Related concept briefs (for cross-linking, not full page bodies):")
+            for _score, other_name, other_def in related[:3]:
+                lines.append(f"- {other_name}: {other_def}" if other_def else f"- {other_name}")
         lines.append("Relevant source passages (cite with [label] using the exact label; call read_segment for more):")
         for _score, idx in scored[:max_passages]:
             label, start, text = chunks[idx]

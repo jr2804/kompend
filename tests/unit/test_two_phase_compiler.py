@@ -15,7 +15,8 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -99,10 +100,6 @@ def _compiler(vault: Path) -> TwoPhaseCompiler:
     return TwoPhaseCompiler(config=config, context_window=_make_cw())
 
 
-def _make_cw() -> ContextWindow:
-    return ContextWindow(max_input=8192, max_output=4096, source=ContextSource.FALLBACK)
-
-
 def _run_compile(compiler: TwoPhaseCompiler, vault: Path) -> CompiledWiki:
     with (
         patch.object(compiler, "extract", side_effect=_stub_extract(compiler)),
@@ -169,9 +166,6 @@ def _stub_generate(compiler: TwoPhaseCompiler) -> Callable[..., CompiledWiki]:
 
 def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Unchanged/added/modified sources reuse extraction and unit transcripts."""
-    from unittest.mock import MagicMock
-
-    from kompend.compilation.two_phase import TwoPhaseCompiler
 
     sources = tmp_path / "sources"
     sources.mkdir()
@@ -194,14 +188,6 @@ def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monk
         def __init__(self, **_kwargs: object) -> None:
             pass
 
-        def _result(self, deps: object) -> ExtractionOutput:
-            source = Path(str(getattr(deps, "source_id", "doc")).split(":")[0])
-            concept_name = "Alpha Listening Effort" if source.name == "a.md" else "Beta Binaural Speech"
-            return ExtractionOutput(
-                summary="Summary of " + concept_name,
-                concepts=[Concept(name=concept_name, definition="Definition of " + concept_name)],
-            )
-
         def run(self, deps: object, **_kwargs: object) -> ExtractionOutput:
             calls["extract"].append(str(getattr(deps, "source_id", "")))
             return self._result(deps)
@@ -210,10 +196,18 @@ def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monk
             calls["extract"].append(str(getattr(deps, "source_id", "")))
             return self._result(deps), []
 
+        def _result(self, deps: object) -> ExtractionOutput:
+            source = Path(str(getattr(deps, "source_id", "doc")).split(":")[0])
+            concept_name = "Alpha Listening Effort" if source.name == "a.md" else "Beta Binaural Speech"
+            return ExtractionOutput(
+                summary="Summary of " + concept_name,
+                concepts=[Concept(name=concept_name, definition="Definition of " + concept_name)],
+            )
+
     def _gen_factory(**_kwargs: object) -> MagicMock:
         agent = MagicMock()
 
-        def _run(deps: object, **_run_kwargs: object) -> GenerationOutput:
+        def _run(deps: Any, **_run_kwargs: object) -> GenerationOutput:
             broker = getattr(deps, "concept_broker", None)
             batch = broker.fetch(deps.source_id, limit=100) if broker is not None else []
             calls["generate"].append(deps.source_id)
@@ -270,7 +264,6 @@ def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monk
 
 def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Independent sources extract concurrently when max_concurrency > 1."""
-    from kompend.compilation.two_phase import TwoPhaseCompiler
 
     sources = tmp_path / "sources"
     sources.mkdir()
@@ -294,11 +287,6 @@ def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, mo
         def __init__(self, **_kwargs: object) -> None:
             pass
 
-        def _result(self, deps: object) -> ExtractionOutput:
-            source = Path(str(getattr(deps, "source_id", "doc")).split(":")[0])
-            name = source.stem
-            return ExtractionOutput(summary="s " + name, concepts=[Concept(name="Alpha " + name, definition="d")])
-
         def run(self, deps: object, **_kwargs: object) -> ExtractionOutput:
             with lock:
                 state["active"] += 1
@@ -310,6 +298,11 @@ def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, mo
 
         def run_with_messages(self, deps: object, message_history: object = None) -> tuple[ExtractionOutput, list[object]]:
             return self.run(deps), []
+
+        def _result(self, deps: object) -> ExtractionOutput:
+            source = Path(str(getattr(deps, "source_id", "doc")).split(":")[0])
+            name = source.stem
+            return ExtractionOutput(summary="s " + name, concepts=[Concept(name="Alpha " + name, definition="d")])
 
     monkeypatch.setattr(units_module, "ExtractionAgent", _StubExtraction)
     chunks = [
@@ -328,3 +321,7 @@ def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, mo
     extracted = compiler.extract(chunks)
     assert len(extracted.concept_pages()) == 2
     assert state["peak"] >= 2
+
+
+def _make_cw() -> ContextWindow:
+    return ContextWindow(max_input=8192, max_output=4096, source=ContextSource.FALLBACK)
