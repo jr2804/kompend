@@ -297,29 +297,6 @@ class WriteDeps:
 
 
 @dataclass
-class ContextChunkDeps:
-    """Runtime context for the agentic context-chunk enrichment agent.
-
-    The agent iterates over chunks and enriches each with situating context.
-    Final context strings are collected in ``results`` keyed by chunk_id.
-
-    Attributes:
-        doc_title: The document title.
-        doc_summary: Brief summary of the document (for context injection).
-        chunks: List of chunk records (id, heading path, text).
-        results: Collected context strings keyed by chunk_id.
-        source_id: Identifier for the document being chunked.
-    """
-
-    doc_title: str
-    doc_summary: str
-    chunks: list[ContextChunk]
-    results: dict[int, str] = field(default_factory=dict)
-    source_id: str = "context_chunk"
-    current_chunk: ContextChunk | None = None
-
-
-@dataclass
 class SummarizerDeps:
     """Runtime context for the agentic summarizer agent.
 
@@ -431,18 +408,6 @@ class VerificationPage(TypedDict):
 
     slug: str
     content: str
-
-
-class ContextChunk(TypedDict):
-    """One leaf chunk the agentic context-chunk agent may situate.
-
-    ``id`` is the identity of the live ``ChunkNode`` (``id(leaf)``), so the
-    summarizer side and the result mapping agree on the key.
-    """
-
-    id: int
-    heading_chain: list[str]
-    text: str
 
 
 class SummaryNode(TypedDict):

@@ -51,7 +51,6 @@ class WatchStage(StrEnum):
     PARSE = "parse"
     POSTPROCESS = "postprocess"
     CHUNK = "chunk"
-    ENRICH = "enrich"
 
 
 class _Item:

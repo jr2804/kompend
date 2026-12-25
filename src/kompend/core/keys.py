@@ -127,8 +127,6 @@ SEARCH_RERANKER_ENABLED: Final[str] = "search.reranker.enabled"
 SEARCH_RERANKER_MODEL: Final[str] = "search.reranker.model"
 SEARCH_RERANKER_TOP_K: Final[str] = "search.reranker.top_k"
 SEARCH_HYDE_ENABLED: Final[str] = "search.hyde.enabled"
-SEARCH_CONTEXTUAL_ENABLED: Final[str] = "search.contextual.enabled"
-SEARCH_CONTEXTUAL_MODEL: Final[str] = "search.contextual.model"
 SEARCH_SYNTHESIS_VERBOSITY: Final[str] = "search.synthesis.verbosity"
 
 # ── display section ──

@@ -197,11 +197,7 @@ def render_document_markdown(
 
 
 def document_summary(data: dict[str, Any], doc_headings: int) -> str:
-    """One-line document summary: joined headings, else title, else stem.
-
-    Mirrors ``chunking/contextual.py:_summarize_document`` (the canonical
-    implementation) so exports and contextual chunking agree.
-    """
+    """One-line document summary: joined headings, else title, else stem."""
     headings = [
         str(el["content"])
         for el in data.get("elements", [])

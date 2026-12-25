@@ -21,7 +21,7 @@ this package is the **only** layer that talks to pydantic-ai `Agent` directly.
 ### Class hierarchy
 
 Every agent is a registered `AgentSpec`; the typed class is its facade and
-extends `KompendAgentBase[ResultT, DepsT]`. The 36 specs cover every pipeline
+extends `KompendAgentBase[ResultT, DepsT]`. The 35 specs cover every pipeline
 stage from extraction to write. Each concrete agent declares one
 `SPEC: AgentSpec` (name, `result_type`, `deps_type`, templates, delta-retry
 and streaming flags, prompt hooks); `build_agent("name", ...)` materialises
@@ -251,14 +251,13 @@ lives on the Agent layer; the doctrine lives in `templates/compaction/`.
 
 | Deps class          | Used by                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------- |
-| `PipelineAgentDeps` | extraction, search, capture, lint, verification, categorize, summarize, context-chunk |
+| `PipelineAgentDeps` | extraction, search, capture, lint, verification, categorize, summarize |
 | `QueryAgentDeps`    | QueryAgent session (question, context, retriever, sub-questions, findings)            |
 | `Wicer*` deps       | the three WICER agents (probe, evaluate, diagnose)                                    |
 | `DoctorDeps`        | DoctorAgent                                                                           |
 | `DecisionProbeDeps` | DecisionProbeAgent (`decision_probe.py`, the `connectivity-decision` doctor ping: one typed yes/no through the configured decision model) |
 | `SummarizerDeps`    | SummarizerAgent session (payload: `SummaryNode`)                                      |
 | `MemoryConsolidationDeps` | MemoryConsolidationAgent (`previous` + delta digest, `target_tokens`)      |
-| `ContextChunkDeps`  | ContextChunkAgent session (chunks, current chunk, collected contexts)                     |
 | `DistillAgentDeps`  | DistillAgent session (payload: `DistillGroup`, `DistillPage`)                         |
 | `VerificationDeps`  | VerificationAgent session (claims, sources, pages, collected verdicts) |
 | `WriteDeps`         | WriteAgent session (`source_texts`, served in `source_char_max` windows)               |

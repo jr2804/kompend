@@ -139,12 +139,10 @@ class _StubRuntime:
             force=False,
             privacy_filter=False,
             output=SimpleNamespace(rumdl_config=None, flavor=None),
-            search=SimpleNamespace(contextual=SimpleNamespace(enabled=False)),
         )
         self.parser = _StubParser(parser_identity) if parser_identity else None
         self._parser_identity = parser_identity
         self.chunker = HierarchicalChunker(max_tokens=512)
-        self.enricher = None
         self.state = TierState()
         self.cache_store = CacheStore(base / "cache", base)
         self.state_store = TierStateStore(base / "compile_state.json", base)

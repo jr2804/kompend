@@ -17,7 +17,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from kompend.chunking.contextual import ContextualEnricher
 from kompend.chunking.hierarchical import HierarchicalChunker
 from kompend.chunking.summarizer import NodeSummarizer
 from kompend.compilation.base import BaseCompiler
@@ -57,7 +56,6 @@ class PipelineRuntime(Protocol):
     compiler: BaseCompiler | None
     output_writer: BaseOutputWriter | None
     summarizer: NodeSummarizer | None
-    enricher: ContextualEnricher | None
     downloader: BaseDownloader | None
 
     # ── State & cache ──────────────────────────────────────────────────

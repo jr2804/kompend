@@ -191,6 +191,5 @@ def _chunk_cache_deps(pipeline: PipelineRuntime, content_hash: str) -> dict[str,
     return {
         "source": content_hash,
         "chunk_effective_max": str(getattr(pipeline.chunker, "_effective_max", 0)),
-        "contextual": "1" if (pipeline.config.search.contextual.enabled and pipeline.enricher is not None) else "0",
         "chunker_rule": CHUNKER_RULE,
     }

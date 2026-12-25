@@ -36,11 +36,9 @@ class VlmDeps:
 
     Attributes:
         image_file: The image to caption.
-        context: What surrounds the image — the section it sits in, the
-            neighbouring text, and (when the contextual enricher ran) the
-            LLM-written summary of its neighbourhood. The caption prompt
-            renders it, so the model describes the figure *in place* instead
-            of guessing what it shows.
+        context: What surrounds the image - the section it sits in and the
+            neighbouring text. The caption prompt renders it, so the model
+            describes the figure *in place* instead of guessing what it shows.
         source_id: Identity of the unit being captioned, for the debug dump.
     """
 

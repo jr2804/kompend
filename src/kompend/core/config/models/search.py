@@ -37,11 +37,6 @@ class SearchHydeConfig(_KompendBaseModel):
     enabled: bool = Field(default=False, validation_alias=EnvVar.SEARCH_HYDE_ENABLED)
 
 
-class SearchContextualConfig(_KompendBaseModel):
-    enabled: bool = Field(default=False, validation_alias=EnvVar.SEARCH_CONTEXTUAL_ENABLED)
-    model: str = Field(default="", validation_alias=EnvVar.SEARCH_CONTEXTUAL_MODEL)
-
-
 class SearchSynthesisConfig(_KompendBaseModel):
     verbosity: Verbosity = Field(default=Verbosity.STANDARD, validation_alias=EnvVar.SEARCH_SYNTHESIS_VERBOSITY)
 
@@ -51,5 +46,4 @@ class SearchConfig(_KompendBaseModel):
     crag: SearchCragConfig = Field(default_factory=SearchCragConfig)
     reranker: SearchRerankerConfig = Field(default_factory=SearchRerankerConfig)
     hyde: SearchHydeConfig = Field(default_factory=SearchHydeConfig)
-    contextual: SearchContextualConfig = Field(default_factory=SearchContextualConfig)
     synthesis: SearchSynthesisConfig = Field(default_factory=SearchSynthesisConfig)

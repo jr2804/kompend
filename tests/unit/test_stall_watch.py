@@ -161,9 +161,9 @@ def test_last_stage_tracks_the_latest_stage_and_ignores_strangers() -> None:
     watchdog = StallWatchdog(10.0, clock=clock)
     watchdog.watch("a.md", stage=WatchStage.PARSE)
     watchdog.beat("a.md", stage=WatchStage.CHUNK)
-    watchdog.beat("a.md", stage=WatchStage.ENRICH)
+    watchdog.beat("a.md", stage=WatchStage.POSTPROCESS)
 
-    assert watchdog.last_stage("a.md") is WatchStage.ENRICH
+    assert watchdog.last_stage("a.md") is WatchStage.POSTPROCESS
     assert watchdog.last_stage("never-watched.md") is None
     watchdog.close()
 

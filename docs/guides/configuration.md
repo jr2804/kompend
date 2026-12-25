@@ -80,8 +80,6 @@ map to dotted config keys:
 | `KOMP_SEARCH_RERANKER_MODEL` | `search.reranker.model` |
 | `KOMP_SEARCH_RERANKER_TOP_K` | `search.reranker.top_k` |
 | `KOMP_SEARCH_HYDE_ENABLED` | `search.hyde.enabled` |
-| `KOMP_SEARCH_CONTEXTUAL_ENABLED` | `search.contextual.enabled` |
-| `KOMP_SEARCH_CONTEXTUAL_MODEL` | `search.contextual.model` |
 
 ### Layer 5: System config
 
@@ -217,7 +215,7 @@ The main configuration sections:
 | `[export]` | `kompend sources export` placement of extracted data (`annotations` / `summary`: `off` \| `inline` \| `asset`) |
 | `[decision]` | Optional decision-model sidecar for error triage, query-intent routing and figure relevance (see [LLM Configuration](llm-config.md#decision-model-optional-sidecar)) |
 | `[query]` | Query defaults (scope and result limits) |
-| `[search]` | RAG query pipeline: expansion, HyDE, reranker, CRAG, contextual and agentic retrieval (see [RAG Pipeline](../concepts/rag-pipeline.md)) |
+| `[search]` | RAG query pipeline: expansion, HyDE, reranker, CRAG, and agentic retrieval (see [RAG Pipeline](../concepts/rag-pipeline.md)) |
 | `[trust]` | Privacy filter and local user tracking |
 | `[ignore]` | Source ignore patterns - applied in `iter_sources`, so they exclude files from every compile, bare scan or file list; `paths.recursive` and `compile.respect_gitignore` shape the same scan |
 | `[organize]` | `kompend organize` tree defaults (depth, sub-category and collapse rules) |

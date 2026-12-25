@@ -68,7 +68,6 @@ from kompend.core.config.models.root import (
 from kompend.core.config.models.search import (
     QueryConfig,
     SearchConfig,
-    SearchContextualConfig,
     SearchCragConfig,
     SearchExpansionConfig,
     SearchHydeConfig,
@@ -123,7 +122,6 @@ __all__ = [
     "ReasoningEffort",
     "RerankerBackend",
     "SearchConfig",
-    "SearchContextualConfig",
     "SearchCragConfig",
     "SearchExpansionConfig",
     "SearchHydeConfig",

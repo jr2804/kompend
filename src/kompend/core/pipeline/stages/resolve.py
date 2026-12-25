@@ -263,10 +263,9 @@ def _collect_image_contexts(
 ) -> dict[str, dict[str, str]]:
     """What surrounds every image chunk, keyed by chunk id.
 
-    Three pieces, in the order the caption prompt presents them: the
-    section the figure sits in, the neighbouring text of the same
-    document, and the LLM-written summary of the neighbourhood (present
-    only when the contextual enricher ran).
+    Two pieces, in the order the caption prompt presents them: the
+    section the figure sits in and the neighbouring text of the same
+    document.
 
     The neighbouring text is what turns "a diagram" into "a diagram of
     the two-stage pipeline" — a caption without it is a guess.
@@ -307,7 +306,6 @@ def _collect_image_contexts(
             context = {
                 "section": chunk.heading_context,
                 "nearby": "\n".join(nearby_parts),
-                "document_context": node.contextual_context,
             }
             if hints:
                 context["visual_hints"] = hints

@@ -24,4 +24,3 @@ expansion.enabled = true
 crag.enabled = true
 reranker.enabled = true
 hyde.enabled = true
-contextual.enabled = true

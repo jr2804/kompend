@@ -15,7 +15,7 @@ from kompend.core.models.enums import (
 )
 from kompend.core.models.structured import StructuredData, structured_from_dict
 
-CHUNK_TREE_CACHE_VERSION: int = 1
+CHUNK_TREE_CACHE_VERSION: int = 2
 """Increment when ``ChunkTree.to_dict`` / ``ChunkTree.from_dict`` format changes."""
 
 
@@ -40,8 +40,6 @@ class ChunkNode:
     structured: StructuredData | None = None
     summary: str = ""
     token_count: int = 0
-    contextual_context: str = ""
-    contextual_embedding: list[float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-safe dict."""
@@ -55,7 +53,6 @@ class ChunkNode:
             ChunkNodeField.STRUCTURED: self.structured.to_dict() if self.structured else None,
             ChunkNodeField.SUMMARY: self.summary,
             ChunkNodeField.TOKEN_COUNT: self.token_count,
-            ChunkNodeField.CONTEXTUAL_CONTEXT: self.contextual_context,
         }
 
     @classmethod
@@ -71,7 +68,6 @@ class ChunkNode:
             structured=structured_from_dict(d[ChunkNodeField.STRUCTURED]) if d.get(ChunkNodeField.STRUCTURED) else None,
             summary=d.get(ChunkNodeField.SUMMARY, ""),
             token_count=d.get(ChunkNodeField.TOKEN_COUNT, 0),
-            contextual_context=d.get(ChunkNodeField.CONTEXTUAL_CONTEXT, ""),
         )
 
 

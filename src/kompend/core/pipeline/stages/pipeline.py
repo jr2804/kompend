@@ -12,7 +12,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from kompend.chunking.contextual import ContextualEnricher
 from kompend.chunking.hierarchical import HierarchicalChunker
 from kompend.chunking.summarizer import NodeSummarizer
 from kompend.compilation.base import BaseCompiler
@@ -85,7 +84,6 @@ class WikiPipeline:
         output_writer: BaseOutputWriter | None = None,
         state_store: TierStateStore | None = None,
         summarizer: NodeSummarizer | None = None,
-        enricher: ContextualEnricher | None = None,
         cancel: CancelState | None = None,
         splitter: SourceSplitter | None = None,
     ) -> None:
@@ -98,7 +96,6 @@ class WikiPipeline:
         self.compiler = compiler
         self.output_writer = output_writer
         self.summarizer = summarizer
-        self.enricher = enricher
         self.cancel = cancel
         # Page-range splitting is off unless a splitter is handed in; the parse
         # stage then behaves exactly as it did before the seam existed.

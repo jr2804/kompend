@@ -76,7 +76,7 @@ def parse_and_chunk(
     silently skipped. Sources flagged as ``similar`` get a duplication
     warning attached to their metadata.
 
-    One stall watchdog per run warns once per file whose parse/chunk/enrich
+    One stall watchdog per run warns once per file whose parse/chunk
     heartbeat has been silent for ``stall_warn_s`` seconds (default 30 s,
     ``0`` disables) — a hung backend is distinguishable from a slow one
     (knox-ty8f.8).
@@ -528,16 +528,6 @@ def _process_attachments(pipeline: PipelineRuntime, ledger: StageLedger) -> list
                 node.chunk.metadata["source_asset"] = True
                 node.chunk.metadata["parent_source"] = att.source
                 node.chunk.metadata["asset_file"] = att.path
-
-            if pipeline.enricher is not None:
-                enrich_start = time.perf_counter()
-                tree = pipeline.enricher.enrich_tree(tree, doc)
-                ledger.record(
-                    att.path,
-                    "enrich",
-                    outcome=StageOutcome.OK,
-                    duration_ms=(time.perf_counter() - enrich_start) * 1000.0,
-                )
 
             trees.append(tree)
 

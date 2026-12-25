@@ -25,7 +25,6 @@ from pathlib import Path
 from kompend.core.cache import CacheStore
 from kompend.core.models import ChunkField, ChunkNodeField, ChunkTreeField, MetadataField
 from kompend.core.paths import safe_stem
-from kompend.core.text.embedding_text import embed_text
 from kompend.core.text.matching import cosine
 from kompend.logging import get_logger
 from kompend.rag.embedding_pydantic import make_provider
@@ -88,12 +87,11 @@ def verify_topics(
     vectors: list[list[float] | None] = []
     dirty = False
     try:
-        for _stem, text, context in chunks:
-            embed_input = embed_text(text, context)
-            key = hashlib.sha256(embed_input.encode("utf-8")).hexdigest()[:16]
+        for _stem, text in chunks:
+            key = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
             vec = cache.get(key)
             if vec is None:
-                vec = provider.embed(embed_input)
+                vec = provider.embed(text)
                 cache[key] = vec
                 dirty = True
             vectors.append(vec)
@@ -108,7 +106,7 @@ def verify_topics(
     for topic, tvec in zip(topics, topic_vecs, strict=False):
         best_score = 0.0
         best_source = ""
-        for (stem, _text, _context), cvec in zip(chunks, vectors, strict=False):
+        for (stem, _text), cvec in zip(chunks, vectors, strict=False):
             if cvec is None:
                 continue
             score = cosine(tvec, cvec)
@@ -124,13 +122,13 @@ def verify_topics(
     return results
 
 
-def _load_leaf_chunks(base_dir: Path) -> list[tuple[str, str, str]]:
-    """Load ``(source_stem, text, contextual_context)`` for every leaf chunk.
+def _load_leaf_chunks(base_dir: Path) -> list[tuple[str, str]]:
+    """Load ``(source_stem, text)`` for every leaf chunk.
 
     Reads the ``chunk`` layer from the single ``.kompend/kompend.db`` store. A
     missing store or unreadable rows yield fewer chunks, never an error.
     """
-    chunks: list[tuple[str, str, str]] = []
+    chunks: list[tuple[str, str]] = []
     for value in CacheStore(base_dir).load_layer("chunk"):
         if not isinstance(value, dict):
             continue
@@ -149,8 +147,7 @@ def _load_leaf_chunks(base_dir: Path) -> list[tuple[str, str, str]]:
                 continue
             text = str(chunk.get(ChunkField.TEXT, "")).strip()
             if text:
-                context = str(node.get(ChunkNodeField.CONTEXTUAL_CONTEXT, ""))
-                chunks.append((stem, text, context))
+                chunks.append((stem, text))
     return chunks
 
 

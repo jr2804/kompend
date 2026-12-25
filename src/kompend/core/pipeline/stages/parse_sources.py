@@ -1,4 +1,4 @@
-"""One source through Tier 1: parse, normalise, split, chunk, enrich.
+"""One source through Tier 1: parse, normalise, split, chunk.
 
 :func:`_dispatch_single_source` is the unit the tier dispatches per file —
 watchdog registration wrapped around :func:`_process_single_source`, which
@@ -117,7 +117,7 @@ def _process_single_source(
 ) -> list[ChunkTree]:
     """Parse a single source file (cache-aware), split it, and chunk each document.
 
-    Records the attempt's outcome per stage (parse, split, chunk, enrich) in
+    Records the attempt's outcome per stage (parse, split, chunk) in
     *ledger*.
 
     When *splitting* is ``None`` (the default) the source is one document and
@@ -299,7 +299,7 @@ def _chunk_document(
     watch: StallWatchdog,
     identity: str,
 ) -> ChunkTree | None:
-    """Chunk (or load from cache) and enrich one document; ``None`` on a skip.
+    """Chunk (or load from cache) one document; ``None`` on a skip.
 
     For the unsplit source (``identity == ""``) this is the pre-split code path
     unchanged, including :func:`_try_load_chunk_cache` and the plain dependency
@@ -369,21 +369,6 @@ def _chunk_document(
         duration_ms=(time.perf_counter() - chunk_start) * 1000.0,
         sha=content_hash or None,
     )
-
-    # Heartbeat: chunking is done, enrichment may follow — same double beat on
-    # the unsplit path as before (see the chunk heartbeat above).
-    watch.beat(pipeline.rel_file(tag_source), stage=WatchStage.ENRICH)
-    if not identity:
-        watch.beat(pipeline.rel_file(tag_source), stage=WatchStage.ENRICH)
-    if pipeline.enricher is not None:
-        enrich_start = time.perf_counter()
-        tree = pipeline.enricher.enrich_tree(tree, document)
-        ledger.record(
-            source_label,
-            "enrich",
-            outcome=StageOutcome.OK,
-            duration_ms=(time.perf_counter() - enrich_start) * 1000.0,
-        )
 
     if content_hash:
         pipeline.state_store.record(pipeline.state, document.source_file.stem, Path(source_label), content_hash, tier=1)

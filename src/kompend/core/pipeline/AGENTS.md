@@ -38,7 +38,7 @@ persistence, and standalone ingestion.
 | `failure_bundle.py`           | `write_failure_bundle` — a failed/stalled parse's self-contained repro bundle under `VaultPaths.failure_bundles_dir` (`.kompend/tmp/failures/<sha16>/`): `meta.json`, `traceback.txt`, the parser's bytes, the run log, `repro.sh` |
 | `attachments.py`, `assets.py` | Attachment ingestion (`ingest_attachment`), asset store — item-path modules |
 | `export.py`                   | Tier-1 cache → markdown export (`export_source`, `render_document_markdown`); text elements pass through `core.text.pipes.escape_prose_pipes` (generation contract) |
-| (ledger wiring)               | `stages/parse.py`, `stages/parse_sources.py`, `ingest.py`, `attachments.py`, `stages/resolve.py` record every parse/chunk/enrich/attachment/dedup/caption attempt into the `StageLedger` (`core.reporting.ledger`); run correlation rides `current_run_id()`. The resolve stage's `_record_caption_row` writes one `resolve` row per figure, classified by `caption_outcome` (`resolution.vlm_enricher`) so `kompend explain` and the doctor histogram distinguish `vlm_filtered` / `vlm_relevance_skipped` / `vlm_skipped` / enriched. The success path also records `measure_parse_quality(...)` so `kompend status` can flag a suspicious parse |
+| (ledger wiring)               | `stages/parse.py`, `stages/parse_sources.py`, `ingest.py`, `attachments.py`, `stages/resolve.py` record every parse/chunk/attachment/dedup/caption attempt into the `StageLedger` (`core.reporting.ledger`); run correlation rides `current_run_id()`. The resolve stage's `_record_caption_row` writes one `resolve` row per figure, classified by `caption_outcome` (`resolution.vlm_enricher`) so `kompend explain` and the doctor histogram distinguish `vlm_filtered` / `vlm_relevance_skipped` / `vlm_skipped` / enriched. The success path also records `measure_parse_quality(...)` so `kompend status` can flag a suspicious parse |
 
 ## Rules
 
@@ -173,17 +173,9 @@ persistence, and standalone ingestion.
   of `parse_target_path` runs `restore_source_path` straight after parsing:
   documents and elements carry the original path, the sibling never reaches
   citations or the parse cache.
-- Contextual chunk enrichment is opt-in via `search.contextual.enabled`
-  (default false). When on, `build_pipeline` constructs a `ContextualEnricher`;
-  `stages/parse_sources.py` runs it after chunking and **before** the
-  chunk-cache write, so the cached tree carries `contextual_context`. The
-  chunk-cache key includes the gate state, so enabling it invalidates prior
-  un-enriched trees instead of embedding stale text. Gate off ⇒ cached output
-  is unchanged.
 - The resolve tier hands the caption prompt its surroundings: for every
-  image chunk it assembles the section (`chunk.heading_context`), the
-  neighbouring text of the same tree and the LLM-written
-  `contextual_context`, and passes them on in
+  image chunk it assembles the section (`chunk.heading_context`) and the
+  neighbouring text of the same tree, and passes them on in
   `chunk.metadata["vlm_context"]` (`MetadataField.VLM_CONTEXT`). The
   resolve cache key carries that context's hash and the identity of the
   caption templates (`vlm/caption.md.j2`, `vlm/context.md.j2`), so a

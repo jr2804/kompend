@@ -72,7 +72,6 @@ Each is a plug-in step configurable via `kompend.toml` under `[search]`:
 | **CRAG** | `search.crag.enabled` | `false` | LLM relevance grading, drop noise |
 | **Neural Re-ranker** | `search.reranker.enabled` | `false` | Cross-encoder post-fusion ranking |
 | **HyDE** | `search.hyde.enabled` | `false` | Hypothetical answer embeddings |
-| **Contextual Retrieval** | `search.contextual.enabled` | `false` | Situating context for chunk embeddings |
 
 All features default to **disabled**. Enable only what you need.
 See [RAG Pipeline](../concepts/rag-pipeline.md) for full documentation.

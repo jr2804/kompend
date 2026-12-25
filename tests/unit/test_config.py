@@ -1361,6 +1361,30 @@ class TestCompactionJudgeRemoved:
         assert "judge" in REMOVED_KEYS["compile.llm.compaction"]
 
 
+class TestContextualSearchRemoved:
+    """search.contextual was removed with the ContextualEnricher feature."""
+
+    def test_contextual_is_not_a_search_key(self) -> None:
+        assert "contextual" not in type(KompendConfig().search).model_fields
+
+    def test_contextual_is_registered_as_a_removed_key(self) -> None:
+        assert REMOVED_KEYS["search.contextual"] == ["enabled", "model"]
+
+    def test_old_contextual_section_is_stripped_with_warning(
+        self,
+        tmp_path: Any,
+        monkeypatch: Any,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        config_file = tmp_path / "kompend.toml"
+        config_file.write_text('[search]\ncontextual.enabled = true\ncontextual.model = "model-x"\n', encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        with caplog.at_level("WARNING"):
+            cfg = resolve_config()
+        assert not hasattr(cfg.kompend.search, "contextual")
+        assert any("search.contextual" in r.getMessage() for r in caplog.records)
+
+
 class TestSummaryTraversal:
     """knox-u84v.3: traversal-planning knobs under ``compile.budget``."""
 

@@ -7,10 +7,8 @@ from typing import Final
 
 from kompend.agents.base.context import default_trigger_fraction
 from kompend.agents.context import ContextContract, ContextGovernor, ContextShape, session_history_chars
-from kompend.agents.context_chunk import ContextChunkAgent, make_context_chunk_agent
 from kompend.agents.summarizer import SummarizerAgent, make_summarizer_agent
 from kompend.agents.traversal import TraversalPlan, decide_traversal_plan
-from kompend.chunking.contextual import ContextualEnricher
 from kompend.chunking.hierarchical import HierarchicalChunker
 from kompend.chunking.outline import OutlineNode
 from kompend.chunking.summarizer import (
@@ -312,7 +310,6 @@ def build_pipeline(
     resolver: BaseResolver | None = None
     base_compiler: BaseCompiler | None = None
     summarizer_agent: SummarizerAgent | None = None
-    enricher_agent: ContextChunkAgent | None = None
     chunker_context_window = None
     summary_cache: CacheStore | None = None
     planner: TraversalPlanner | None = None
@@ -408,14 +405,6 @@ def build_pipeline(
             )
             for index, fallback_model in enumerate(fallback_chain)
         ]
-        if config.search.contextual.enabled:
-            enricher_agent = make_context_chunk_agent(
-                model_string=model,
-                timeout=config.llm.request_ceiling_s,
-                skills=config.skills,
-                context_window=cw.max_input,
-                llm=config.llm,
-            )
         resolver = build_resolver_chain(config)
 
         if config.compiler == Compiler.WICER:
@@ -478,7 +467,6 @@ def build_pipeline(
             ledger_db_path=vault_db_path(config.paths.cache_dir),
             fallback_agents=fallback_agents,
         ),
-        enricher=ContextualEnricher(agent=enricher_agent) if enricher_agent is not None else None,
     )
 
 

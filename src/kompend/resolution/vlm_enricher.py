@@ -19,7 +19,7 @@ Two rules shape this module:
 - **A relevance verdict is not a caption.** When a decision model is
   configured, a cheap text-context classification runs before the caption
   call: the surroundings the caption would be written against (section,
-  neighbouring text, contextual summary) decide whether the figure is
+  neighbouring text) decide whether the figure is
   worth captioning — the image itself is never sent. A ``decorative``
   verdict skips the VLM call and is recorded under its own status name
   (``vlm_relevance_skipped``), distinct from the VLM's own SKIP. A failed
@@ -99,9 +99,8 @@ class VLMEnricher(BaseResolver):
     :class:`Chunk` into a :class:`ResolvedChunk` before enriching.
 
     The context the caption is written against comes from the resolve
-    stage, which owns the chunk tree: the section the figure sits in, the
-    neighbouring text, and — when the contextual enricher ran — the
-    LLM-written summary of the neighbourhood. It arrives as
+    stage, which owns the chunk tree: the section the figure sits in and
+    the neighbouring text. It arrives as
     ``chunk.metadata[MetadataField.VLM_CONTEXT]``.
     """
 
@@ -471,13 +470,11 @@ def _render_context(chunk: Chunk) -> str:
     parts = raw if isinstance(raw, dict) else {}
     section = str(parts.get("section") or chunk.heading_context or "")
     nearby = str(parts.get("nearby") or "")
-    document_context = str(parts.get("document_context") or "")
     visual_hints = str(parts.get("visual_hints") or "")
     return get_template_loader().render(
         _CONTEXT_TEMPLATE,
         section=section,
         nearby=nearby,
-        document_context=document_context,
         visual_hints=visual_hints,
     )
 

@@ -39,7 +39,7 @@ def test_latest_run_is_the_default_and_counts_runs(tmp_path: Path) -> None:
 def test_run_selects_that_run_and_names_the_slowest_stage(tmp_path: Path) -> None:
     report = build_explain_report(_seed(tmp_path), _SOURCE, run_id="r1")
     assert report is not None
-    assert [row["stage"] for row in report["rows"]] == ["parse", "chunk", "enrich"]
+    assert [row["stage"] for row in report["rows"]] == ["parse", "chunk", "resolve"]
     assert report["slowest_stage"] == "parse"
     assert report["stage_totals_ms"]["parse"] == pytest.approx(800.0)
     assert report["total_ms"] == pytest.approx(965.0)
@@ -58,7 +58,7 @@ def test_degradations_carry_reason_and_detail(tmp_path: Path) -> None:
     assert report is not None
     assert report["degradations"] == [
         {
-            "stage": "enrich",
+            "stage": "resolve",
             "attempt": 1,
             "reason_code": ReasonCode.JUDGE_DEGRADED.value,
             "detail": "clef 400 — fell back to the rule table",
@@ -132,7 +132,7 @@ def _seed(tmp_path: Path) -> Path:
         ledger.record(_SOURCE, "chunk", outcome=StageOutcome.OK, duration_ms=45.0, run_id="r1")
         ledger.record(
             _SOURCE,
-            "enrich",
+            "resolve",
             outcome=StageOutcome.DEGRADED,
             duration_ms=120.0,
             reason_code=ReasonCode.JUDGE_DEGRADED,

@@ -564,7 +564,7 @@ of failing the run.
 
 The figure gate is the third consumer: before a figure is captioned, the
 decision model judges from the surrounding text alone - section, neighbouring
-prose, and the figure's contextual summary; the image itself is never sent -
+prose; the image itself is never sent -
 what the figure is worth. It answers one of three verdicts:
 
 | Verdict | Captioned | Own corpus entry | Used for |

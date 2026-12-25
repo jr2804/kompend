@@ -50,7 +50,7 @@ only when every stored dependency still matches the caller's.
 
 - **Location**: `chunks` table of `.kompend/kompend.db`
 - **Key**: `make_cache_key(deps)` over the dependency block below
-- **Deps**: `{"source": <sha256 of the document>, "chunk_effective_max": "<n>", "contextual": "0|1", "chunker_rule": "<CHUNKER_RULE>"}`
+- **Deps**: `{"source": <sha256 of the document>, "chunk_effective_max": "<n>", "chunker_rule": "<CHUNKER_RULE>"}`
 - **Value**: `ChunkTree` (type-tagged JSON)
 - **Hooks**: `Pipeline._process_one()` in `pipeline.py`
 - **On hit**: skips `chunker.chunk()` entirely

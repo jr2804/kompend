@@ -26,7 +26,6 @@ class AgentName(StrEnum):
     EXTRACTION_REDUCE = "extraction_reduce"
     CAPTURE = "capture"
     CATEGORIZE = "categorize"
-    CONTEXT_CHUNK = "context_chunk"
     DECISION = "decision"
     ADAPTATION = "adaptation"
     REFINEMENT_GATE = "refinement_gate"
@@ -66,7 +65,6 @@ _MODULES: dict[AgentName, str] = {
     AgentName.EXTRACTION_REDUCE: "kompend.agents.extraction_reduce",
     AgentName.CAPTURE: "kompend.agents.capture",
     AgentName.CATEGORIZE: "kompend.agents.categorize",
-    AgentName.CONTEXT_CHUNK: "kompend.agents.context_chunk",
     AgentName.DECISION: "kompend.agents.decision",
     AgentName.ADAPTATION: "kompend.agents.decision",
     AgentName.REFINEMENT_GATE: "kompend.agents.decision",

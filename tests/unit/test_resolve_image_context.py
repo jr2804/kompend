@@ -1,7 +1,7 @@
 """What surrounds a figure must reach the caption prompt.
 
 A caption without the surrounding text is a guess: "a diagram" instead
-of "a diagram of the two-stage pipeline". These tests pin the three
+of "a diagram of the two-stage pipeline". These tests pin the two
 pieces the resolve stage assembles and the cache key that keeps a
 changed caption from being replayed.
 """
@@ -36,14 +36,13 @@ class _ContextSpyResolver(BaseResolver):
         return ResolvedChunk(chunk=chunk, entities=[{"name": "figure"}])
 
 
-def test_the_context_carries_the_section_the_neighbours_and_the_llm_summary() -> None:
+def test_the_context_carries_the_section_and_the_neighbours() -> None:
     tree = _tree(
         [
             _chunk("c0", "The pipeline has two stages.", ElementType.TEXT),
             _chunk("c1", "Figure 1", ElementType.IMAGE, heading="Architecture"),
             _chunk("c2", "The second stage runs the assembler.", ElementType.TEXT),
         ],
-        contextual="This chapter describes the two-stage pipeline.",
     )
 
     contexts = _collect_image_contexts([tree], max_chars=1200)
@@ -52,7 +51,6 @@ def test_the_context_carries_the_section_the_neighbours_and_the_llm_summary() ->
     assert context["section"] == "Architecture"
     assert "The pipeline has two stages." in context["nearby"]
     assert "The second stage runs the assembler." in context["nearby"]
-    assert context["document_context"] == "This chapter describes the two-stage pipeline."
 
 
 def test_the_neighbouring_text_stays_inside_the_budget() -> None:
@@ -188,7 +186,7 @@ def test_a_changed_surrounding_invalidates_the_caption(tmp_path: Path) -> None:
     assert resolver.calls.count("c1") == 2
 
 
-def _tree(chunks: list[Chunk], *, contextual: str = "") -> ChunkTree:
+def _tree(chunks: list[Chunk]) -> ChunkTree:
     root = ChunkNode(id="root", children_ids=[f"n{i}" for i in range(len(chunks))])
     nodes: dict[str, ChunkNode] = {"root": root}
     for index, chunk in enumerate(chunks):
@@ -196,7 +194,6 @@ def _tree(chunks: list[Chunk], *, contextual: str = "") -> ChunkTree:
             id=f"n{index}",
             parent_id="root",
             chunk=chunk,
-            contextual_context=contextual,
         )
     return ChunkTree(root_id="root", nodes=nodes)
 

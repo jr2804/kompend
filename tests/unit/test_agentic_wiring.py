@@ -1,8 +1,8 @@
 """Tests for restored agentic agent wiring (0iv2.5 / .6 / .10).
 
 Regression guard for commit ``d443c583``, which dropped the
-``make_agentic_*`` factory shims for the summarizer, context-chunk, and
-query agents. Each agent survived with class + tools + prompt, but with no
+``make_agentic_*`` factory shims for the summarizer and query agents. Each
+agent survived with class + tools + prompt, but with no
 factory and no construction site — the same double bug distill had. The
 system prompts still instruct the model to call tools, so each factory must
 register exactly the tools its prompt declares.
@@ -10,10 +10,8 @@ register exactly the tools its prompt declares.
 
 from __future__ import annotations
 
-import asyncio
 import math
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Protocol, cast
 
 import pytest
@@ -22,15 +20,12 @@ from pydantic_ai_harness.memory import MemoryStore
 
 from kompend.agents.base.context import default_trigger_fraction
 from kompend.agents.context import ContextContract, ContextShape, session_history_chars
-from kompend.agents.context_chunk import ContextChunkAgent, make_context_chunk_agent
 from kompend.agents.distill import make_distill_agent
 from kompend.agents.generation import make_agentic_generation_agent
 from kompend.agents.query import make_query_agent
 from kompend.agents.remediate import make_remediation_agent
 from kompend.agents.summarizer import DirectSummarizerAgent, SummarizerAgent, make_summarizer_agent
 from kompend.agents.types import (
-    ContextChunk,
-    ContextChunkDeps,
     DistillAgentDeps,
     DistillGroup,
     QueryAgentDeps,
@@ -43,14 +38,11 @@ from kompend.agents.types import (
 )
 from kompend.agents.vault_memory import DirectoryMemoryStore
 from kompend.agents.verification import make_verification_agent
-from kompend.chunking.contextual import ContextualEnricher
 from kompend.compilation.concept_broker import ConceptBroker
-from kompend.compilation.context_chunk_tools import next_chunk
 from kompend.compilation.query_tools import read_page, search_wiki
 from kompend.compilation.two_phase import TwoPhaseCompiler
 from kompend.compilation.wicer import WiCERCompiler
-from kompend.core.config._configs import BudgetConfig, LlmMemoryStore, SearchConfig, SearchContextualConfig
-from kompend.core.models import Chunk, ChunkNode, ChunkTree, DocumentElement, ElementType, ParsedDocument
+from kompend.core.config._configs import BudgetConfig, LlmMemoryStore
 from kompend.core.pipeline.config import Compiler, EmbeddingConfig, LLMConfig, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
 from kompend.lint.gap_broker import GapBroker
@@ -96,11 +88,6 @@ class _FakeRetriever:
 @dataclass
 class _Ctx:
     deps: QueryAgentDeps
-
-
-@dataclass
-class _ChunkCtx:
-    deps: ContextChunkDeps
 
 
 class _MemoryCapability(Protocol):
@@ -441,17 +428,6 @@ class TestDistillAgentUsageLimits:
         assert limits.request_limit == math.ceil((1 * 5 + 2 + self._DEFAULT_RETRY_ALLOWANCE) * 1.1)  # 13
 
 
-class TestContextChunkAgentWiring:
-    def test_factory_registers_prompt_declared_tools(self) -> None:
-        agent = make_context_chunk_agent(model_string="ollama/gpt-oss:20b")
-        built = agent._build_agent()
-        assert sorted(built._function_toolset.tools.keys()) == ["next_chunk", "situate_chunk"]
-
-    def test_factory_injects_harness_capabilities(self) -> None:
-        agent = make_context_chunk_agent(model_string="ollama/gpt-oss:20b", context_window=8192)
-        assert agent.extra_capabilities
-
-
 class TestQueryAgentWiring:
     def test_factory_registers_session_tools_with_a_surface(self) -> None:
         agent = make_query_agent(model_string="ollama/gpt-oss:20b", retriever=_FakeRetriever(pages={}))
@@ -485,62 +461,6 @@ class TestQueryToolsReturnRealContent:
         assert "Page not found" in await read_page(_ctx(deps), "missing")
 
 
-class TestContextualEnricherAgenticPath:
-    def test_agentic_agent_drives_enrich_tree(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        agent = make_context_chunk_agent(model_string="ollama/gpt-oss:20b")
-        seen: dict[str, bool] = {}
-
-        def fake_run(deps: ContextChunkDeps, **_: object) -> str:
-            seen["ran"] = True
-            for chunk in deps.chunks:
-                deps.results[chunk["id"]] = f"ctx:{chunk['id']}"
-            return ""
-
-        monkeypatch.setattr(agent, "run", fake_run)
-        tree = _make_tree(_make_leaf("a"), _make_leaf("b"))
-        enriched = ContextualEnricher(agent=agent).enrich_tree(tree, _make_doc())
-
-        assert seen.get("ran")
-        contexts = {n.id for n in enriched.nodes.values() if n.contextual_context}
-        assert contexts == {"a", "b"}, "agentic path must set contextual_context on each leaf"
-
-    def test_no_agent_skips(self) -> None:
-        tree = _make_tree(_make_leaf("a"))
-        assert ContextualEnricher(agent=None).enrich_tree(tree, _make_doc()) is tree
-
-
-class TestContextChunkHeadingContract:
-    """The payload carries the heading *path*, never a pre-joined string.
-
-    ``next_chunk`` joins the parts itself; a joined string here made it join
-    characters, so the agent saw "S e c t i o n" instead of "Section A".
-    """
-
-    def test_payload_carries_the_heading_path_as_a_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        agent = make_context_chunk_agent(model_string="ollama/gpt-oss:20b")
-        captured: list[ContextChunk] = []
-
-        def fake_run(deps: ContextChunkDeps, **_: object) -> str:
-            captured.extend(deps.chunks)
-            return ""
-
-        monkeypatch.setattr(agent, "run", fake_run)
-        ContextualEnricher(agent=agent).enrich_tree(_make_tree(_make_leaf("a")), _make_doc())
-
-        assert captured[0]["heading_chain"] == ["Section A"]
-
-    def test_next_chunk_renders_the_heading_path(self) -> None:
-        deps = ContextChunkDeps(
-            doc_title="Doc",
-            doc_summary="Summary",
-            chunks=[ContextChunk(id=7, heading_chain=["Chapter 1", "Section 1.1"], text="body")],
-        )
-
-        out = asyncio.run(next_chunk(cast("RunContext[ContextChunkDeps]", _ChunkCtx(deps))))
-
-        assert "heading=Chapter 1 > Section 1.1" in out
-
-
 class TestOtherAgenticSessionLimits:
     """Regression: every multi-turn session must budget its own work.
 
@@ -560,14 +480,6 @@ class TestOtherAgenticSessionLimits:
         limits = agent._usage_limits_for(VerificationDeps(claims=claims))  # noqa: SLF001
         assert limits is not None
         assert limits.request_limit == math.ceil((20 * 3 + 2 + self._RETRIES) * 1.1)  # 73
-
-    def test_context_chunk_budget_scales_with_chunks(self) -> None:
-        agent = make_context_chunk_agent("ollama/gpt-oss:20b")
-        chunks = [ContextChunk(id=i, heading_chain=[], text="t") for i in range(10)]
-        deps = ContextChunkDeps(doc_title="Doc", doc_summary="Summary", chunks=chunks)
-        limits = agent._usage_limits_for(deps)  # noqa: SLF001
-        assert limits is not None
-        assert limits.request_limit == math.ceil((10 * 2 + 2 + self._RETRIES) * 1.1)  # 29
 
     def test_remediation_budget_follows_the_remaining_queue(self) -> None:
         agent = make_remediation_agent(model_string="ollama/gpt-oss:20b")
@@ -595,66 +507,5 @@ class TestOtherAgenticSessionLimits:
         assert agent._usage_limits_for(ToolGenerationDeps(source_id="seg_0")) is None  # noqa: SLF001
 
 
-def test_build_pipeline_enricher_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """TASK-20: `search.contextual.enabled` defaults false → no enricher, and
-    today's chunk-cache output is unchanged.
-    """
-    monkeypatch.setattr(
-        "kompend.core.pipeline.stages.factory.discover_context_window",
-        lambda *a, **k: ContextWindow(max_input=8192, max_output=2048, source=ContextSource.FALLBACK),
-    )
-    config = PipelineConfig(
-        source_dir=make_tmp_vault(),
-        output_dir=make_tmp_vault(),
-        llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm"),
-        embedding=EmbeddingConfig(model="hash"),
-        compiler=Compiler.GRAPH,
-    )
-    assert build_pipeline(config).enricher is None
-
-
-def test_build_pipeline_enricher_wired_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """TASK-20: enabling the gate constructs a ContextualEnricher with an agent."""
-    monkeypatch.setattr(
-        "kompend.core.pipeline.stages.factory.discover_context_window",
-        lambda *a, **k: ContextWindow(max_input=8192, max_output=2048, source=ContextSource.FALLBACK),
-    )
-    config = PipelineConfig(
-        source_dir=make_tmp_vault(),
-        output_dir=make_tmp_vault(),
-        llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm"),
-        embedding=EmbeddingConfig(model="hash"),
-        compiler=Compiler.GRAPH,
-        search=SearchConfig(contextual=SearchContextualConfig(enabled=True)),
-    )
-    pipeline = build_pipeline(config)
-    assert pipeline.enricher is not None
-    assert isinstance(pipeline.enricher._agent, ContextChunkAgent)  # noqa: SLF001
-
-
 def _ctx(deps: QueryAgentDeps) -> RunContext[QueryAgentDeps]:
     return cast("RunContext[QueryAgentDeps]", _Ctx(deps))
-
-
-def _make_leaf(node_id: str) -> ChunkNode:
-    return ChunkNode(
-        id=node_id,
-        heading_chain=("Section A",),
-        chunk=Chunk(id=node_id, text="some text", element_types=[], source_elements=[0]),
-    )
-
-
-def _make_tree(*leaves: ChunkNode) -> ChunkTree:
-    root = ChunkNode(id="root", children_ids=[leaf.id for leaf in leaves])
-    nodes: dict[str, ChunkNode] = {"root": root}
-    for leaf in leaves:
-        nodes[leaf.id] = leaf
-    return ChunkTree(root_id="root", nodes=nodes)
-
-
-def _make_doc() -> ParsedDocument:
-    return ParsedDocument(
-        source_file=Path("doc.md"),
-        title="Doc",
-        elements=[DocumentElement(type=ElementType.HEADING, content="Introduction")],
-    )

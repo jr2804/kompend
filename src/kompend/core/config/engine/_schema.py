@@ -86,6 +86,9 @@ REMOVED_KEYS: dict[str, list[str]] = {  # nocheck: str-registry — frozen list 
     # session is unified, so the gate and its knobs are gone.
     "search.agentic": ["enabled", "model", "max_sub_questions"],
     "search.synthesis": ["tokens"],
+    # Contextual chunk enrichment was removed: its embeddings consumers were
+    # retired and the per-chunk LLM pass dominated compile time.
+    "search.contextual": ["enabled", "model"],
     "compile.llm": ["role_models", "fallback_max_retries"],
     # `compile.mode` selected a pipeline mode, but the tier flags
     # (`start_at_tier` / `stop_at_tier`) cover the same ground and are the

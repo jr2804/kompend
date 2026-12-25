@@ -121,7 +121,7 @@ class PipelineConfig:
     #: whose key does not cover these fields.
     parser_options: ParserOptions = field(default_factory=ParserOptions)
     source_tags: list[str] = field(default_factory=list)  # CLI-provided source tags
-    search: SearchConfig = field(default_factory=SearchConfig)  # search config (contextual enrichment gate lives here)
+    search: SearchConfig = field(default_factory=SearchConfig)  # search config
     splitting: SplittingConfig = field(default_factory=SplittingConfig)  # multi-document packet splitting (opt-in; disabled → no splitter built)
     attachments_ingest_adopted: bool = True  # attachments.ingest_adopted: whether auto-adopted files become ingestible
     attachments_mode: AttachmentMode = AttachmentMode.INDEX_ONLY  # attachments.mode: how far attachments travel (off / index-only / full-ingest)

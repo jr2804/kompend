@@ -70,7 +70,7 @@ distillation read and write.
 
 ## The task inventory
 
-The 38 registered specs map onto the pipeline phases. Most tasks exist in
+The 35 registered specs map onto the pipeline phases. Most tasks exist in
 two **execution shapes**: a *single-request* spec — one call, the context
 assembled up front — and a *session* spec (the agentic variant) that runs as
 a harness loop with tools, memory and step persistence. They are different
@@ -80,7 +80,6 @@ pipeline shapes, not quality dials; see
 | Phase | Tasks | Session shape |
 |---|---|---|
 | Capture & organize | `capture`, `categorize` | — |
-| Chunking | `context_chunk` (unified: session with tools) | - |
 | Extraction & references | `extraction`, `extraction_reduce`, `reference_extraction`, `reference_resolver` | — |
 | Generation & output | `agentic_generation`, `write` (unified: session with tools), `wiki_index`, `agentic_overview` | - |
 | Refinement | `wicer_probe`, `wicer_evaluate`, `wicer_diagnose` (targeted refinement loop) | — |
@@ -98,7 +97,7 @@ flowchart LR
     classDef serve fill:#f3e5f5,stroke:#6a1b9a,stroke-width:2px,color:#1B1B1B
 
     subgraph INGEST["Capture & chunking"]
-        C1["capture · categorize<br/>context_chunk"]
+        C1["capture · categorize"]
     end
     subgraph COMPILE["Compilation"]
         E1["extraction · extraction_reduce<br/>reference_extraction · reference_resolver"]
@@ -131,7 +130,7 @@ one request answers from it — while the session fetches its own context
 through tools, trading more requests for questions retrieval alone cannot
 answer.
 
-Query, write, remediation, summariser, distiller and context chunking no
+Query, write, remediation, summariser, distiller no
 longer offer the choice: each is consolidated onto one session shape.
 Query still assembles the first-turn context from the retrieval stack,
 write and remediation travel their payloads in the deps, and the model

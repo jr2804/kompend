@@ -141,10 +141,6 @@ reranker.top_k = 20
 # HyDE
 hyde.enabled = false
 
-# Contextual Retrieval (chunk enrichment during T2)
-contextual.enabled = false
-contextual.model = ""
-
 # Agentic synthesis (multi-turn tool loop; default: one-shot)
 agentic.enabled = false
 agentic.model = ""
@@ -163,5 +159,3 @@ agentic.max_sub_questions = 5
 | `KOMP_SEARCH_RERANKER_MODEL` | `search.reranker.model` | Cross-encoder model name |
 | `KOMP_SEARCH_RERANKER_TOP_K` | `search.reranker.top_k` | Candidates to re-rank |
 | `KOMP_SEARCH_HYDE_ENABLED` | `search.hyde.enabled` | Enable HyDE |
-| `KOMP_SEARCH_CONTEXTUAL_ENABLED` | `search.contextual.enabled` | Enable contextual retrieval |
-| `KOMP_SEARCH_CONTEXTUAL_MODEL` | `search.contextual.model` | LLM model for context generation |

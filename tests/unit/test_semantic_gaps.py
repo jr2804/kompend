@@ -5,10 +5,7 @@ Covers ``_load_vector_cache`` / ``_save_vector_cache`` in
 The cache must be keyed by embedding model, so a model change is a full
 miss (stale cross-dimension vectors must never be compared).
 
-Also covers the contextual-context consumer: a chunk's
-``contextual_context`` is prepended to the embedded text (shared helper
-``kompend.core.text.embedding_text.embed_text``), and the cache key hashes
-that *composed* text so enriched and un-enriched vectors never collide.
+The cache key hashes the raw chunk text.
 """
 
 from __future__ import annotations
@@ -20,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from kompend.core.cache import CacheStore
-from kompend.core.text.embedding_text import embed_text
 from kompend.lint import semantic_gaps
 from kompend.lint.semantic_gaps import _load_vector_cache, _save_vector_cache
 from kompend.rag.embedding_base import EmbeddingProvider
@@ -92,44 +88,28 @@ class _RecordingProvider(EmbeddingProvider):
         return [float(len(text)), float(sum(map(ord, text)) % 97), 1.0]
 
 
-class TestGapCacheKeyIncludesContext:
-    def test_enriched_chunk_hashes_the_composed_text(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+class TestGapCacheKeyUsesRawChunkText:
+    def test_chunk_vector_cache_key_hashes_the_raw_text(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         provider = _RecordingProvider()
         monkeypatch.setattr(semantic_gaps, "make_provider", lambda _model: provider)
 
-        _write_chunk_cache(tmp_path, text="chunk body", context="situating context")
+        _write_chunk_cache(tmp_path, text="chunk body")
         semantic_gaps.verify_topics(["topic"], tmp_path, "model-x")
 
-        expected_key = hashlib.sha256(embed_text("chunk body", "situating context").encode("utf-8")).hexdigest()[:16]
-        raw_key = hashlib.sha256(b"chunk body").hexdigest()[:16]
-        vectors = _gap_vectors(tmp_path)
-        assert expected_key in vectors
-        assert raw_key not in vectors
-
-    def test_enriched_and_unenriched_keys_differ(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        provider = _RecordingProvider()
-        monkeypatch.setattr(semantic_gaps, "make_provider", lambda _model: provider)
-
-        enriched_dir = tmp_path / "enriched"
-        _write_chunk_cache(enriched_dir, text="chunk body", context="ctx")
-        semantic_gaps.verify_topics(["topic"], enriched_dir, "model-x")
-
-        plain_dir = tmp_path / "plain"
-        _write_chunk_cache(plain_dir, text="chunk body", context="")
-        semantic_gaps.verify_topics(["topic"], plain_dir, "model-x")
-
-        assert set(_gap_vectors(enriched_dir)) != set(_gap_vectors(plain_dir))
+        expected_key = hashlib.sha256(b"chunk body").hexdigest()[:16]
+        assert expected_key in _gap_vectors(tmp_path)
+        assert "chunk body" in provider.calls
 
 
 def _cache_file(tmp_path: Path) -> Path:
     return tmp_path / "gap_chunk_vectors.json"
 
 
-def _write_chunk_cache(base_dir: Path, *, text: str, context: str) -> None:
+def _write_chunk_cache(base_dir: Path, *, text: str) -> None:
     """Store a one-node chunk tree in the ``chunk`` layer of the vault store."""
     tree: CacheValue = {
         "source_file": "doc.md",
-        "nodes": {"n1": {"chunk": {"text": text}, "contextual_context": context}},
+        "nodes": {"n1": {"chunk": {"text": text}}},
     }
     CacheStore(base_dir).set("chunk", {"source": "doc.md"}, tree)
 

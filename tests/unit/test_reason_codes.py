@@ -57,11 +57,9 @@ class _StubRuntime:
             force=False,
             privacy_filter=False,
             output=SimpleNamespace(rumdl_config=None, flavor=None),
-            search=SimpleNamespace(contextual=SimpleNamespace(enabled=False)),
         )
         self.parser = parser
         self.chunker = None
-        self.enricher = None
         self.state = MagicMock()
         self.cache_store = MagicMock()
 

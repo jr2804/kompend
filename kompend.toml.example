@@ -1053,11 +1053,6 @@ context_manager = "default"  # aggressive, sliding; or false to disable
 # a hypothetical answer first, then use its embedding for retrieval.
 # hyde.enabled = false
 
-# Contextual Retrieval: during T2 chunking, prepend situating context
-# to each chunk before embedding. Improves both compilation and query.
-# contextual.enabled = false
-# contextual.model = ""
-
 # Agentic query (opt-in): the query agent searches the wiki itself via
 # search_wiki/read_page tools instead of retrieve-then-synthesize.
 # agentic.enabled = false

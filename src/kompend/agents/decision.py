@@ -143,7 +143,7 @@ class FigureRelevanceDeps:
 
     Attributes:
         context: What surrounds the figure — the same rendering the caption
-            prompt gets (section, neighbouring text, contextual summary).
+            prompt gets (section and neighbouring text).
             The figure image itself is never sent; the judgement is made
             from the surrounding text alone.
         source_id: Log/provenance label.

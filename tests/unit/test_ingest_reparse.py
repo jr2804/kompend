@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-from kompend.chunking.hierarchical import HierarchicalChunker
+from kompend.chunking.hierarchical import CHUNKER_RULE, HierarchicalChunker
 from kompend.core.cache.store import CacheStore
 from kompend.core.models import ChunkTree, DocumentElement, ElementType, MetadataField, ParsedDocument
 from kompend.core.paths import CACHE_DIR
@@ -94,19 +94,10 @@ class _IngestParser(DocumentParser):
         return self._fingerprint_value
 
 
-class _StubEnricher:
-    """Sets a contextual paragraph on every leaf, like the real agent path."""
-
-    def enrich_tree(self, tree: ChunkTree, doc: ParsedDocument) -> ChunkTree:  # noqa: ARG002
-        for leaf in tree.leaves():
-            leaf.contextual_context = f"context for {leaf.id}"
-        return tree
-
-
 class _StubRuntime:
-    """Minimal PipelineRuntime for the chunk+enrich+cache path."""
+    """Minimal PipelineRuntime for the chunk+cache path."""
 
-    def __init__(self, base: Path, *, enricher: object | None, parser: object | None = None) -> None:
+    def __init__(self, base: Path, *, parser: object | None = None) -> None:
         self.base_directory = base
         self.config = SimpleNamespace(
             no_cache=False,
@@ -114,13 +105,11 @@ class _StubRuntime:
             force=False,
             privacy_filter=False,
             output=SimpleNamespace(rumdl_config=None, flavor=None),
-            search=SimpleNamespace(contextual=SimpleNamespace(enabled=enricher is not None)),
         )
         # The parser decides whether a cached parse is current: without one the
         # identity is empty, and an empty identity never counts as current.
         self.parser = parser
         self.chunker = HierarchicalChunker(max_tokens=512)
-        self.enricher = enricher
         self.state = TierState()
         self.cache_store = CacheStore(base / ".kompend" / "cache", base)
         self.state_store = TierStateStore(base / ".kompend" / "compile_state.json", base)
@@ -321,69 +310,31 @@ def test_attachments_untouched_by_reingest(tmp_path: Path) -> None:
     assert manifest.read_text(encoding="utf-8") == before
 
 
-def test_chunk_cache_deps_gate_off_matches_default() -> None:
-    """Default (gate off) chunk-cache identity is byte-identical to today."""
-    deps = _chunk_cache_deps(_runtime_for_chunk_deps(contextual=False, enricher=None), "abc")
-    assert deps["contextual"] == "0"
-    assert "parser" not in deps
+def test_chunk_cache_deps_drop_the_contextual_gate() -> None:
+    """The chunk-cache identity is source, chunk size and chunker rule only."""
+    runtime = SimpleNamespace(chunker=SimpleNamespace(_effective_max=512))
+    deps = _chunk_cache_deps(cast("PipelineRuntime", runtime), "abc")
+    assert deps == {
+        "source": "abc",
+        "chunk_effective_max": "512",
+        "chunker_rule": CHUNKER_RULE,
+    }
 
 
-def test_chunk_cache_deps_gate_on_invalidates() -> None:
-    """Enabling the contextual gate changes the chunk-cache key."""
-    off = _chunk_cache_deps(_runtime_for_chunk_deps(contextual=False, enricher=None), "abc")
-    on = _chunk_cache_deps(_runtime_for_chunk_deps(contextual=True, enricher=object()), "abc")
-    assert off != on
-    assert on["contextual"] == "1"
-
-
-def _runtime_for_chunk_deps(*, contextual: bool, enricher: object | None) -> Any:
-    """Minimal stand-in exposing only what ``_chunk_cache_deps`` reads."""
-    config = SimpleNamespace(search=SimpleNamespace(contextual=SimpleNamespace(enabled=contextual)))
-    return SimpleNamespace(
-        chunker=SimpleNamespace(_effective_max=512),
-        parser=_parser_of("chain-A"),
-        config=config,
-        enricher=enricher,
-    )
-
-
-def test_enriched_tree_is_what_gets_cached(tmp_path: Path) -> None:
-    """TASK-20: enrichment runs after chunking and BEFORE the chunk-cache write,
-    so the cached tree (and therefore the embeddings) carry the context.
-    """
+def test_chunk_cache_stores_the_plain_tree(tmp_path: Path) -> None:
     base = _seed_vault(tmp_path)
     source_file = Path("sources/note.md")
     content_hash = hashlib.sha256((base / "sources" / "note.md").read_bytes()).hexdigest()
     _seed_parse_cache(base, source_file, content_hash)
 
-    runtime = _StubRuntime(base, enricher=_StubEnricher(), parser=_parser_of("chain-A"))
+    runtime = _StubRuntime(base, parser=_parser_of("chain-A"))
     trees = _process_single_source(cast("PipelineRuntime", runtime), base / "sources" / "note.md", {}, HeavyParseGuard(), _open_ledger(base), "chain-A")
 
     assert len(trees) == 1
     cached = runtime.cache_store.get_dict("chunk", _chunk_cache_deps(cast("PipelineRuntime", runtime), content_hash))
     assert cached is not None
     nodes = as_obj(as_obj(cached)["nodes"])
-    contexts = [node["contextual_context"] for node in nodes.values()]
-    assert any(contexts), "cached tree must carry contextual_context"
-
-
-def test_gate_off_cached_tree_has_no_context(tmp_path: Path) -> None:
-    """Default-transparent: with the gate off, cached nodes carry no context
-    (byte-identical to today's output).
-    """
-    base = _seed_vault(tmp_path)
-    source_file = Path("sources/note.md")
-    content_hash = hashlib.sha256((base / "sources" / "note.md").read_bytes()).hexdigest()
-    _seed_parse_cache(base, source_file, content_hash)
-
-    runtime = _StubRuntime(base, enricher=None, parser=_parser_of("chain-A"))
-    trees = _process_single_source(cast("PipelineRuntime", runtime), base / "sources" / "note.md", {}, HeavyParseGuard(), _open_ledger(base), "chain-A")
-
-    assert len(trees) == 1
-    cached = runtime.cache_store.get_dict("chunk", _chunk_cache_deps(cast("PipelineRuntime", runtime), content_hash))
-    assert cached is not None
-    nodes = as_obj(as_obj(cached)["nodes"])
-    assert all(node["contextual_context"] == "" for node in nodes.values())
+    assert all("contextual_context" not in node for node in nodes.values())
 
 
 def _parser_of(name: str) -> DocumentParser:
@@ -398,7 +349,7 @@ def test_reparse_bypasses_the_parse_cache(tmp_path: Path) -> None:
     _seed_parse_cache(base, source_file, content_hash)
 
     parser = _IngestParser("chain-A")
-    runtime = _StubRuntime(base, enricher=None)
+    runtime = _StubRuntime(base)
     runtime.parser = parser
     runtime.config.reparse = True
 

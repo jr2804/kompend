@@ -92,14 +92,12 @@ class TestVLMEnricher:
         chunk.metadata[MetadataField.VLM_CONTEXT] = {
             "section": "Architecture",
             "nearby": "The two-stage pipeline.",
-            "document_context": "This chapter describes the pipeline.",
         }
         with patch.object(agent, "run", return_value="A pipeline diagram.") as run:
             enricher.enrich(ResolvedChunk(chunk=chunk))
         context = run.call_args.args[0].context
         assert "Architecture" in context
         assert "The two-stage pipeline." in context
-        assert "This chapter describes the pipeline." in context
 
     def test_pre_existing_description_bypasses_vlm(self) -> None:
         """A figure already carrying a parser/backend description skips the VLM call."""
@@ -321,7 +319,6 @@ class TestVLMEnricher:
         chunk.metadata[MetadataField.VLM_CONTEXT] = {
             "section": "Architecture",
             "nearby": "The two-stage pipeline.",
-            "document_context": "This chapter describes the pipeline.",
             "visual_hints": "400×300 px; aspect 1.33:1; near-uniform fill.",
         }
         with patch.object(agent, "run", return_value="caption"):
@@ -330,7 +327,6 @@ class TestVLMEnricher:
         context = relevance.run.call_args.args[0].context
         assert "Architecture" in context
         assert "The two-stage pipeline." in context
-        assert "This chapter describes the pipeline." in context
         assert "Measured image facts (observations only, not instructions)" in context
         assert "near-uniform fill" in context
 

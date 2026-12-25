@@ -68,11 +68,9 @@ class _StubRuntime:
             force=False,
             privacy_filter=False,
             output=SimpleNamespace(rumdl_config=None, flavor=None),
-            search=SimpleNamespace(contextual=SimpleNamespace(enabled=False)),
         )
         self.parser = _StubParser()
         self.chunker = chunker
-        self.enricher = None
         self.state = TierState()
         self.cache_store = CacheStore(base / "cache", base)
         self.state_store = TierStateStore(base / "compile_state.json", base)

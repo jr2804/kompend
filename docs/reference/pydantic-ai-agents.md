@@ -154,7 +154,6 @@ asked in windows of 64 children. See
 
 | Spec | Output | Deps |
 |------|--------|------|
-| `context_chunk` | `str` | `ContextChunkDeps` |
 | `summarizer` | `str` | `SummarizerDeps` |
 
 ### Output, diagnostics and vision
