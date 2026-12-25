@@ -61,6 +61,19 @@ ExtendedModelCheck = Annotated[
     ),
 ]
 
+ReasoningSweep = Annotated[
+    bool,
+    Parameter(
+        name="--reasoning-sweep",
+        help=(
+            "Sweep reasoning effort levels (none/low/medium) across extraction, page writing and tool-loop "
+            "probes to compare tokens, latency and validity per stage. Time-boxed; makes several model calls."
+        ),
+        negative="",
+    ),
+]
+
+
 LintLlm = Annotated[
     bool,
     Parameter(

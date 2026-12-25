@@ -301,3 +301,44 @@ def queued() -> list[object]:
 def fake_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_capabilities, "Agent", _FakeAgent)
     monkeypatch.setattr(_capabilities, "build_model", lambda name: None)
+
+
+class TestReasoningSweep:
+    def test_sweep_reports_each_effort_and_stage(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _ext(model: str, effort: str, **kwargs: object) -> _capabilities.CapabilityProbe:
+            return _capabilities.CapabilityProbe(f"reasoning-{effort}-extraction", True, f"effort={effort}: ok")
+
+        def _gen(model: str, effort: str, **kwargs: object) -> _capabilities.CapabilityProbe:
+            return _capabilities.CapabilityProbe(f"reasoning-{effort}-generation", True, f"effort={effort}: ok")
+
+        def _tool(model: str, **kwargs: object) -> _capabilities.CapabilityProbe:
+            return _capabilities.CapabilityProbe("workload-tool-loop", True, "chained")
+
+        monkeypatch.setattr(_capabilities, "_reasoning_extraction_probe", _ext)
+        monkeypatch.setattr(_capabilities, "_reasoning_generation_probe", _gen)
+        monkeypatch.setattr(_capabilities, "probe_tool_loop", _tool)
+        probes = _capabilities.probe_reasoning_sweep(_MODEL, efforts=("none", "low"))
+        names = [p.name for p in probes]
+        assert names == [
+            "reasoning-none-extraction",
+            "reasoning-none-generation",
+            "reasoning-none-tool-loop",
+            "reasoning-low-extraction",
+            "reasoning-low-generation",
+            "reasoning-low-tool-loop",
+        ]
+        assert all(p.ok for p in probes)
+
+    def test_probe_detail_includes_usage_tokens(self) -> None:
+        usage = SimpleNamespace(
+            input_tokens=120,
+            output_tokens=30,
+            output_reasoning_tokens=7,
+            cache_read_tokens=50,
+            cache_write_tokens=10,
+        )
+        detail = _capabilities._reasoning_probe_detail(usage, 2.5)
+        assert "in=120" in detail
+        assert "out=30" in detail
+        assert "reasoning=7" in detail
+        assert "cache_read=50" in detail

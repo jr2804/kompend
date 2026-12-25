@@ -19,6 +19,7 @@ from kompend.diagnostics.capabilities import (
     probe_compact_format,
     probe_native_structured_output,
     probe_prompted_structured_output,
+    probe_reasoning_sweep,
     probe_tool_use,
     probe_vision,
     probe_workload,
@@ -204,6 +205,17 @@ def check_extended_model_check(model: str | None, label: str, *, reasoning_effor
     for probe in probe_workload(model, reasoning_effort=reasoning_effort):
         results.append(CheckResult(f"{probe.name}-{label}", probe.ok, f"{probe.detail} (model={model})", warning=probe.skipped))
     return results
+
+
+def check_reasoning_sweep(model: str | None, label: str, *, efforts: tuple[str, ...] | None = None) -> list[CheckResult]:
+    """Per-effort reasoning sweep (opt-in, time-boxed) across representative stages."""
+    name = f"reasoning-sweep-{label}"
+    if not model:
+        return [CheckResult(name, True, f"No {label} model configured - skipped")]
+    return [
+        CheckResult(f"{probe.name}-{label}", probe.ok, f"{probe.detail} (model={model})", warning=probe.skipped)
+        for probe in probe_reasoning_sweep(model, efforts=efforts)
+    ]
 
 
 def check_context_window(

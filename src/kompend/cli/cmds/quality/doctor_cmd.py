@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from kompend.cli.args import ExtendedModelCheck, JsonOutput, Verbose, WikiDir
+from kompend.cli.args import ExtendedModelCheck, JsonOutput, ReasoningSweep, Verbose, WikiDir
 from kompend.cli.cmds.quality.doctor import DoctorRenderer, print_doctor_results
 from kompend.cli.context import current_run_context
 from kompend.cli.settings import (
@@ -30,6 +30,7 @@ def doctor_cmd(
     verbose: Verbose = False,
     json_output: JsonOutput = False,
     extended_model_check: ExtendedModelCheck = False,
+    reasoning_sweep: ReasoningSweep = False,
 ) -> None:
     """Validate configuration and connectivity for a wiki.
 
@@ -67,6 +68,7 @@ def doctor_cmd(
         config=cfg,
         verbose=verbose,
         extended_model_check=extended_model_check,
+        reasoning_sweep=reasoning_sweep,
         on_result=renderer.result if renderer is not None else None,
         on_section=renderer.section if renderer is not None else None,
     )

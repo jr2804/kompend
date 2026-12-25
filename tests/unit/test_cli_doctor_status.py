@@ -865,6 +865,19 @@ class TestExtendedModelCheckWiring:
         run_doctor(default_model="openai/gpt-5.2", extended_model_check=True)
         assert called == ["openai/gpt-5.2"]
 
+    def test_reasoning_sweep_is_opt_in(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        called: list[str] = []
+
+        def _fake_sweep(model: str, label: str, **_kwargs: object) -> list[object]:
+            called.append(model or "")
+            return []
+
+        monkeypatch.setattr("kompend.diagnostics.runner.check_reasoning_sweep", _fake_sweep)
+        run_doctor()
+        assert called == []
+        run_doctor(default_model="openai/gpt-5.2", reasoning_sweep=True)
+        assert called == ["openai/gpt-5.2"]
+
 
 def _fake_embedder(dims: int = 768) -> SimpleNamespace:
     """An embedder double: one ping yields one ``dims``-long vector."""

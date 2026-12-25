@@ -45,6 +45,7 @@ from kompend.diagnostics.environment import (
 from kompend.diagnostics.models import (
     check_context_window,
     check_extended_model_check,
+    check_reasoning_sweep,
     check_model_capabilities,
     check_server_window,
     check_window_fit,
@@ -88,6 +89,7 @@ def run_doctor(
     config: ResolvedConfig | None = None,
     verbose: bool = False,
     extended_model_check: bool = False,
+    reasoning_sweep: bool = False,
     on_result: Callable[[CheckResult], None] | None = None,
     on_section: Callable[[str], None] | None = None,
 ) -> list[CheckResult]:
@@ -171,6 +173,8 @@ def run_doctor(
     )
     if extended_model_check:
         results.extend(_timed_all(lambda: check_extended_model_check(default_model, "llm", reasoning_effort=llm.reasoning_effort)))
+    if reasoning_sweep:
+        results.extend(_timed_all(lambda: check_reasoning_sweep(default_model, "llm")))
     # One discovery per model: the three window checks ask the same question,
     # and discovery walks the model catalogue (and, for Ollama, the server).
     llm_window = _discover_window(default_model, llm)
