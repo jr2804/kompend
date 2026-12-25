@@ -2,20 +2,27 @@
 
 Regression: a wiki roundup (2026-09-10) showed three near-duplicate
 "Absolute Category Rating" pages survived all dedup layers. Root cause:
-the embedding-cosine merge in :meth:`BaseCompiler.merge_duplicate_nodes`
-silently returned input unchanged when the embedding provider failed,
-and the deterministic ``normalize_concept_key`` merge only ran at the
-extraction stage, never at the node stage. The new
-``merge_by_concept_key`` runs BEFORE the embedding pass and force-merges
-on key collision regardless of provider availability.
+the deterministic ``normalize_concept_key`` merge only ran at the
+extraction stage, never at the node stage. ``merge_by_concept_key``
+force-merges on key collision regardless of provider availability, with
+no embedding call — it is the node-stage dedup layer (the discarded
+post-generation embedding merge was removed, knox-m83i.1).
 """
 
 from __future__ import annotations
 
+import pytest
+
 from kompend.compilation.base import BaseCompiler
-from kompend.compilation.two_phase import upsert_node
+from kompend.compilation.flows.generation import assemble_wiki
+from kompend.compilation.graph import GraphCompiler
+from kompend.compilation.two_phase import ExtractionSet, TwoPhaseCompiler, upsert_node
+from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import WikiNode
 from kompend.core.models.enums import NodeType
+from kompend.core.pipeline.config import PipelineConfig
+from kompend.llm.context_window import ContextSource, ContextWindow
+from tests.conftest import make_tmp_vault
 
 
 class TestMergeByConceptKey:
@@ -109,6 +116,45 @@ class TestUpsertNodeHardensSourceChunks:
         assert nodes[0].source_chunks == []
 
 
+class TestAssembleWikiNodeSet:
+    """Writer regression (knox-m83i.1): removing the discarded post-generation
+    embedding merge leaves the node set and dedup behavior unchanged —
+    ``merge_by_concept_key`` still runs and no embedding provider is consulted.
+    """
+
+    def test_assemble_wiki_keeps_the_dedup_layers_without_embedding(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _no_embedding(*_args: object, **_kwargs: object) -> object:
+            raise AssertionError("assemble_wiki must not consult an embedding provider")
+
+        monkeypatch.setattr("kompend.rag.embedding_pydantic.make_provider", _no_embedding)
+        compiler = _assemble_compiler()
+        nodes = [
+            _node("Absolute Category Rating", "body A"),
+            _node("Absolute Category Rating (ACR)", "body B"),
+            _node("Alpha", "same body"),
+            _node("Beta", "same body"),
+            _node("Gamma", "## Gamma\n"),
+        ]
+        wiki = assemble_wiki(
+            compiler,
+            nodes,
+            {},
+            [],
+            ExtractionSet(),
+            concepts=[{"name": "Absolute Category Rating"}, {"name": "Alpha"}, {"name": "Beta"}],
+            pinned_clean=[],
+        )
+        titles = [n.title for n in wiki.nodes]
+        # merge_by_concept_key collapsed the concept-key pair (longest title wins)
+        assert "Absolute Category Rating (ACR)" in titles
+        assert "Absolute Category Rating" not in titles
+        # dedup_content_duplicate_nodes collapsed the identical bodies
+        assert len({"Alpha", "Beta"} & set(titles)) == 1
+        # filter_empty_nodes dropped the heading-only page
+        assert "Gamma" not in titles
+        assert len(wiki.nodes) == 2
+
+
 def _node(title: str, content: str = "body", chunks: list[str] | None = None) -> WikiNode:
     return WikiNode(
         id=title.lower().replace(" ", "-"),
@@ -117,4 +163,19 @@ def _node(title: str, content: str = "body", chunks: list[str] | None = None) ->
         node_type=NodeType.CONCEPT,
         source_chunks=chunks or [],
         metadata={},
+    )
+
+
+def _assemble_compiler() -> TwoPhaseCompiler:
+    config = PipelineConfig(
+        source_dir=make_tmp_vault(),
+        output_dir=make_tmp_vault(),
+        llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
+        embedding=EmbeddingConfig(model="ollama/test-embed"),
+    )
+    config.no_cache = True
+    return TwoPhaseCompiler(
+        config=config,
+        base=GraphCompiler("model"),
+        context_window=ContextWindow(max_input=128000, max_output=32768, source=ContextSource.FALLBACK),
     )

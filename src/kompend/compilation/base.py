@@ -15,10 +15,7 @@ from kompend.core.models.enums import NodeType
 from kompend.core.models.metadata import meta_str_list
 from kompend.core.paths import safe_stem
 from kompend.core.reporting.progress import ProgressLog
-from kompend.core.text.matching import cosine as cosine_similarity
-from kompend.core.utils.union_find import connected_components
-from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
-from kompend.rag.embedding_pydantic import make_provider
+from kompend.logging import get_logger
 
 #: Generic group key — compilers key groups by heading/source tuples.
 K = TypeVar("K")
@@ -72,118 +69,17 @@ class BaseCompiler(ABC):
         ...
 
     @staticmethod
-    def merge_duplicate_nodes(
-        nodes: list[WikiNode],
-        embedding_model: str,
-        *,
-        threshold: float = 0.82,  # set from BudgetConfig.concept_merge_threshold at call site
-    ) -> list[WikiNode]:
-        """Merge nodes whose title embeddings exceed *threshold*.
-
-        Post-generation fuzzy merge: clusters concept nodes by title
-        embedding cosine similarity and merges each cluster via
-        :func:`merge_node` (section-aware content merge, provenance/
-        related/source_chunks unioned). This catches near-duplicate
-        concepts that survived the concept-stage merge under slightly
-        different surface forms.
-
-        When embeddings are unavailable (``embedding_model == 'hash'``
-        or provider failure), nodes are returned unchanged —
-        :meth:`disambiguate_duplicate_titles` handles exact-title
-        collisions as a fallback.
-        """
-        if len(nodes) < 2 or not embedding_model or embedding_model == "hash":
-            return nodes
-
-        concept_nodes = [n for n in nodes if n.node_type is NodeType.CONCEPT]
-        if len(concept_nodes) < 2:
-            return nodes
-
-        # Detect pre-existing concept-key collisions: if any survived the
-        # upstream ``merge_by_concept_key`` pass, something upstream is
-        # broken and we want to know about it (memory #149 — no silent
-        # sentinels for known failure modes).
-        residual_collisions: list[tuple[str, list[str]]] = []
-        seen_keys: dict[str, str] = {}
-        for n in concept_nodes:
-            key = normalize_concept_key(n.title)
-            if not key:
-                continue
-            if key in seen_keys:
-                residual_collisions.append((key, [seen_keys[key], n.title]))
-            else:
-                seen_keys[key] = n.title
-
-        try:
-            provider = make_provider(embedding_model)
-            titles = [n.title for n in concept_nodes]
-            vecs = [provider.embed(t) for t in titles]
-        except Exception as exc:
-            msg = f"Embedding merge unavailable ({embedding_model}): {exc}"
-            if residual_collisions:
-                # Loud failure: provider failed AND we have near-duplicates
-                # that the deterministic merge would have caught. The user
-                # must re-run with the embedding model available, or the
-                # duplicates will ship to the wiki.
-                sample = ", ".join(f"{k} ({', '.join(vs)})" for k, vs in residual_collisions[:LOG_SAMPLE_LIMIT])
-                logger.error(
-                    "%s — %d concept-key collision(s) remain unresolved: %s",
-                    msg,
-                    len(residual_collisions),
-                    sample,
-                )
-            else:
-                logger.warning("%s — falling through to disambiguation", msg)
-            return nodes
-
-        n = len(concept_nodes)
-        similar: list[tuple[int, int]] = []
-        for i in range(n):
-            for j in range(i + 1, n):
-                if cosine_similarity(vecs[i], vecs[j]) >= threshold:
-                    similar.append((i, j))
-
-        if not similar:
-            return nodes
-
-        groups = connected_components(n, similar)
-
-        merged_concepts: list[WikiNode] = []
-        for members in groups.values():
-            if len(members) == 1:
-                merged_concepts.append(concept_nodes[members[0]])
-            else:
-                survivor = concept_nodes[members[0]]
-                for m in members[1:]:
-                    survivor = merge_node(survivor, concept_nodes[m])
-                merged_concepts.append(survivor)
-
-        non_concept = [n for n in nodes if n.node_type is not NodeType.CONCEPT]
-        result = non_concept + merged_concepts
-
-        logger.info(
-            "Node merge: %d concept pairs merged (%d → %d concept nodes, threshold=%.2f)",
-            len(similar),
-            n,
-            len(merged_concepts),
-            threshold,
-        )
-        return result
-
-    @staticmethod
     def merge_by_concept_key(nodes: list[WikiNode]) -> list[WikiNode]:
         """Force-merge nodes whose titles share a concept key.
 
-        Runs BEFORE :meth:`merge_duplicate_nodes` (the embedding cosine
-        pass) so the two layers don't fight each other. Concept-key
-        normalization is the same one applied at extraction time by
-        :func:`ExtractionSet.concept_pages`, so duplicates that should
-        have collapsed upstream but didn't (e.g. only one variant was
-        surfaced from a chunk) still collapse here.
-
-        Picks the longest title as the canonical (preserves the most
-        descriptive surface form); merges via :func:`merge_node` for
-        section-aware content + provenance union.
+        The node-stage dedup layer: concept-key normalization is the same
+        one applied at extraction time by :func:`ExtractionSet.concept_pages`,
+        so duplicates that should have collapsed upstream but didn't
+        (e.g. only one variant was surfaced from a chunk) still collapse
+        here — deterministically, with no embedding call. Picks the
+        longest title as the canonical (preserves the most descriptive
+        surface form); merges via :func:`merge_node` for section-aware
+        content + provenance union.
         """
         if len(nodes) < 2:
             return list(nodes)

@@ -188,17 +188,11 @@ def assemble_wiki(
 
     # Force-merge by concept key (normalize_concept_key) FIRST. This catches
     # near-duplicates that share a key but different slugs (e.g. "Absolute
-    # Category Rating" and "Absolute Category Rating (ACR)") which the
-    # embedding cosine pass below would also catch, but doing it
-    # deterministically first avoids unnecessary embedding work and avoids
-    # silent fallthrough when the embedding model is unavailable.
+    # Category Rating" and "Absolute Category Rating (ACR)") deterministically,
+    # with no embedding call — the calibrated concept merge in the assembly
+    # flow already ran before generation.
     nodes = compiler.merge_by_concept_key(nodes)
 
-    compiler.merge_duplicate_nodes(
-        nodes,
-        compiler._config.embedding.model,
-        threshold=compiler._config.budget.concept_merge_threshold,
-    )
     compiler.disambiguate_duplicate_titles(nodes, chunks)
     nodes = compiler.filter_empty_nodes(nodes, min_content_length=compiler._config.budget.min_content_length)
 

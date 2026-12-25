@@ -238,14 +238,6 @@ class TwoPhaseRuntime(Protocol):
     _extract_char_cap: int | None
     _usage_tracker: UsageTracker
 
-    def merge_duplicate_nodes(
-        self,
-        nodes: list[WikiNode],
-        embedding_model: str,
-        *,
-        threshold: float,
-    ) -> list[WikiNode]: ...
-
     def filter_empty_nodes(self, nodes: list[WikiNode], *, min_content_length: int) -> list[WikiNode]: ...
 
     def dedup_content_duplicate_nodes(self, nodes: list[WikiNode]) -> list[WikiNode]: ...
