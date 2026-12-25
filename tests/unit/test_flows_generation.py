@@ -412,6 +412,57 @@ class TestUnitResumeAcrossCorpusGrowth:
         assert len(calls) == 1, "only the unit whose material changed ran"
         assert calls[0].source_id == "seg_1"
 
+    def test_saved_page_transcript_replays_without_llm(self, tmp_path: Path) -> None:
+        """A page saved via save_page() replays from the step store, not final_result."""
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        compiler._active_gen_deps = {"MODEL": "test/model", "EXTRACTIONS": "seed"}
+        segments = [[("a.pdf", "Source body about attention.")]]
+        concepts = [{"name": "Attention", "kind": "concept", "definition": "d"}]
+        conversation = gen_flow.generation_conversation({"MODEL": "test/model"})
+        store = SqliteStepStore(database=tmp_path / "steps.db")
+        run_id = gen_flow.pass_run_id(gen_flow.unit_run_prefix(conversation, segments[0], ["Attention"]), 1, 1)
+        args = {
+            "title": "Attention",
+            "content": "Attention body text [sources/a.pdf].",
+            "provenance": ["sources/a.pdf"],
+            "related": [],
+            "kind": "concept",
+            "slug": "attention",
+        }
+
+        async def _seed() -> None:
+            await store.register_run(RunRecord(run_id=run_id, conversation_id=conversation))
+            await store.save_snapshot(
+                ContinuableSnapshot(
+                    run_id=run_id,
+                    step_index=2,
+                    state="complete",
+                    messages=[
+                        ModelResponse(parts=[ToolCallPart(tool_name="save_page", args=args, tool_call_id="s1")]),
+                        ModelRequest(parts=[ToolReturnPart(tool_name="save_page", content="Saved page 'Attention'.", tool_call_id="s1")]),
+                        ModelResponse(parts=[ToolCallPart(tool_name="final_result", args='{"pages": []}', tool_call_id="f1")]),
+                        ModelRequest(parts=[ToolReturnPart(tool_name="final_result", content="ok", tool_call_id="f1")]),
+                    ],
+                )
+            )
+
+        asyncio.run(_seed())
+        called: list[object] = []
+
+        def _factory(**_kwargs: object) -> object:
+            agent = MagicMock()
+            agent.run.side_effect = lambda *a, **k: called.append(a)
+            return agent
+
+        with patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", side_effect=_factory):
+            nodes, _slug, _progress, _decision = gen_flow.generate_all_pages_agentic(
+                compiler, concepts, segments, [], pinned_facts=[], known_titles=[], step_store=store
+            )
+
+        assert [node.title for node in nodes] == ["Attention"]
+        assert called == []
+
 
 class TestHistoryResetTail:
     """A reset pass must not leave the segment tail without its debug hint."""

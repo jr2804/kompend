@@ -260,6 +260,17 @@ class TestEvidencePack:
         assert "sources/b.pdf" in pack["listening effort"]
         assert "@ chars" in pack["listening effort"]
 
+    def test_evidence_pack_includes_related_concept_briefs(self) -> None:
+        pack = build_evidence_pack(
+            [
+                {"name": "Listening Effort", "definition": "effort to understand speech"},
+                {"name": "Listening Effort Prediction Model", "definition": "model predicting listening effort"},
+            ],
+            [("sources/a.pdf", "Listening effort is the mental effort needed to understand speech.")],
+        )
+        assert "Related concept briefs" in pack["listening effort"]
+        assert "Listening Effort Prediction Model" in pack["listening effort"]
+
     def test_transcript_saved_pages_replay_only_successful_calls(self) -> None:
         ok_args = {
             "title": "Listening Effort",
