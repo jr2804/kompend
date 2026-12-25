@@ -11,13 +11,17 @@ assert the lines carry them.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from kompend.compilation.schema import Concept
+from kompend.compilation.flows.extraction import units as units_module
+from kompend.compilation.flows.generation import flow as gen_flow
+from kompend.compilation.schema import Concept, ExtractionOutput, GenerationOutput, GenerationPage
 from kompend.compilation.two_phase import Extraction, ExtractionSet, TwoPhaseCompiler
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, CompiledWiki, ElementType, ExtractionStats, ResolvedChunk, WikiField, WikiNode
@@ -161,3 +165,166 @@ def _stub_generate(compiler: TwoPhaseCompiler) -> Callable[..., CompiledWiki]:
         return CompiledWiki(nodes=[WikiNode(id="concept-1", title="Concept", content="Body.", node_type=NodeType.CONCEPT)], edges=[], toc=[])
 
     return _generate
+
+
+def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unchanged/added/modified sources reuse extraction and unit transcripts."""
+    from unittest.mock import MagicMock
+
+    from kompend.compilation.two_phase import TwoPhaseCompiler
+
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    a = sources / "a.md"
+    a.write_text("Listening effort and hearing aids. " * 20, encoding="utf-8")
+    b = sources / "b.md"
+    b.write_text("Binaural speech intelligibility in noise. " * 20, encoding="utf-8")
+
+    config = PipelineConfig(
+        source_dir=sources,
+        output_dir=tmp_path / "wiki",
+        llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
+        embedding=EmbeddingConfig(model="hash"),
+    )
+    config.no_cache = False
+    cw = _make_cw()
+    calls: dict[str, list[str]] = {"extract": [], "generate": []}
+
+    class _StubExtraction:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def _result(self, deps: object) -> ExtractionOutput:
+            source = Path(str(getattr(deps, "source_id", "doc")).split(":")[0])
+            concept_name = "Alpha Listening Effort" if source.name == "a.md" else "Beta Binaural Speech"
+            return ExtractionOutput(
+                summary="Summary of " + concept_name,
+                concepts=[Concept(name=concept_name, definition="Definition of " + concept_name)],
+            )
+
+        def run(self, deps: object, **_kwargs: object) -> ExtractionOutput:
+            calls["extract"].append(str(getattr(deps, "source_id", "")))
+            return self._result(deps)
+
+        def run_with_messages(self, deps: object, message_history: object = None) -> tuple[ExtractionOutput, list[object]]:
+            calls["extract"].append(str(getattr(deps, "source_id", "")))
+            return self._result(deps), []
+
+    def _gen_factory(**_kwargs: object) -> MagicMock:
+        agent = MagicMock()
+
+        def _run(deps: object, **_run_kwargs: object) -> GenerationOutput:
+            broker = getattr(deps, "concept_broker", None)
+            batch = broker.fetch(deps.source_id, limit=100) if broker is not None else []
+            calls["generate"].append(deps.source_id)
+            pages = [
+                GenerationPage(
+                    title=c["name"],
+                    content="Body text about " + c["name"] + " [sources/x.md].",
+                    provenance=["sources/x.md"],
+                )
+                for c in batch
+            ]
+            return GenerationOutput(pages=pages)
+
+        agent.run.side_effect = _run
+        agent.request_budget_for.return_value = None
+        return agent
+
+    def _chunks(names: list[Path]) -> list[ResolvedChunk]:
+        return [
+            ResolvedChunk(
+                chunk=Chunk(
+                    id=f"chunk_{i}",
+                    text=p.read_text(encoding="utf-8"),
+                    element_types=[ElementType.TEXT],
+                    source_elements=[0],
+                    heading_context="Section 1",
+                    source_file=p,
+                )
+            )
+            for i, p in enumerate(names)
+        ]
+
+    monkeypatch.setattr(units_module, "ExtractionAgent", _StubExtraction)
+    monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _gen_factory)
+
+    first = TwoPhaseCompiler(config=config, context_window=cw).compile(_chunks([a]))
+    assert first.nodes
+    assert calls["extract"] and calls["generate"]
+
+    calls["extract"].clear()
+    calls["generate"].clear()
+    second = TwoPhaseCompiler(config=config, context_window=cw).compile(_chunks([a]))
+    assert len(second.nodes) == len(first.nodes)
+    assert calls["extract"] == []
+    assert calls["generate"] == []
+
+    calls["extract"].clear()
+    calls["generate"].clear()
+    third = TwoPhaseCompiler(config=config, context_window=cw).compile(_chunks([a, b]))
+    assert len(third.nodes) == 2
+    assert len(calls["extract"]) == 1
+    assert len(calls["generate"]) == 1
+
+
+def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Independent sources extract concurrently when max_concurrency > 1."""
+    from kompend.compilation.two_phase import TwoPhaseCompiler
+
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    files = []
+    for name in ("a.md", "b.md"):
+        p = sources / name
+        p.write_text(f"Text for {name} about listening effort. " * 10, encoding="utf-8")
+        files.append(p)
+    config = PipelineConfig(
+        source_dir=sources,
+        output_dir=tmp_path / "wiki",
+        llm=LLMConfig(default_model="ollama/test", vlm_model="vlm", max_concurrency=2),
+        embedding=EmbeddingConfig(model="hash"),
+    )
+    config.no_cache = True
+    compiler = TwoPhaseCompiler(config=config, context_window=_make_cw())
+    state = {"active": 0, "peak": 0}
+    lock = threading.Lock()
+
+    class _StubExtraction:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def _result(self, deps: object) -> ExtractionOutput:
+            source = Path(str(getattr(deps, "source_id", "doc")).split(":")[0])
+            name = source.stem
+            return ExtractionOutput(summary="s " + name, concepts=[Concept(name="Alpha " + name, definition="d")])
+
+        def run(self, deps: object, **_kwargs: object) -> ExtractionOutput:
+            with lock:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            time.sleep(0.05)
+            with lock:
+                state["active"] -= 1
+            return self._result(deps)
+
+        def run_with_messages(self, deps: object, message_history: object = None) -> tuple[ExtractionOutput, list[object]]:
+            return self.run(deps), []
+
+    monkeypatch.setattr(units_module, "ExtractionAgent", _StubExtraction)
+    chunks = [
+        ResolvedChunk(
+            chunk=Chunk(
+                id=f"c{i}",
+                text=p.read_text(encoding="utf-8"),
+                element_types=[ElementType.TEXT],
+                source_elements=[0],
+                heading_context="Section 1",
+                source_file=p,
+            )
+        )
+        for i, p in enumerate(files)
+    ]
+    extracted = compiler.extract(chunks)
+    assert len(extracted.concept_pages()) == 2
+    assert state["peak"] >= 2

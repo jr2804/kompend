@@ -6,8 +6,10 @@ that operate on compiler instance state.
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from kompend.compilation.asset_mention_rewriter import rewrite_asset_mentions as _rewrite_asset_mentions
@@ -36,6 +38,7 @@ from kompend.core.models import ChunkTree, ExtractionStats, ResolvedChunk
 from kompend.core.paths import rel_to_vault
 from kompend.core.templates import get_template_loader
 from kompend.core.utils.exceptions import LLMContextOverflowError
+from kompend.llm.providers import effective_concurrency
 from kompend.logging import get_logger
 
 logger = get_logger(__name__)
@@ -122,28 +125,24 @@ def run_extraction(  # noqa: PLR0911, PLR0912, PLR0915
     total_units_all = [sum(source_unit_totals) or len(by_source)]
     total_chars_all = sum(source_unit_chars) or len(by_source)
 
-    cumulative_chars = 0
-    cumulative_units = 0
-
-    for source_idx, (source, source_chunks) in enumerate(by_source.items(), start=1):
+    def _process_source(
+        source_idx: int,
+        source: str,
+        source_chunks: list[ResolvedChunk],
+        *,
+        total_chars: int,
+        chars_before: int,
+        units_before: int,
+        progress_lock: threading.Lock | None,
+    ) -> tuple[Extraction | None, bool]:
+        """Process one source; returns (extraction, stop_requested)."""
         logger.info("TwoPhase: extract [%d/%d] %s", source_idx, num_sources, source)
         src_start = time.monotonic()
-
-        total_chars = source_unit_chars[source_idx - 1]
-        chars_before = cumulative_chars
-        cumulative_chars += total_chars
         source_name = Path(source).name
-
         id_map = asset_id_maps.get(source) if asset_id_maps else None
         texts, batches_list = _source_units(source, source_chunks)
         units = texts if agentic else batches_list
-        units_before = cumulative_units
-        # The pre-pass counted this source before any re-plan; refresh its share
-        # of the run-wide total with the count the flow actually works in.
-        total_units_all[0] += len(units) - source_unit_totals[source_idx - 1]
-        source_unit_totals[source_idx - 1] = len(units)
-        cumulative_units += len(units)
-        progress = _source_progress(
+        raw_progress = _source_progress(
             compiler,
             source_idx=source_idx,
             num_sources=num_sources,
@@ -156,25 +155,26 @@ def run_extraction(  # noqa: PLR0911, PLR0912, PLR0915
             units_before=units_before,
             units_total_all=total_units_all,
         )
-        progress(0, len(units), "")
 
+        def _progress(done: int, total: int, detail: str) -> None:
+            if progress_lock is None:
+                raw_progress(done, total, detail)
+            else:
+                with progress_lock:
+                    raw_progress(done, total, detail)
+
+        _progress(0, len(units), "")
         if not texts:
             empty_ext = Extraction(source=source)
             _rewrite_extraction_mentions(empty_ext, id_map)
-            extractions.add(empty_ext)
             compiler._extraction_stats.append(ExtractionStats(source=source))
-            progress(len(units), len(units), "")
-            continue
-
-        batch_extractions: list[Extraction | None] = []
+            _progress(len(units), len(units), "")
+            return empty_ext, False
 
         if agentic:
-            # Agentic: structured memory with compaction — sections are
-            # processed sequentially, not batched/merged.
-            agentic_result = extract_agentic(compiler, source, texts, extraction_system, progress=progress)
+            agentic_result = extract_agentic(compiler, source, texts, extraction_system, progress=_progress)
             if agentic_result is not None:
                 _rewrite_extraction_mentions(agentic_result, id_map)
-                extractions.add(agentic_result)
             compiler._extraction_stats.append(
                 ExtractionStats(
                     source=source,
@@ -188,12 +188,8 @@ def run_extraction(  # noqa: PLR0911, PLR0912, PLR0915
                     batches=len(texts),
                 )
             )
-            if compiler._batch_tracker.should_stop():
-                break
-            # Settle the bar at the end of the document — a cache hit
-            # returns before the section loop, so no unit was reported.
-            progress(len(units), len(units), "")
-            continue
+            _progress(len(units), len(units), "")
+            return agentic_result, compiler._batch_tracker.should_stop()
 
         if strategy == ExtractionStrategy.INCREMENTAL and len(batches_list) > 1:
             batch_extractions, _ = extract_incremental(
@@ -201,18 +197,17 @@ def run_extraction(  # noqa: PLR0911, PLR0912, PLR0915
                 source,
                 batches_list,
                 extraction_system,
-                progress=progress,
+                progress=_progress,
                 texts=texts,
             )
         else:
-            batch_extractions = _extract_batches(compiler, source, batches_list, extraction_system, progress, texts=texts)
+            batch_extractions = _extract_batches(compiler, source, batches_list, extraction_system, _progress, texts=texts)
 
         valid = [e for e in batch_extractions if e is not None]
         if not valid:
-            logger.warning("TwoPhase: all extraction batches failed for '%s' — skipped", source)
+            logger.warning("TwoPhase: all extraction batches failed for '%s' - skipped", source)
         merged = combine_extractions(compiler, source, valid)
         _rewrite_extraction_mentions(merged, id_map)
-        extractions.add(merged)
         compiler._extraction_stats.append(
             ExtractionStats(
                 source=source,
@@ -226,7 +221,83 @@ def run_extraction(  # noqa: PLR0911, PLR0912, PLR0915
                 batches=len(batch_extractions),
             )
         )
-        if compiler._batch_tracker.should_stop():
+        return merged, compiler._batch_tracker.should_stop()
+
+    requested_concurrency = compiler._config.llm.max_concurrency
+    concurrency = effective_concurrency(compiler._model or "", requested_concurrency)
+    items = list(by_source.items())
+
+    if concurrency > 1 and len(items) > 1:
+        # Independent sources have no ordering dependency; run them through
+        # the shared pydantic-ai concurrency limiter. Progress reporting and
+        # batch-failure accounting stay serialized.
+        source_prefix_chars: list[int] = []
+        source_prefix_units: list[int] = []
+        running_chars = 0
+        running_units = 0
+        for idx, (source, source_chunks) in enumerate(items):
+            texts, batches_list = _source_units(source, source_chunks)
+            units = texts if agentic else batches_list
+            source_prefix_chars.append(running_chars)
+            source_prefix_units.append(running_units)
+            running_chars += source_unit_chars[idx]
+            running_units += source_unit_totals[idx]
+        progress_lock = threading.Lock()
+        with ThreadPoolExecutor(max_workers=min(concurrency, len(items)), thread_name_prefix="kompend-extract") as pool:
+            futures = [
+                pool.submit(
+                    _process_source,
+                    idx + 1,
+                    source,
+                    source_chunks,
+                    total_chars=source_unit_chars[idx],
+                    chars_before=source_prefix_chars[idx],
+                    units_before=source_prefix_units[idx],
+                    progress_lock=progress_lock,
+                )
+                for idx, (source, source_chunks) in enumerate(items)
+            ]
+            results = [future.result() for future in futures]
+        stopped = False
+        for extraction, stop_requested in results:
+            if extraction is not None:
+                extractions.add(extraction)
+            stopped = stopped or stop_requested
+        if stopped:
+            logger.error(
+                "TwoPhase: stopping extraction early - %d/%d batches failed; the per-batch lines name each cause "
+                "(a model that cannot fill the schema, a request it cannot answer inside its timeout, or a provider error)",
+                compiler._batch_tracker.failed,
+                compiler._batch_tracker.total,
+            )
+        return extractions
+
+    cumulative_chars = 0
+    cumulative_units = 0
+    for source_idx, (source, source_chunks) in enumerate(items, start=1):
+        total_chars = source_unit_chars[source_idx - 1]
+        chars_before = cumulative_chars
+        cumulative_chars += total_chars
+        id_map = asset_id_maps.get(source) if asset_id_maps else None
+        texts, batches_list = _source_units(source, source_chunks)
+        units = texts if agentic else batches_list
+        units_before = cumulative_units
+        total_units_all[0] += len(units) - source_unit_totals[source_idx - 1]
+        source_unit_totals[source_idx - 1] = len(units)
+        cumulative_units += len(units)
+        _ = id_map
+        extraction, stop_requested = _process_source(
+            source_idx,
+            source,
+            source_chunks,
+            total_chars=total_chars,
+            chars_before=chars_before,
+            units_before=units_before,
+            progress_lock=None,
+        )
+        if extraction is not None:
+            extractions.add(extraction)
+        if stop_requested:
             logger.error(
                 "TwoPhase: stopping extraction early - %d/%d batches failed; the per-batch lines name each cause "
                 "(a model that cannot fill the schema, a request it cannot answer inside its timeout, or a provider error)",

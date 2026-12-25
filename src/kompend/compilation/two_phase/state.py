@@ -8,6 +8,8 @@ importing the compiler.
 
 from __future__ import annotations
 
+import threading
+
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -179,7 +181,7 @@ class BatchFailureTracker:
     rate to be meaningful.
     """
 
-    __slots__ = ("total", "failed", "_ratio", "_min_batches")
+    __slots__ = ("total", "failed", "_ratio", "_min_batches", "_lock")
 
     def __init__(
         self,
@@ -189,6 +191,7 @@ class BatchFailureTracker:
     ) -> None:
         self.total = 0
         self.failed = 0
+        self._lock = threading.Lock()
         # Fall back to module defaults when no config value is passed.
         # Callers should pass ``compile.llm.batch_failure_threshold_ratio``
         # and ``compile.llm.batch_failure_threshold_min``.
@@ -196,13 +199,15 @@ class BatchFailureTracker:
         self._min_batches = _FAILURE_THRESHOLD_MIN if min_batches is None else min_batches
 
     def record(self, *, failed: bool) -> None:
-        self.total += 1
-        if failed:
-            self.failed += 1
+        with self._lock:
+            self.total += 1
+            if failed:
+                self.failed += 1
 
     def should_stop(self) -> bool:
         """True once the model's failure rate clears the stop threshold."""
-        return self.total >= self._min_batches and self.failed / self.total > self._ratio
+        with self._lock:
+            return self.total >= self._min_batches and self.failed / self.total > self._ratio
 
 
 class TwoPhaseRuntime(Protocol):
