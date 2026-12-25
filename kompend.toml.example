@@ -350,8 +350,11 @@ respect_gitignore = true
 # Enable vector index build
 # index = true
 
-# Enable lint during compile
-# lint = false
+# Deterministic structural lint after compile (no LLM rules). Default: on.
+# lint = true
+# The full lint pipeline (structural + LLM rules + remediation) after compile
+# is explicit opt-in - it costs LLM calls per compile. Default: off.
+# lint_all = false
 
 # Keep source files at their original location instead of copying to sources/.
 # URLs/downloads are always copied. Files already inside sources/ are left as-is.

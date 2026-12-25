@@ -139,6 +139,8 @@ def post_compile_actions(opts: PostCompileOptions) -> None:
         except Exception as exc:
             logger.warning("Vector index build failed (wiki is already compiled). Run 'kompend index' to retry: %s", exc)
 
+    # ``--lint-all`` is the explicit opt-in for the LLM pipeline; the default
+    # path (``--lint`` / ``compile.lint``) is deterministic structural rules only.
     if opts.compile_lint_all:
         run_post_compile_lint_all(
             opts.wiki,
@@ -230,9 +232,15 @@ def run_post_compile_lint(
     show_progress: bool | None = None,
     lint_output: LintOutput = LintOutput.QUIET,
 ) -> None:
-    """Run lint after compilation, persist to history, and print a summary."""
+    """Run deterministic structural lint after compilation; persist and summarize.
+
+    No LLM rules run here (`enable_llm=False`): the post-compile default is
+    the cheap deterministic pass. The LLM pipeline (semantic rules + gaps +
+    remediation) only runs under ``--lint-all`` / ``run_post_compile_lint_all``.
+    """
     runner = LintRunner(
         sources_dir=str(sources_dir) if sources_dir.exists() else None,
+        enable_llm=False,
         lint_config=lint_config,
     )
     lint_start = time.monotonic()

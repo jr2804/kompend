@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -10,8 +11,10 @@ from unittest.mock import patch
 import pytest
 
 from kompend.cli.app import app
+from kompend.cli.cmds.pipeline.compile import compile_cmd
 from kompend.cli.settings import build_cli_overrides as _build_cli_overrides
-from kompend.core.config import EmbeddingConfig, LLMConfig, OutputConfig
+from kompend.core.config import EmbeddingConfig, LLMConfig, OutputConfig, resolve_config
+from kompend.core.config._configs import KompendConfig
 from kompend.core.models import Chunk, ChunkNode, ChunkTree, ElementType, ResolvedChunk
 from kompend.core.pipeline.config import Compiler, ImageMode, PipelineConfig
 from kompend.core.pipeline.orchestrator import build_pipeline
@@ -33,6 +36,38 @@ class _OrderTrackingResolver(BaseResolver):
     def resolve(self, chunk: Chunk) -> ResolvedChunk:
         self.resolved_types.append(chunk.element_types[0] if chunk.element_types else ElementType.TEXT)
         return ResolvedChunk(chunk=chunk)
+
+
+class TestCompileLintDefaults:
+    """knox-m83i.5: deterministic structural lint by default, full pipeline opt-in."""
+
+    def test_config_defaults(self) -> None:
+        compile_cfg = KompendConfig().compile
+        assert compile_cfg.lint is True, "default compile lint is the deterministic structural pass"
+        assert compile_cfg.lint_all is False, "the LLM lint pipeline must be explicit opt-in"
+
+    def test_command_lint_flags_default_to_config(self) -> None:
+        signature = inspect.signature(compile_cmd)
+        assert signature.parameters["compile_lint"].default is None
+        assert signature.parameters["compile_lint_all"].default is None
+
+    def test_cli_flags_map_to_config_overrides(self) -> None:
+        overrides = _build_cli_overrides(compile_lint=False, compile_lint_all=True)
+        assert overrides["compile.lint"] is False
+        assert overrides["compile.lint_all"] is True
+
+    def test_unset_flags_are_omitted_from_overrides(self) -> None:
+        overrides = _build_cli_overrides()
+        assert "compile.lint" not in overrides
+        assert "compile.lint_all" not in overrides
+
+    def test_env_vars_resolve_both_keys(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("KOMP_COMPILE_LINT", "false")
+        monkeypatch.setenv("KOMP_COMPILE_LINT_ALL", "true")
+        cfg = resolve_config()
+        assert cfg.kompend.compile.lint is False
+        assert cfg.kompend.compile.lint_all is True
 
 
 def test_cli_overrides_include_vlm_model() -> None:

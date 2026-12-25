@@ -290,7 +290,12 @@ class CompileConfig(_KompendBaseModel):
     verify: bool = True
     synthesize: bool = True
     index: bool = True
-    lint: bool = Field(default=False)
+    #: Deterministic structural lint after compile (no LLM rules). The full
+    #: pipeline (LLM rules + remediation) is ``lint_all`` - explicit opt-in.
+    lint: bool = Field(default=True, validation_alias=EnvVar.COMPILE_LINT)
+    #: Full lint pipeline after compile (structural + LLM rules + remediate).
+    #: Off by default: the LLM pass costs minutes per compile and must be asked for.
+    lint_all: bool = Field(default=False, validation_alias=EnvVar.COMPILE_LINT_ALL)
     start_at_tier: Tier = Field(default=Tier.INDEX, validation_alias=EnvVar.START_AT_TIER)
     stop_at_tier: Tier = Field(default=Tier.OUTPUT, validation_alias=EnvVar.STOP_AT_TIER)
     respect_gitignore: bool = True

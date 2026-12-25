@@ -126,20 +126,23 @@ SynthesizeFlag = Annotated[
 # ── N1 compile --lint integration ───────────────────────────────────────
 
 CompileLint = Annotated[
-    bool,
+    bool | None,
     Parameter(
         name="--lint",
-        help="Run deterministic structural lint (no LLM) after compile. Default: on (override with KOMP_COMPILE_LINT).",
+        help=("Run deterministic structural lint (no LLM rules) after compile. Default: on (compile.lint; --no-lint or KOMP_COMPILE_LINT to override)."),
         group=OUTPUT_GROUP,
         env_var=EnvVar.COMPILE_LINT,
     ),
 ]
 
 CompileLintAll = Annotated[
-    bool,
+    bool | None,
     Parameter(
         name="--lint-all",
-        help="Run the full lint pipeline (structural + LLM rules + remediate) after compile. Implies --lint. Override with KOMP_COMPILE_LINT_ALL.",
+        help=(
+            "Run the full lint pipeline (structural + LLM rules + remediate) after compile; implies --lint. "
+            "Default: off - explicit opt-in (compile.lint_all; --lint-all or KOMP_COMPILE_LINT_ALL)."
+        ),
         group=OUTPUT_GROUP,
         env_var=EnvVar.COMPILE_LINT_ALL,
     ),
