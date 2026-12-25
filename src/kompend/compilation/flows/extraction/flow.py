@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from kompend.compilation.asset_mention_rewriter import rewrite_asset_mentions as _rewrite_asset_mentions
@@ -230,39 +230,67 @@ def run_extraction(  # noqa: PLR0911, PLR0912, PLR0915
     if concurrency > 1 and len(items) > 1:
         # Independent sources have no ordering dependency; run them through
         # the shared pydantic-ai concurrency limiter. Progress reporting and
-        # batch-failure accounting stay serialized.
+        # batch-failure accounting stay serialized. Scheduling is bounded and
+        # stop-aware: once the batch failure tracker trips, queued sources are
+        # not started, so the failure-rate stop keeps its contract.
         source_prefix_chars: list[int] = []
         source_prefix_units: list[int] = []
         running_chars = 0
         running_units = 0
-        for idx, (source, source_chunks) in enumerate(items):
-            texts, batches_list = _source_units(source, source_chunks)
-            units = texts if agentic else batches_list
+        for idx in range(len(items)):
             source_prefix_chars.append(running_chars)
             source_prefix_units.append(running_units)
             running_chars += source_unit_chars[idx]
             running_units += source_unit_totals[idx]
         progress_lock = threading.Lock()
-        with ThreadPoolExecutor(max_workers=min(concurrency, len(items)), thread_name_prefix="kompend-extract") as pool:
-            futures = [
-                pool.submit(
-                    _process_source,
-                    idx + 1,
-                    source,
-                    source_chunks,
-                    total_chars=source_unit_chars[idx],
-                    chars_before=source_prefix_chars[idx],
-                    units_before=source_prefix_units[idx],
-                    progress_lock=progress_lock,
-                )
-                for idx, (source, source_chunks) in enumerate(items)
-            ]
-            results = [future.result() for future in futures]
-        stopped = False
-        for extraction, stop_requested in results:
-            if extraction is not None:
-                extractions.add(extraction)
-            stopped = stopped or stop_requested
+        workers = min(concurrency, len(items))
+        stopped = compiler._batch_tracker.should_stop()
+        failure: BaseException | None = None
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="kompend-extract") as pool:
+            pending: dict[Future[tuple[Extraction | None, bool]], int] = {}
+            next_idx = 0
+            while next_idx < len(items) or pending:
+                while not stopped and failure is None and next_idx < len(items) and len(pending) < workers and not compiler._batch_tracker.should_stop():
+                    idx = next_idx
+                    source, source_chunks = items[idx]
+                    pending[
+                        pool.submit(
+                            _process_source,
+                            idx + 1,
+                            source,
+                            source_chunks,
+                            total_chars=source_unit_chars[idx],
+                            chars_before=source_prefix_chars[idx],
+                            units_before=source_prefix_units[idx],
+                            progress_lock=progress_lock,
+                        )
+                    ] = idx
+                    next_idx += 1
+                if not pending:
+                    break
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    pending.pop(future, None)
+                    if future.cancelled():
+                        continue
+                    exc = future.exception()
+                    if exc is not None:
+                        if failure is None:
+                            failure = exc
+                        stopped = True
+                        continue
+                    extraction, stop_requested = future.result()
+                    if extraction is not None:
+                        extractions.add(extraction)
+                    if stop_requested or compiler._batch_tracker.should_stop():
+                        stopped = True
+                if failure is not None:
+                    stopped = True
+                    for future in list(pending):
+                        if future.cancel():
+                            pending.pop(future, None)
+        if failure is not None:
+            raise failure
         if stopped:
             logger.error(
                 "TwoPhase: stopping extraction early - %d/%d batches failed; the per-batch lines name each cause "

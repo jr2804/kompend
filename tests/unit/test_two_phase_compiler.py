@@ -322,5 +322,63 @@ def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, mo
     assert state["peak"] >= 2
 
 
+def test_parallel_extraction_stops_scheduling_after_failure_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tripped batch-failure tracker prevents queued sources from starting."""
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    files = []
+    for name in ("a.md", "b.md", "c.md"):
+        p = sources / name
+        p.write_text(f"Text for {name} about listening effort. " * 10, encoding="utf-8")
+        files.append(p)
+    config = PipelineConfig(
+        source_dir=sources,
+        output_dir=tmp_path / "wiki",
+        llm=LLMConfig(
+            default_model="ollama/test",
+            vlm_model="vlm",
+            max_concurrency=2,
+            batch_failure_threshold_min=1,
+            batch_failure_threshold_ratio=0.0,
+        ),
+        embedding=EmbeddingConfig(model="hash"),
+    )
+    config.no_cache = True
+    compiler = TwoPhaseCompiler(config=config, context_window=_make_cw())
+    started: set[str] = set()
+    lock = threading.Lock()
+
+    class _FailingExtraction:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def run(self, deps: object, **_kwargs: object) -> ExtractionOutput:
+            with lock:
+                started.add(str(getattr(deps, "source_id", "")).split(":")[0])
+            time.sleep(0.05)
+            raise RuntimeError("model cannot extract")
+
+        def run_with_messages(self, deps: object, message_history: object = None) -> tuple[ExtractionOutput, list[object]]:
+            return self.run(deps), []
+
+    monkeypatch.setattr(units_module, "ExtractionAgent", _FailingExtraction)
+    chunks = [
+        ResolvedChunk(
+            chunk=Chunk(
+                id=f"c{i}",
+                text=p.read_text(encoding="utf-8"),
+                element_types=[ElementType.TEXT],
+                source_elements=[0],
+                heading_context="Section 1",
+                source_file=p,
+            )
+        )
+        for i, p in enumerate(files)
+    ]
+    compiler.extract(chunks)
+    assert len(started) == 2
+    assert not any("c.md" in item for item in started)  # noqa: PLR2004 - test threshold
+
+
 def _make_cw() -> ContextWindow:
     return ContextWindow(max_input=8192, max_output=4096, source=ContextSource.FALLBACK)

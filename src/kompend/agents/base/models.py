@@ -10,11 +10,13 @@ capability on the agent; usage recording and response repair run in
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from pydantic_ai.concurrency import ConcurrencyLimiter
+from pydantic_ai.concurrency import AbstractConcurrencyLimiter
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from pydantic_ai.models import Model
 from pydantic_ai.models.concurrency import ConcurrencyLimitedModel
@@ -27,10 +29,81 @@ from kompend.llm.models import build_model
 from kompend.llm.providers import effective_concurrency, provider_max_connections
 from kompend.llm.request_budget import calibrated_density_for, chars_to_tokens
 
+#: Poll interval for waiters in ThreadSafeConcurrencyLimiter.
+#: Waiting is async polling rather than a blocking primitive because one
+#: limiter is shared across threads, each with its own event loop.
+_LIMITER_POLL_SECONDS: float = 0.005
+
+
 #: Shared limiters by (provider, effective limit): every agent/model built for
-#: one provider shares the same pydantic-ai ConcurrencyLimiter, so concurrent
-#: agent runs cannot overshoot the configured budget.
-_CONCURRENCY_LIMITERS: dict[tuple[str, int], ConcurrencyLimiter] = {}
+#: one provider shares the same limiter, so concurrent agent runs cannot
+#: overshoot the configured budget.
+_CONCURRENCY_LIMITERS: dict[tuple[str, int], ThreadSafeConcurrencyLimiter] = {}
+
+
+class ThreadSafeConcurrencyLimiter(AbstractConcurrencyLimiter):
+    """Cross-thread, cross-event-loop limiter for shared provider budgets.
+
+    pydantic-ai's ConcurrencyLimiter wraps an anyio.Semaphore bound to the
+    event loop that created it. Kompend runs synchronous agents on per-call
+    event loops in worker threads, and a release from one thread's loop
+    never wakes a waiter parked on another loop's semaphore. This limiter
+    uses a thread-safe semaphore and polls it asynchronously, so slots are
+    shared correctly across threads and loops while cancellation stays
+    prompt.
+    """
+
+    def __init__(self, max_running: int, *, name: str | None = None) -> None:
+        if max_running < 1:
+            raise ValueError(f"max_running must be >= 1, got {max_running}")
+        self._max_running = max_running
+        self._name = name
+        self._semaphore = threading.Semaphore(max_running)
+        self._lock = threading.Lock()
+        self._waiting = 0
+
+    @property
+    def name(self) -> str | None:
+        """Limiter name for observability."""
+        return self._name
+
+    @property
+    def max_running(self) -> int:
+        """Maximum concurrent operations allowed."""
+        return self._max_running
+
+    @property
+    def waiting_count(self) -> int:
+        """Number of operations currently waiting for a slot."""
+        with self._lock:
+            return self._waiting
+
+    @property
+    def running_count(self) -> int:
+        """Number of slots currently held."""
+        return self._max_running - self._semaphore._value  # noqa: SLF001 - read-only gauge
+
+    @property
+    def available_count(self) -> int:
+        """Number of slots currently free."""
+        return self._semaphore._value  # noqa: SLF001 - read-only gauge
+
+    async def acquire(self, source: str) -> None:
+        """Acquire a slot, waiting without blocking the event loop."""
+        if self._semaphore.acquire(blocking=False):
+            return
+        with self._lock:
+            self._waiting += 1
+        try:
+            while not self._semaphore.acquire(blocking=False):
+                await asyncio.sleep(_LIMITER_POLL_SECONDS)
+        finally:
+            with self._lock:
+                self._waiting -= 1
+
+    def release(self) -> None:
+        """Release a slot; safe from any task or thread."""
+        self._semaphore.release()
 
 
 def thinking_setting(effort: ReasoningEffort | None) -> Any:
@@ -68,12 +141,12 @@ def build_capped_model(model_string: str, *, max_concurrency: int | None = None)
     return ConcurrencyLimitedModel(model, limiter=_limiter_for(model_string, limit))
 
 
-def _limiter_for(model_string: str, limit: int) -> ConcurrencyLimiter:
+def _limiter_for(model_string: str, limit: int) -> ThreadSafeConcurrencyLimiter:
     pid = provider_id_of(model_string) or model_string
     key = (pid, limit)
     limiter = _CONCURRENCY_LIMITERS.get(key)
     if limiter is None:
-        limiter = ConcurrencyLimiter(limit, name=f"provider:{pid}")
+        limiter = ThreadSafeConcurrencyLimiter(limit, name=f"provider:{pid}")
         _CONCURRENCY_LIMITERS[key] = limiter
     return limiter
 

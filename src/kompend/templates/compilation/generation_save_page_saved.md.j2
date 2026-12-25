@@ -1,0 +1,10 @@
+---
+variables:
+  - name: title
+    required: true
+  - name: chars
+    required: true
+role: compile.generate
+response_format: text
+---
+Saved page '{{ title }}' ({{ chars }} chars) to the wiki submission.

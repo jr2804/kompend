@@ -46,6 +46,11 @@ _LISTED_STEMS: Final[int] = 20
 _RESEARCH_SPENT_TEMPLATE: Final[str] = "compilation/generation_research_spent.md.j2"
 #: What it answers when the turn already made its research call.
 _RESEARCH_TURN_TEMPLATE: Final[str] = "compilation/generation_research_turn_limit.md.j2"
+#: save_page replies and validation retries (model-facing text lives in templates).
+_PAGE_MISSING_TITLE_TEMPLATE: Final[str] = "compilation/generation_save_page_missing_title.md.j2"
+_PAGE_REJECTED_TEMPLATE: Final[str] = "compilation/generation_save_page_rejected.md.j2"
+_PAGE_UPDATED_TEMPLATE: Final[str] = "compilation/generation_save_page_updated.md.j2"
+_PAGE_SAVED_TEMPLATE: Final[str] = "compilation/generation_save_page_saved.md.j2"
 
 _loader = get_template_loader()
 logger = get_logger(__name__)
@@ -128,20 +133,21 @@ async def save_page(
         kind=kind or "concept",
     )
     if not page.title:
-        raise ModelRetry("A page needs a non-empty title; save_page again with the concept title.")
+        raise ModelRetry(_loader.render(_PAGE_MISSING_TITLE_TEMPLATE))
     reasons = _placeholder_reasons(page)
     if reasons:
-        raise ModelRetry(
-            f"Page '{page.title}' rejected ({'; '.join(reasons)}). Cite exact source labels in provenance "
-            "and in inline [sources/...] markers, then call save_page again for this page."
-        )
+        raise ModelRetry(_loader.render(_PAGE_REJECTED_TEMPLATE, title=page.title, reasons="; ".join(reasons)))
     key = normalize_concept_key(page.title)
     for idx, existing in enumerate(ctx.deps.saved_pages):
         if normalize_concept_key(existing.title) == key:
             ctx.deps.saved_pages[idx] = page
-            return f"Updated page '{page.title}'."
+            return _loader.render(_PAGE_UPDATED_TEMPLATE, title=page.title)
     ctx.deps.saved_pages.append(page)
-    return f"Saved page '{page.title}' ({len(page.content)} chars) to the wiki submission."
+    return _loader.render(
+        _PAGE_SAVED_TEMPLATE,
+        title=page.title,
+        chars=len(page.content),
+    )
 
 
 async def search_sources(

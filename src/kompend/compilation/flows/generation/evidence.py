@@ -101,7 +101,7 @@ def build_evidence_pack(
             name_hits = len(name_tokens & hits)
             def_hits = len(def_tokens & hits)
             score = 2.0 * name_hits + 0.5 * def_hits
-            if label in sources or any(label.endswith(src) or src in label for src in sources if src):
+            if label in sources or any(label.endswith(src) or label.endswith("/" + src) for src in sources if src):
                 score += 0.25
             if score > 0:
                 scored.append((score, idx))

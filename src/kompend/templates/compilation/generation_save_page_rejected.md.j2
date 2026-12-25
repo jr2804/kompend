@@ -1,0 +1,10 @@
+---
+variables:
+  - name: title
+    required: true
+  - name: reasons
+    required: true
+role: compile.generate
+response_format: text
+---
+Page '{{ title }}' rejected ({{ reasons }}). Cite exact source labels in provenance and in inline [sources/...] markers, then call save_page again for this page.

@@ -163,7 +163,6 @@ def run_reference_extraction(  # noqa: PLR0915 — per-window retry ladder; long
             agent = ReferenceExtractionAgent(
                 model_string=model_string,
                 timeout=timeout,
-                reasoning_effort=compiler._config.llm.reasoning_effort,
                 context_window=compiler._context_window.max_input,
                 usage_tracker=compiler._usage_tracker,
                 # Salvage a truncated reference list instead of failing the

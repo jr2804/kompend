@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from collections.abc import Iterator
 
@@ -214,6 +215,52 @@ class TestProviderMaxConnections:
         assert isinstance(second, ConcurrencyLimitedModel)
         assert ("my-llm", 3) in base_models._CONCURRENCY_LIMITERS
         assert first._limiter is second._limiter  # noqa: SLF001
+
+    def test_shared_limiter_releases_across_event_loops_and_threads(self) -> None:
+
+        limiter = base_models.ThreadSafeConcurrencyLimiter(1)
+        holder_acquired = threading.Event()
+        release_holder = threading.Event()
+        waiter_acquired = threading.Event()
+        errors: list[BaseException] = []
+
+        def holder() -> None:
+            async def run() -> None:
+                await limiter.acquire("holder")
+                holder_acquired.set()
+                while not release_holder.is_set():
+                    await asyncio.sleep(0.005)
+                limiter.release()
+
+            try:
+                asyncio.run(run())
+            except BaseException as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        def waiter() -> None:
+            async def run() -> None:
+                await limiter.acquire("waiter")
+                waiter_acquired.set()
+                limiter.release()
+
+            try:
+                asyncio.run(run())
+            except BaseException as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        first = threading.Thread(target=holder)
+        first.start()
+        assert holder_acquired.wait(2.0)
+        second = threading.Thread(target=waiter)
+        second.start()
+        assert not waiter_acquired.wait(0.05)
+        release_holder.set()
+        first.join(5.0)
+        second.join(5.0)
+        assert not first.is_alive()
+        assert not second.is_alive()
+        assert waiter_acquired.is_set()
+        assert errors == []
 
 
 @pytest.fixture(autouse=True)

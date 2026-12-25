@@ -162,8 +162,10 @@ actually plans against and lowers it once, for the rest of the run:
 
 Lowering is **one-way**: a provider that rejected a request of size *N* has
 rejected the evidence for a larger window. A limit at or above the current
-window is ignored — the provider either repeated the limit kompend already
-planned against, or named a number larger than the real one.
+window is ignored - the provider either repeated the limit kompend already
+planned against, or named a number larger than the real one. `clamp` and the
+read accessors hold a lock because parallel extraction threads may clamp
+concurrently; an unlocked read-modify-write could lose the lower limit.
 
 `LLMContextOverflowError` (`kompend.core.utils.exceptions`) carries the
 provider's number in `stated_limit`. `KompendAgentBase` raises it in place of

@@ -287,9 +287,15 @@ merging and targeted refinement behind an improvement gate (`kompend refine`).
   carries a deterministic compact evidence pack (`evidence.py`: definition,
   related briefs, source-attributed passages) instead of reading whole segments.
   `read_segment` remains a bounded fallback. Independent extraction sources run
-  under the shared pydantic-ai concurrency limiter (`compile.llm.max_concurrency`
-  clipped by provider `max_connections`); per-stage usage (incl. cache/reasoning
-  tokens) is recorded in `UsageTracker.per_stage`.
+  through a shared thread-safe concurrency limiter (`ThreadSafeConcurrencyLimiter`
+  implements pydantic-ai's `AbstractConcurrencyLimiter`; pydantic-ai's own
+  anyio-based limiter is loop-bound and cannot be shared across per-thread event
+  loops). Scheduling is bounded and stop-aware: a tripped batch-failure tracker
+  prevents queued sources from starting. The limit is `compile.llm.max_concurrency`
+  clipped by provider `max_connections`; per-stage usage (incl. cache/reasoning
+  tokens) is recorded in `UsageTracker.per_stage`, and `reasoning_by_stage`
+  resolves through the agent base when call sites pass the `llm` config group
+  instead of an explicit effort.
 - **The progress bar reports the units the flow works in** — the sections of
   a document (agentic extraction), its batches (the other strategies), the
   concepts of a generation segment. `ProgressFn` (`two_phase/state.py`) is

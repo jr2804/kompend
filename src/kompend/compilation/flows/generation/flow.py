@@ -103,6 +103,12 @@ _CONCEPT_STOPWORDS: Final[frozenset[str]] = frozenset(
 )
 _CONCEPT_TOKEN = re.compile(r"[a-z0-9]+")
 
+#: Bounds for the evidence window attached to fetch_concepts(): large enough
+#: to hold the matching passage, small enough that the tool result cannot
+#: crowd out the generation request.
+_EVIDENCE_WINDOW_MIN_CHARS: Final[int] = 600
+_EVIDENCE_WINDOW_MAX_CHARS: Final[int] = 3600
+
 logger = get_logger(__name__)
 
 _loader = get_template_loader()
@@ -666,7 +672,6 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             timeout=compiler._timeout,
             skills=compiler._config.skills,
             delta_retry_enabled=compiler._config.llm.delta_retry_enabled,
-            reasoning_effort=compiler._config.llm.reasoning_effort,
             context_manager=compiler._config.llm.context_manager,
             context_window=compiler._context_window.max_input,
             usage_tracker=compiler._usage_tracker,
@@ -678,7 +683,10 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         evidence_pack = build_evidence_pack(
             unit_concepts,
             segment,
-            window_chars=min(3600, max(600, source_window_chars or 3600)),
+            window_chars=min(
+                _EVIDENCE_WINDOW_MAX_CHARS,
+                max(_EVIDENCE_WINDOW_MIN_CHARS, source_window_chars or _EVIDENCE_WINDOW_MAX_CHARS),
+            ),
         )
         deps = ToolGenerationDeps(
             source_content=content_block,

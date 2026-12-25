@@ -455,7 +455,6 @@ def _section_agents(
         timeout=compiler._timeout,
         skills=compiler._config.skills,
         delta_retry_enabled=compiler._config.llm.delta_retry_enabled,
-        reasoning_effort=compiler._config.llm.reasoning_effort,
         context_manager=compiler._config.llm.context_manager,
         context_window=compiler._context_window.max_input,
         tools=tools or [],
@@ -465,7 +464,6 @@ def _section_agents(
     consolidator = MemoryConsolidationAgent(
         model_string=compiler._model or "",
         timeout=compiler._timeout,
-        reasoning_effort=compiler._config.llm.reasoning_effort,
         context_window=compiler._context_window.max_input,
         llm=compiler._config.llm,
     )
