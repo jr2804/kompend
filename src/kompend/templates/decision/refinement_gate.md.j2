@@ -1,0 +1,24 @@
+---
+variables:
+  - name: baseline_metrics
+    required: true
+  - name: candidate_metrics
+    required: true
+  - name: context
+    required: false
+role: decision.refinement-gate
+response_format: text
+temperature: 0.0
+---
+Baseline metrics (fixed probe set):
+{{ baseline_metrics }}
+
+Candidate metrics (same probe set, same judge):
+{{ candidate_metrics }}
+{% if context %}
+Run context: {{ context }}
+{% endif %}
+The deterministic gate found no strict improvement and no strict regression
+in these metrics. Answer one typed question: is the candidate worth keeping
+over the baseline? Yes keeps the candidate and may continue refining; no
+discards the candidate, keeps the baseline and stops the refinement.

@@ -60,6 +60,7 @@ class CommandModule(StrEnum):
     PURGE = "kompend.cli.cmds.purge"
     QUERY = "kompend.cli.cmds.knowledge.query"
     REFERENCES = "kompend.cli.cmds.knowledge.references"
+    REFINE = "kompend.cli.cmds.pipeline.refine"
     REVIEW = "kompend.cli.cmds.quality.review"
     SERVE = "kompend.cli.cmds.serve"
     SOURCES = "kompend.cli.cmds.pipeline.sources"
@@ -98,6 +99,7 @@ class CommandName(StrEnum):
     PURGE = "purge"
     QUERY = "query"
     REFERENCES = "references"
+    REFINE = "refine"
     REVIEW = "review"
     SERVE = "serve"
     SOURCES = "sources"
@@ -166,6 +168,12 @@ COMMANDS: Final[dict[CommandName, CommandSpec]] = {
         "index_cmd",
         HelpPanel.BUILD_PIPELINE,
         "Rebuild the vector index for semantic search.",
+    ),
+    CommandName.REFINE: CommandSpec(
+        CommandModule.REFINE,
+        "refine_cmd",
+        HelpPanel.BUILD_PIPELINE,
+        "Refine selected wiki pages behind an improvement gate.",
     ),
     # Capture & synthesis
     CommandName.CAPTURE: CommandSpec(

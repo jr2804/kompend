@@ -356,6 +356,16 @@ def test_compile_shows_traceback_on_unexpected_error(tmp_path: Path, monkeypatch
     assert "Traceback (most recent call last)" in result.output
 
 
+def test_refine_requires_at_least_one_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """knox-yedl.1: ``kompend refine`` refuses to run without a target."""
+    _make_compile_vault(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(app, ["refine"])
+    assert result.exit_code == 2
+    assert "at least one" in result.output
+
+
 def test_compile_prints_pending_notes_notice_without_distilling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Notes awaiting distillation are reported but never distilled unless asked."""
     sources = _make_compile_vault(tmp_path, pending_notes=2)

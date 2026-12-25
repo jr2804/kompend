@@ -105,6 +105,7 @@ class PipelineConfig:
     respect_gitignore: bool = True  # respect .gitignore in source dir
     recursive: bool = True  # scan sources_dir subdirectories (paths.recursive)
     compiler: Compiler = Compiler.GRAPH  # C4: compiler backend selection
+    experimental_wicer_whole_corpus: bool = False  # consent flag for the experimental whole-corpus WiCER backend
     privacy_filter: bool = True  # redact PII/secrets from parsed content
     memory_enabled: bool = True  # Track node confidence/tiers/supersession/decay
     skills: dict[str, str] = field(default_factory=dict)  # user-defined skill instructions (PydanticAI)
@@ -234,6 +235,7 @@ class PipelineConfig:
             respect_gitignore=kompend.compile.respect_gitignore,
             recursive=kompend.paths.recursive,
             compiler=Compiler(kompend.compile.compiler),
+            experimental_wicer_whole_corpus=kompend.compile.experimental_wicer_whole_corpus,
             privacy_filter=kompend.trust.privacy_filter,
             max_concurrent_heavy_parses=kompend.ingest.max_concurrent_heavy_parses,
             memory_enabled=kompend.compile.memory_enabled,

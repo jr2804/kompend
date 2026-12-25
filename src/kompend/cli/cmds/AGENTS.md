@@ -33,7 +33,7 @@ are subpackages:
 | `purge.py` | Derived-state removal | `/kompend purge` |
 | `serve.py` | MCP + web server | `/kompend mcp`, `/kompend serve` |
 | `knowledge/` | Capture, query, memory, organize, pack, attachments, references | `/kompend capture`, `/kompend learn`, `/kompend distill`, `/kompend write`, `/kompend query`, `/kompend memory`, `/kompend organize`, `/kompend pack-list`, `/kompend pack-install`, `/kompend attachments`, `/kompend references` |
-| `pipeline/` | Parse, compile, ingest, index, config, sources | `/kompend parse`, `/kompend compile`, `/kompend ingest`, `/kompend index`, `/kompend config`, `/kompend sources` |
+| `pipeline/` | Parse, compile, ingest, refine, index, config, sources | `/kompend parse`, `/kompend compile`, `/kompend ingest`, `/kompend refine`, `/kompend index`, `/kompend config`, `/kompend sources` |
 | `quality/` | Doctor, lint, review, log, status, provenance, list-parsers | `/kompend doctor`, `/kompend lint`, `/kompend review`, `/kompend log`, `/kompend status`, `/kompend provenance`, `/kompend list-parsers` |
 
 `quality/lint/` is the one nested package below a domain subpackage: the

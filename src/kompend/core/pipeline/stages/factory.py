@@ -42,7 +42,7 @@ from kompend.core.pipeline.stages.parse import build_resolver_chain
 from kompend.core.pipeline.stages.pipeline import WikiPipeline
 from kompend.core.store import vault_db_path
 from kompend.core.templates import get_template_loader
-from kompend.llm.context_window import discover_context_window
+from kompend.llm.context_window import ContextWindow, discover_context_window
 from kompend.llm.decision import decision_model_string
 from kompend.logging import get_logger
 from kompend.output.base import BaseOutputWriter
@@ -270,8 +270,10 @@ def build_pipeline(
     - HierarchicalChunker
     - Compiler selected by ``config.compiler``:
       - ``"graph"``: TwoPhaseCompiler wrapping GraphCompiler (default)
-      - ``"wicer"``: WiCERCompiler wrapping TwoPhaseCompiler (so the
-        CEGAR loop refines real synthesized pages, not raw chunk dumps)
+      - ``"wicer"``: WiCERCompiler wrapping TwoPhaseCompiler — EXPERIMENTAL,
+        benchmark-only whole-corpus mode; refused unless
+        ``config.experimental_wicer_whole_corpus`` is set. Targeted
+        refinement (the supported path) lives in ``kompend refine``.
     - Output writer selected by ``config.compile_target``
 
     Parameters
@@ -417,33 +419,22 @@ def build_pipeline(
         resolver = build_resolver_chain(config)
 
         if config.compiler == Compiler.WICER:
+            if not config.experimental_wicer_whole_corpus:
+                msg = (
+                    'compiler = "wicer" no longer selects a compile backend: whole-corpus WiCER '
+                    "recompiles every unit (a new pin set changes the generation conversation id). "
+                    "Use 'kompend refine' for targeted refinement, or set "
+                    "compile.experimental_wicer_whole_corpus = true to run the experimental "
+                    "benchmark-only whole-corpus mode explicitly."
+                )
+                raise ValueError(msg)
             base_compiler = WiCERCompiler(
                 config=config,
-                base_compiler=TwoPhaseCompiler(
-                    config=config,
-                    base=GraphCompiler(
-                        model=model,
-                        min_content_length=config.budget.min_content_length,
-                        min_concept_sources=config.budget.min_concept_sources,
-                        max_concept_pages=config.budget.max_concept_pages,
-                        display=config.display,
-                    ),
-                    context_window=cw,
-                ),
+                base_compiler=build_two_phase_compiler(config, context_window=cw),
                 context_window=cw,
             )
         elif config.compiler == Compiler.GRAPH:
-            base_compiler = TwoPhaseCompiler(
-                config=config,
-                base=GraphCompiler(
-                    model=model,
-                    min_content_length=config.budget.min_content_length,
-                    min_concept_sources=config.budget.min_concept_sources,
-                    max_concept_pages=config.budget.max_concept_pages,
-                    display=config.display,
-                ),
-                context_window=cw,
-            )
+            base_compiler = build_two_phase_compiler(config, context_window=cw)
         else:
             msg = f"Unknown compiler: {config.compiler!r}"
             raise ValueError(msg)
@@ -488,4 +479,29 @@ def build_pipeline(
             fallback_agents=fallback_agents,
         ),
         enricher=ContextualEnricher(agent=enricher_agent) if enricher_agent is not None else None,
+    )
+
+
+def build_two_phase_compiler(config: PipelineConfig, *, context_window: ContextWindow | None = None) -> TwoPhaseCompiler:
+    """The graph-backend compiler: ``TwoPhaseCompiler`` over ``GraphCompiler``.
+
+    Shared by :func:`build_pipeline` and ``kompend refine`` — refinement always
+    regenerates through this flow, whatever backend the vault config selects
+    (the experimental whole-corpus WiCER backend wraps it too).
+    """
+    model = config.llm.default_model
+    if not model:
+        msg = "LLM model required for the two-phase compiler"
+        raise ValueError(msg)
+    cw = context_window or discover_context_window(model, llm_config=config.llm)
+    return TwoPhaseCompiler(
+        config=config,
+        base=GraphCompiler(
+            model=model,
+            min_content_length=config.budget.min_content_length,
+            min_concept_sources=config.budget.min_concept_sources,
+            max_concept_pages=config.budget.max_concept_pages,
+            display=config.display,
+        ),
+        context_window=cw,
     )

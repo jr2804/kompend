@@ -47,6 +47,8 @@ from kompend.chunking.contextual import ContextualEnricher
 from kompend.compilation.concept_broker import ConceptBroker
 from kompend.compilation.context_chunk_tools import next_chunk
 from kompend.compilation.query_tools import read_page, search_wiki
+from kompend.compilation.two_phase import TwoPhaseCompiler
+from kompend.compilation.wicer import WiCERCompiler
 from kompend.core.config._configs import BudgetConfig, LlmMemoryStore, SearchConfig, SearchContextualConfig
 from kompend.core.models import Chunk, ChunkNode, ChunkTree, DocumentElement, ElementType, ParsedDocument
 from kompend.core.pipeline.config import Compiler, EmbeddingConfig, LLMConfig, PipelineConfig
@@ -106,6 +108,50 @@ class _MemoryCapability(Protocol):
 
     store: MemoryStore
     agent_name: str
+
+
+class TestCompilerBackendSelection:
+    """knox-yedl.1: whole-corpus WiCER is experimental, not a selectable backend.
+
+    The normal compile path builds the two-phase compiler; ``compiler =
+    "wicer"`` is refused without the explicit experimental consent flag,
+    because a new pin set changes the generation conversation id and
+    invalidates every finished transcript.
+    """
+
+    def test_graph_backend_is_the_two_phase_compiler(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "kompend.core.pipeline.stages.factory.discover_context_window",
+            lambda *a, **k: ContextWindow(max_input=8192, max_output=2048, source=ContextSource.FALLBACK),
+        )
+        pipeline = build_pipeline(self._config(compiler=Compiler.GRAPH))
+        assert isinstance(pipeline.compiler, TwoPhaseCompiler)
+
+    def test_wicer_backend_without_the_flag_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "kompend.core.pipeline.stages.factory.discover_context_window",
+            lambda *a, **k: ContextWindow(max_input=8192, max_output=2048, source=ContextSource.FALLBACK),
+        )
+        with pytest.raises(ValueError, match="kompend refine"):
+            build_pipeline(self._config(compiler=Compiler.WICER))
+
+    def test_wicer_backend_with_the_flag_builds_the_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            "kompend.core.pipeline.stages.factory.discover_context_window",
+            lambda *a, **k: ContextWindow(max_input=8192, max_output=2048, source=ContextSource.FALLBACK),
+        )
+        pipeline = build_pipeline(self._config(compiler=Compiler.WICER, experimental_wicer_whole_corpus=True))
+        assert isinstance(pipeline.compiler, WiCERCompiler)
+
+    def _config(self, compiler: Compiler, *, experimental_wicer_whole_corpus: bool = False) -> PipelineConfig:
+        return PipelineConfig(
+            source_dir=make_tmp_vault(),
+            output_dir=make_tmp_vault(),
+            llm=LLMConfig(default_model="ollama/gpt-oss:20b", vlm_model="vlm"),
+            embedding=EmbeddingConfig(model="hash"),
+            compiler=compiler,
+            experimental_wicer_whole_corpus=experimental_wicer_whole_corpus,
+        )
 
 
 class TestSummarizerAgentWiring:

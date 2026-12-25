@@ -7,7 +7,7 @@ from typing import Annotated
 
 from cyclopts import Parameter
 
-from kompend.cli.args.common import LLM_GROUP, OUTPUT_GROUP, SOURCES_GROUP
+from kompend.cli.args.common import LLM_GROUP, OUTPUT_GROUP, PIPELINE_GROUP, SOURCES_GROUP
 from kompend.core.env import EnvVar
 
 # ── `compile` command surface ───────────────────────────────────────────
@@ -19,6 +19,38 @@ OnlineUrls = Annotated[
         name="--url",
         help="URLs to download before processing (repeatable).",
         group=SOURCES_GROUP,
+    ),
+]
+
+# ── `refine` command surface ────────────────────────────────────────────
+
+RefinePage = Annotated[
+    list[str] | None,
+    Parameter(
+        negative="",
+        name="--page",
+        help="Wiki page to refine — node id or page title (repeatable).",
+        group=PIPELINE_GROUP,
+    ),
+]
+
+RefineConcept = Annotated[
+    list[str] | None,
+    Parameter(
+        negative="",
+        name="--concept",
+        help="Concept to refine, by name (repeatable).",
+        group=PIPELINE_GROUP,
+    ),
+]
+
+RefineSource = Annotated[
+    list[str] | None,
+    Parameter(
+        negative="",
+        name="--source",
+        help="Source to refine, by stem (repeatable).",
+        group=PIPELINE_GROUP,
     ),
 ]
 

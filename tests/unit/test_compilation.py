@@ -1926,7 +1926,15 @@ class TestWiCERCaching:
         compiler = self._compiler(tmp_path)
         probes = [{"question": "What is WiCER?", "answer": "An iterative loop."}]
         batch = [(0, probes[0])]
-        judged = [{"question": "What is WiCER?", "expected_answer": "An iterative loop.", "found_answer": "An iterative loop.", "correct": True}]
+        judged = [
+            {
+                "question": "What is WiCER?",
+                "expected_answer": "An iterative loop.",
+                "found_answer": "An iterative loop.",
+                "correct": True,
+                "score": 5,
+            }
+        ]
 
         with patch.object(WicerEvaluateAgent, "run", return_value=WicerEvaluateOutput(results=judged)) as judge_run:
             first = compiler._run_judge("the wiki text", batch, {})

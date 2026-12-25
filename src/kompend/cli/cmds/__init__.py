@@ -5,7 +5,7 @@ standalone modules:
 
 Subpackages:
 
-- ``pipeline/``   — ``compile``, ``ingest``, ``parse``, ``config``, ``sources``
+- ``pipeline/``   — ``compile``, ``ingest``, ``parse``, ``refine``, ``config``, ``sources``
 - ``quality/``    — ``doctor``, ``lint``, ``review``, ``log``
 - ``knowledge/``  — ``query``, ``capture``, ``learn``, ``distill``, ``write``,
                      ``organize``, ``memory``, ``pack``

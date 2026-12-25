@@ -4,9 +4,6 @@
 # runtime settings come from your global config (~/.config/kompend/config.toml)
 # or the seeded vault's .kompend/config.toml.
 
-[compile]
-compiler = "wicer"
-
 [lint]
 enabled = [
     "broken-wikilinks",

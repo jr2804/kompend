@@ -143,6 +143,13 @@ class WicerEvalResult(BaseModel):
     expected_answer: str = ""
     found_answer: str = ""
     correct: bool = False
+    #: Correctness score 1-5 the judge assigned (1 = catastrophic: the
+    #: answer is wrong or a critical fact is missing; 5 = fully correct and
+    #: complete). The improvement gate reads it: a candidate whose scores
+    #: regress is a regression even when the pass count holds. The default
+    #: is the neutral middle, so a verdict that predates the field neither
+    #: invents a catastrophe nor credits a perfect one.
+    score: int = Field(default=3, ge=1, le=5)
 
 
 class WicerEvaluateOutput(BaseModel):

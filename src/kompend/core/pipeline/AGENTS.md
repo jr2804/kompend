@@ -14,7 +14,7 @@ persistence, and standalone ingestion.
 | Module                        | Contents |
 | ----------------------------- | -------- |
 | `stages/pipeline.py`          | `WikiPipeline` — 5-tier orchestrator, `ProgressCallback` |
-| `stages/factory.py`           | `build_pipeline` — pipeline factory |
+| `stages/factory.py`           | `build_pipeline` — pipeline factory; `build_two_phase_compiler` — the two-phase backend shared with `kompend refine`. `compiler = "wicer"` is refused unless `compile.experimental_wicer_whole_corpus` is set (whole-corpus WiCER is experimental; targeted refinement is `kompend refine`) |
 | `stages/parse.py`             | Tier 1 dispatch: `parse_and_chunk`, node-weighted summary progress (`_summarize_trees`), worker pool, dedup gate, attachments, `build_resolver_chain` (VLM captioning plus the optional decision-model relevance gate) and `build_figure_gate` -- the one factory every figure path uses, so resolver chunks and standalone attachments ask the same model the same question; heavy parses are serialized by one `HeavyParseGuard` (`preprocessing/host_memory.py`) — the memory headroom half is checked in the parser, which holds the routing plan |
 | `stages/parse_sources.py`     | One source through Tier 1: `_process_single_source` (returns `list[ChunkTree]` — one tree per document), `_parse_source`, page-range splitting seam (`preprocessing.splitting`), privacy filter, dedup warning. A `ChunkingError` fails that one document (`chunk` row `failed`, repro bundle) and the run continues |
 | `stages/parse_store.py`       | Stage-side parse-cache adapter: `_load_cache`, `_save_cache`, `_try_load_parsed_cache`, `_try_load_chunk_cache`, `_chunk_cache_deps`, `parse_identity` |

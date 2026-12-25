@@ -9,7 +9,6 @@ importing the compiler.
 from __future__ import annotations
 
 import threading
-
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
