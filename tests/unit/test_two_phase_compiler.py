@@ -40,6 +40,44 @@ _GENERATE_PROMPT = 200
 _GENERATE_COMPLETION = 100
 
 
+class TestReferenceExtractionGate:
+    """knox-m83i.6: the reference pre-pass is opt-in; a default compile makes zero reference calls."""
+
+    def test_default_compile_makes_no_reference_extraction_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            "kompend.compilation.two_phase.compiler.run_reference_extraction",
+            lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        vault = make_tmp_vault()
+        compiler = _compiler(vault)
+
+        _run_compile(compiler, vault)
+
+        assert calls == [], "the default compile must not run the reference-extraction pre-pass"
+
+    def test_enabled_gate_runs_the_pre_pass_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            "kompend.compilation.two_phase.compiler.run_reference_extraction",
+            lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        vault = make_tmp_vault()
+        config = PipelineConfig(
+            source_dir=vault / "sources",
+            output_dir=vault / "wiki",
+            llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
+            embedding=EmbeddingConfig(model="model"),
+            reference_extraction=True,
+        )
+        config.no_cache = True
+        compiler = TwoPhaseCompiler(config=config, context_window=_make_cw())
+
+        _run_compile(compiler, vault)
+
+        assert len(calls) == 1, "the enabled gate must run the pre-pass exactly once"
+
+
 def test_phase_lines_carry_the_calls_the_run_made(caplog: pytest.LogCaptureFixture) -> None:
     """Every phase line reports the calls its own phase made."""
     vault = make_tmp_vault()

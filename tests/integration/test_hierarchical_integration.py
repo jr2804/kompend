@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from kompend.chunking import HierarchicalChunker
-from kompend.compilation.graph import GraphCompiler
 from kompend.core.models import (
     ChunkStrategy,
     ChunkTree,
@@ -25,7 +24,6 @@ from kompend.core.models import (
     DocumentElement,
     ElementType,
     ParsedDocument,
-    ResolvedChunk,
     StructuredEquation,
     StructuredFigure,
     StructuredTable,
@@ -35,7 +33,6 @@ from kompend.core.models.enums import NodeType
 from kompend.core.models.structured import structured_to_text
 from kompend.core.resolution.entity_registry import EntityRegistry
 from kompend.core.resolution.xref_checker import CrossReferenceChecker
-from kompend.preprocessing.parsers import build_parser
 from kompend.search.adaptive_retriever import AdaptiveRetriever
 from kompend.search.budget import ContextBudgetManager, RetrievalMode
 from tests.fixtures.documents import make_test_doc
@@ -427,67 +424,14 @@ class TestWikiNodeHierarchy:
         assert hasattr(node, "structured_sections")
         assert node.structured_sections == {}
 
-    def test_compile_single_pdf_produces_hierarchy(self, source_pdfs: list[Path]) -> None:
-        """Compiling a real PDF produces WikiNodes with hierarchy fields."""
-        if not source_pdfs:
-            pytest.skip("No PDFs in tests/data/sources/")
-        try:
-            parser = build_parser().route(source_pdfs[0])
-        except Exception:
-            pytest.skip("No PDF parser backend installed")
-        if parser is None:
-            pytest.skip("The configured backend does not claim .pdf")
-        doc = parser.parse(source_pdfs[0])
-        chunker = HierarchicalChunker(max_tokens=512)
-        tree = chunker.chunk(doc)
-        chunks = [n.chunk for n in tree.leaves() if n.chunk]
-        resolved = [ResolvedChunk(chunk=c) for c in chunks]
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(resolved, trees=[tree])
-        assert len(wiki.nodes) > 0
-        # Hierarchy fields exist on WikiNode dataclass (verified in test_wikinode_hierarchy_fields_exist)
-        # Full hierarchy population requires pipeline._build_wiki_hierarchy()
-        assert all(hasattr(n, "parent_id") for n in wiki.nodes)
-        assert all(hasattr(n, "children_ids") for n in wiki.nodes)
-        assert all(hasattr(n, "depth") for n in wiki.nodes)
-        assert all(hasattr(n, "heading_chain") for n in wiki.nodes)
-
 
 # ---------------------------------------------------------------------------
-# 8. End-to-end pipeline smoke
+# 8. End-to-end chunking smoke
 # ---------------------------------------------------------------------------
 
 
 class TestEndToEndPipeline:
-    """Full pipeline: parse → chunk → resolve → compile → output."""
-
-    def test_full_pipeline_no_errors(self) -> None:
-        """Full pipeline runs without errors on a test document."""
-        doc = make_test_doc(num_paragraphs=3, include_tables=True, include_code=True, include_images=True)
-        chunker = HierarchicalChunker(max_tokens=512)
-        tree = chunker.chunk(doc)
-        assert isinstance(tree, ChunkTree)
-        assert tree.strategy in (ChunkStrategy.SINGLE_PASS, ChunkStrategy.TWO_LEVEL)
-        chunks = _leaf_chunks(tree)
-        assert len(chunks) > 0
-        resolved = [ResolvedChunk(chunk=c) for c in chunks]
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(resolved, trees=[tree])
-        assert len(wiki.nodes) > 0
-        assert len(wiki.toc) > 0
-        assert wiki.quality_score >= 0.0
-
-    def test_structured_sections_in_wiki_output(self) -> None:
-        """Compiled wiki nodes contain structured_sections from tables."""
-        doc = make_test_doc(num_paragraphs=0, include_tables=True, include_code=False, include_images=False)
-        chunker = HierarchicalChunker(max_tokens=512)
-        tree = chunker.chunk(doc)
-        chunks = _leaf_chunks(tree)
-        resolved = [ResolvedChunk(chunk=c) for c in chunks]
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(resolved, trees=[tree])
-        has_structured = any(n.structured_sections for n in wiki.nodes)
-        assert has_structured, "No WikiNodes have structured_sections populated"
+    """End-to-end chunk tree: every element covered; an empty document yields no leaves."""
 
     def test_all_element_types_covered(self) -> None:
         """All non-HEADING, non-METADATA elements are covered by leaf chunks."""

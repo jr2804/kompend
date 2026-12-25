@@ -1,8 +1,8 @@
 """Tests for the shared structural-concept filter (single source of truth).
 
-Both the ``wicer`` (GraphCompiler) and TwoPhase backends must reject the
-same table/spreadsheet structural artifacts, so the logic lives in
-``kompend.compilation.concept_keys`` and is exercised from here.
+The compilation backends must reject the same table/spreadsheet structural
+artifacts, so the logic lives in ``kompend.compilation.concept_keys`` and is
+exercised from here.
 """
 
 from __future__ import annotations

@@ -24,7 +24,6 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, Tool
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord, SqliteStepStore
 
 from kompend.agents.failure import AgentFailureKind, classify_agent_failure
-from kompend.compilation import GraphCompiler
 from kompend.compilation.flows.generation import (
     PlaceholderMarker,
     PlaceholderPageError,
@@ -311,7 +310,7 @@ def _compiler() -> TwoPhaseCompiler:
         embedding=EmbeddingConfig(model="hash"),
     )
     config.no_cache = True
-    return TwoPhaseCompiler(config=config, base=GraphCompiler("model"))
+    return TwoPhaseCompiler(config=config)
 
 
 def _compiler_no_cache() -> TwoPhaseCompiler:

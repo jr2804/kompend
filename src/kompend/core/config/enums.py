@@ -36,8 +36,8 @@ class AttachmentMode(StrEnum):
 class Compiler(StrEnum):
     """Compiler backend selection.
 
-    - ``GRAPH``: TwoPhaseCompiler over GraphCompiler (heading-based grouping,
-      default) - the only backend the normal compile path selects.
+    - ``GRAPH``: TwoPhaseCompiler (heading-based grouping, default) - the
+      only backend the normal compile path selects.
     - ``WICER``: WiCERCompiler (whole-corpus compile-evaluate-refine loop),
       EXPERIMENTAL and benchmark-only: the factory refuses it unless
       ``compile.experimental_wicer_whole_corpus`` is set, because a new pin

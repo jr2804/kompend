@@ -15,7 +15,6 @@ import pytest
 
 from kompend.compilation.base import BaseCompiler
 from kompend.compilation.flows.generation import assemble_wiki
-from kompend.compilation.graph import GraphCompiler
 from kompend.compilation.two_phase import ExtractionSet, TwoPhaseCompiler, upsert_node
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import WikiNode
@@ -176,6 +175,5 @@ def _assemble_compiler() -> TwoPhaseCompiler:
     config.no_cache = True
     return TwoPhaseCompiler(
         config=config,
-        base=GraphCompiler("model"),
         context_window=ContextWindow(max_input=128000, max_output=32768, source=ContextSource.FALLBACK),
     )

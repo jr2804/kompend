@@ -148,6 +148,20 @@ CompileLintAll = Annotated[
     ),
 ]
 
+ReferenceExtraction = Annotated[
+    bool | None,
+    Parameter(
+        name="--references",
+        help=(
+            "Run the reference-extraction pre-pass before extraction (LLM calls per source; bibliography "
+            "sections stay in source chunks when off). Default: off - explicit opt-in "
+            "(compile.reference_extraction; --references or KOMP_COMPILE_REFERENCE_EXTRACTION)."
+        ),
+        group=PIPELINE_GROUP,
+        env_var=EnvVar.COMPILE_REFERENCE_EXTRACTION,
+    ),
+]
+
 
 LlmDefaultModel = Annotated[
     str | None,

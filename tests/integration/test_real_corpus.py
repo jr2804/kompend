@@ -5,10 +5,9 @@ LiteParse (Rust-core, ~30x faster than Docling) and runs the resulting
 chunks through the real graph compiler. Session-scoped fixtures cache the
 parsed documents so the 7 tests share one parse pass.
 
-No LLM/VLM/embedding calls — GraphCompiler is a deterministic, prompt-free
-compiler that builds nodes/edges from chunk text. See
-``tests/integration/test_pipeline_mock.py`` for the mock pattern, and
-``tests/AGENTS.md`` for the "no real engine calls" rule.
+No LLM/VLM/embedding calls — these integration tests cover parsing, ingest
+and download only. See ``tests/integration/test_pipeline_mock.py`` for the
+mock pattern, and ``tests/AGENTS.md`` for the "no real engine calls" rule.
 
 Skip guards:
   - ``_skip_no_pdfs``:  tests/data/sources/ is empty
@@ -31,9 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from kompend.chunking import HierarchicalChunker
-from kompend.compilation.graph import GraphCompiler
-from kompend.core.models import ParsedDocument, ResolvedChunk
+from kompend.core.models import ParsedDocument
 from kompend.preprocessing.downloaders.http_downloader import HTTPDownloader
 from kompend.preprocessing.parsers import ParserBackend, build_parser
 
@@ -87,28 +84,6 @@ class TestRealCorpusParse:
             assert text_chars > 50, f"{pdf.name}: only {text_chars} chars extracted"
 
 
-@pytest.mark.skipif(not _PARSER_OK, reason="No PDF parser backend available")
-class TestRealCorpusWiki:
-    """Build a compiled wiki from real PDFs (chunk + compile, no LLM)."""
-
-    def test_compile_first_pdf_to_wiki(self, resolved_chunks_sample: list[ResolvedChunk]) -> None:
-        """Compile the first PDF's chunks into a CompiledWiki."""
-        assert len(resolved_chunks_sample) > 0, "No chunks resolved from the sample"
-
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(resolved_chunks_sample)
-        assert len(wiki.nodes) > 0
-        assert len(wiki.toc) >= 0
-        assert wiki.quality_score >= 0.0
-
-    def test_compile_all_pdfs_to_wiki(self, resolved_chunks_sample: list[ResolvedChunk]) -> None:
-        """Compile all sampled chunks — verify no crashes."""
-        assert len(resolved_chunks_sample) > 0
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(resolved_chunks_sample)
-        assert len(wiki.nodes) > 0, "No nodes from any sampled PDF"
-
-
 class TestURLDownload:
     """Download URLs from tests/data/sources/urls.txt.
 
@@ -132,19 +107,6 @@ class TestURLDownload:
             pytest.skip(f"Could not download {test_urls[0]} (network or access issue)")
         assert path.exists()
         assert path.stat().st_size > 0
-
-
-@pytest.fixture(scope="session")
-def resolved_chunks_sample(parsed_docs_sample: dict[Path, ParsedDocument]) -> list[ResolvedChunk]:
-    """Chunk every parsed document once and expose a flat list."""
-    chunker = HierarchicalChunker(max_tokens=512)
-    out: list[ResolvedChunk] = []
-    for doc in parsed_docs_sample.values():
-        tree = chunker.chunk(doc)
-        for node in tree.leaves():
-            if node.chunk:
-                out.append(ResolvedChunk(chunk=node.chunk) if isinstance(node.chunk, object) else node.chunk)
-    return out
 
 
 @pytest.fixture(scope="session")

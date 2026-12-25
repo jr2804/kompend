@@ -30,7 +30,6 @@ from pydantic_ai_harness.step_persistence import ContinuableSnapshot, RunRecord,
 from kompend.agents.context import ContextCause, ContextOverflow, ContextSizes, estimate_history_tokens
 from kompend.agents.failure import EmptyAnswerError
 from kompend.agents.types import ResearchBudget, ToolGenerationDeps
-from kompend.compilation import GraphCompiler
 from kompend.compilation.flows.generation import flow as gen_flow
 from kompend.compilation.flows.generation import prepare_concepts
 from kompend.compilation.flows.generation.flow import generate_all_pages_agentic
@@ -1192,7 +1191,7 @@ def _compiler(*, budget: BudgetConfig | None = None) -> TwoPhaseCompiler:
         budget=budget or BudgetConfig(),
     )
     config.no_cache = True
-    return TwoPhaseCompiler(config=config, base=GraphCompiler("model"))
+    return TwoPhaseCompiler(config=config)
 
 
 def _fake_index() -> tuple[MagicMock, list[MagicMock]]:

@@ -894,6 +894,25 @@ class TestRemovedConfigKeys:
 
         assert any("compile.mode" in entry.key for entry in report.entries)
 
+    def test_removed_concept_budget_keys_are_stripped_with_a_warning(self, tmp_path: Any, monkeypatch: Any, caplog: pytest.LogCaptureFixture) -> None:
+        """knox-m83i.2: the dead concept-page budgets only the removed legacy
+        compiler read are stripped with a warning and stay out of the schema.
+        """
+        config_file = tmp_path / "kompend.toml"
+        config_file.write_text("[compile.budget]\nmin_concept_sources = 2\nmax_concept_pages = 50\n")
+        monkeypatch.chdir(tmp_path)
+
+        with caplog.at_level("WARNING"):
+            cfg = resolve_config()
+            model = cfg.kompend
+
+        messages = [r.getMessage() for r in caplog.records]
+        for key in ("compile.budget.min_concept_sources", "compile.budget.max_concept_pages"):
+            assert any(key in message for message in messages), key
+        assert not hasattr(model.compile.budget, "min_concept_sources")
+        assert not hasattr(model.compile.budget, "max_concept_pages")
+        assert {"min_concept_sources", "max_concept_pages"} <= set(REMOVED_KEYS["compile.budget"])
+
     def test_display_value_reaches_the_consumer(self, tmp_path: Any, monkeypatch: Any) -> None:
         """A user-set display value must be the value the consumer sees.
 

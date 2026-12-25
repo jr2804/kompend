@@ -727,7 +727,7 @@ pydantic-ai agent runs — including the agent run, every model request,
 and every tool call — so you can replay and inspect exactly what the
 compiler's agents did, including where a local/quantized model hits its
 retry ceiling or where the WiCER evaluate/probe steps diverge from the
-graph compiler.
+generation flow.
 
 The SDKs are already shipped with kompend (`opentelemetry-sdk` is an
 optional `otel` extra). Enable tracing with two environment variables:

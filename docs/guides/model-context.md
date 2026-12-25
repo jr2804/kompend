@@ -318,8 +318,6 @@ Beyond token budgets, `BudgetConfig` provides content-quality controls:
 | Field | Default | Env var | Purpose |
 |-------|---------|---------|---------|
 | `min_content_length` | `50` | `KOMP_BUDGET_MIN_CONTENT_LENGTH` | Warning threshold for body length (heading-only fragments are dropped, short pages are kept) |
-| `min_concept_sources` | `2` | `KOMP_BUDGET_MIN_CONCEPT_SOURCES` | Min distinct sources for a cross-cutting concept page |
-| `max_concept_pages` | `50` | `KOMP_BUDGET_MAX_CONCEPT_PAGES` | Warning threshold for generated concept pages (all candidates are compiled) |
 | `concepts_per_batch` | `8` | `KOMP_BUDGET_CONCEPTS_PER_BATCH` | Concepts extracted per LLM batch |
 | `wicer_max_iterations` | `0` | `KOMP_BUDGET_WICER_MAX_ITERATIONS` | Experimental whole-corpus loop: `0` runs until the loop converges |
 | `wicer_max_seconds` | `1800` | `KOMP_BUDGET_WICER_MAX_SECONDS` | Ceiling on the experimental loop's derived per-pass refinement budget (`0` leaves it unbounded; the blind compile is never charged to it) |
@@ -359,9 +357,8 @@ piece of work needs:
   `capture_source_char_max` (the agent pages through it with the offset the
   reply names) — the tail always reaches the model, the cost is extra LLM
   calls.
-- **Thresholds warn, they do not drop.** `min_content_length` and
-  `max_concept_pages` log a warning when a page is short or a run produces
-  many concept pages; the content is still compiled.
+- **Thresholds warn, they do not drop.** `min_content_length` logs a
+  warning when a page is short; the content is still compiled.
 - **Only empty content is dropped.** A page without any body text has
   nothing to compile.
 - **Timeouts and loops are the only stop reasons.** A provider timeout, a
@@ -509,8 +506,6 @@ default_model = "ollama/llama3.1"
 # Smaller chunks for finer retrieval granularity.
 chunk_size_min = 2048
 chunk_size_max = 24576      # 32K context − 8192 reserve_tokens
-# Lower concept-page generation to reduce LLM calls.
-max_concept_pages = 20
 # Tighter output budgets — small models work better with focused prompts.
 ```
 
@@ -545,8 +540,6 @@ fallback_chain = ["anthropic/claude-3.5-sonnet", "openai/gpt-4o"]
 [compile.budget]
 # Larger chunks leverage the model's long-context reasoning.
 chunk_size_max = 131072     # default — already optimal
-# Richer concept pages for deep knowledge bases.
-max_concept_pages = 100
 ```
 
 **When to use:** Large document corpora (500+ pages), research compendia,

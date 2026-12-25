@@ -108,6 +108,7 @@ class PipelineConfig:
     experimental_wicer_whole_corpus: bool = False  # consent flag for the experimental whole-corpus WiCER backend
     privacy_filter: bool = True  # redact PII/secrets from parsed content
     memory_enabled: bool = True  # Track node confidence/tiers/supersession/decay
+    reference_extraction: bool = False  # compile.reference_extraction: opt-in reference pre-pass
     skills: dict[str, str] = field(default_factory=dict)  # user-defined skill instructions (PydanticAI)
     extraction_categories: dict[str, str] = field(default_factory=dict)  # compile.extraction.categories (extra page kinds)
     memory_half_life_days: float = 90.0  # Retention half-life in days
@@ -239,6 +240,7 @@ class PipelineConfig:
             privacy_filter=kompend.trust.privacy_filter,
             max_concurrent_heavy_parses=kompend.ingest.max_concurrent_heavy_parses,
             memory_enabled=kompend.compile.memory_enabled,
+            reference_extraction=kompend.compile.reference_extraction,
             memory_half_life_days=kompend.compile.memory_half_life_days,
             memory_decay_threshold=kompend.compile.memory_decay_threshold,
             notes_file=notes_file,

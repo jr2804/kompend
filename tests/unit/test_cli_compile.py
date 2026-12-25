@@ -70,6 +70,26 @@ class TestCompileLintDefaults:
         assert cfg.kompend.compile.lint_all is True
 
 
+class TestReferenceExtractionFlag:
+    """knox-m83i.6: reference extraction is off by default; config/env/CLI opt in."""
+
+    def test_config_default_is_off(self) -> None:
+        assert KompendConfig().compile.reference_extraction is False
+
+    def test_cli_flag_maps_to_config_override(self) -> None:
+        overrides = _build_cli_overrides(reference_extraction=True)
+        assert overrides["compile.reference_extraction"] is True
+
+    def test_unset_flag_is_omitted_from_overrides(self) -> None:
+        assert "compile.reference_extraction" not in _build_cli_overrides()
+
+    def test_env_var_resolves(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("KOMP_COMPILE_REFERENCE_EXTRACTION", "true")
+        cfg = resolve_config()
+        assert cfg.kompend.compile.reference_extraction is True
+
+
 def test_cli_overrides_include_vlm_model() -> None:
     overrides = _build_cli_overrides(vlm_model="openai/gpt-4o")
     assert overrides["compile.llm.vlm_model"] == "openai/gpt-4o"

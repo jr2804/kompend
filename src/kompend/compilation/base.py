@@ -6,7 +6,6 @@ import re
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable
-from typing import TypeVar
 
 from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.compilation.two_phase.writer import merge_node
@@ -16,9 +15,6 @@ from kompend.core.models.metadata import meta_str_list
 from kompend.core.paths import safe_stem
 from kompend.core.reporting.progress import ProgressLog
 from kompend.logging import get_logger
-
-#: Generic group key — compilers key groups by heading/source tuples.
-K = TypeVar("K")
 
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
 
@@ -63,8 +59,7 @@ class BaseCompiler(ABC):
             compile-evaluate-refine loop. Synthesis-based compilers
             (e.g. :class:`TwoPhaseCompiler`) inject these as explicit
             constraints in the generation prompt. Compilers that only
-            rearrange raw chunk text (e.g. :class:`GraphCompiler`)
-            ignore this parameter.
+            rearrange raw chunk text ignore this parameter.
         """
         ...
 
@@ -133,41 +128,6 @@ class BaseCompiler(ABC):
         """Return character count of body text, excluding headings and whitespace."""
         body_lines = [line for line in (text or "").splitlines() if line.strip() and not _HEADING_RE.match(line)]
         return len("\n".join(body_lines).strip())
-
-    @staticmethod
-    def filter_empty_groups(
-        groups: dict[K, list[ResolvedChunk]],
-        *,
-        min_content_length: int,
-    ) -> dict[K, list[ResolvedChunk]]:
-        """Remove groups that carry no body text at all.
-
-        Content is measured after stripping markdown headings and
-        whitespace. A group whose chunks are heading-only has nothing to
-        compile and is dropped. A group with *any* body text is kept, even
-        when it is shorter than *min_content_length* — that value is a
-        warning threshold, never an exclusion: no document is dropped for
-        being small. The ``_root`` group is always retained.
-        """
-        kept: dict[K, list[ResolvedChunk]] = {}
-        for heading, group_chunks in groups.items():
-            if heading == "_root":
-                kept[heading] = group_chunks
-                continue
-            merged = "\n\n".join(rc.chunk.text for rc in group_chunks if rc.chunk.text)
-            body_len = BaseCompiler.effective_content_length(merged)
-            if body_len <= 0:
-                logger.debug("Removed empty group '%s' (no body text)", heading)
-                continue
-            kept[heading] = group_chunks
-            if body_len < min_content_length:
-                logger.warning(
-                    "Group '%s' has only %d chars of body (below min_content_length=%d) — kept; content is never dropped for being short",
-                    heading,
-                    body_len,
-                    min_content_length,
-                )
-        return kept
 
     @staticmethod
     def filter_empty_nodes(
@@ -250,45 +210,6 @@ class BaseCompiler(ABC):
                     survivor.title,
                 )
         return kept
-
-    @staticmethod
-    def deduplicate_group_text(group_chunks: list[ResolvedChunk]) -> str:
-        """Merge chunks for one heading group, removing repeated paragraphs.
-
-        The chunker prefixes each text chunk with ``[heading]`` and headings
-        may be repeated across overlapping chunks. This method strips the
-        prefix, tracks already-seen paragraphs (case/whitespace-normalised),
-        and returns the deduplicated body text.
-        """
-        seen: set[str] = set()
-        out_paragraphs: list[str] = []
-        for rc in group_chunks:
-            text = (rc.chunk.text or "").strip()
-            if not text:
-                continue
-            # Strip leading ``[heading_context] `` prefix added by the chunker.
-            if text.startswith("["):
-                close = text.find("] ")
-                if close != -1:
-                    text = text[close + 2 :]
-            for raw_para in text.split("\n\n"):
-                para = raw_para.strip()
-                if not para:
-                    continue
-                # Strip another bracket prefix if it appears inside a paragraph.
-                if para.startswith("["):
-                    close = para.find("] ")
-                    if close != -1:
-                        stripped = para[close + 2 :].strip()
-                        if not stripped:
-                            continue
-                        para = stripped
-                normalized = " ".join(para.split()).lower()
-                if normalized in seen:
-                    continue
-                seen.add(normalized)
-                out_paragraphs.append(para)
-        return "\n\n".join(out_paragraphs)
 
     @staticmethod
     def disambiguate_duplicate_titles(

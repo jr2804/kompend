@@ -1,14 +1,12 @@
-"""Shared concept-key helpers used by every compiler backend.
+"""Shared concept-key helpers used by the compilation backends.
 
-Both :class:`~kompend.compilation.graph.GraphCompiler` (the ``wicer`` base)
-and :class:`~kompend.compilation.two_phase.TwoPhaseCompiler` need to decide
-whether a candidate name is a real concept or a structural artifact pulled
-out of tables/spreadsheets. Putting the normalization + structural filter
-here keeps a single source of truth so the two backends never drift apart.
+:class:`~kompend.compilation.two_phase.TwoPhaseCompiler` (and the refined
+generation flow) need to decide whether a candidate name is a real concept
+or a structural artifact pulled out of tables/spreadsheets. Putting the
+normalization + structural filter here keeps a single source of truth.
 
-The module is deliberately dependency-free (stdlib only) so that importing
-it from :mod:`graph` cannot create a circular import: ``graph → base →
-two_phase`` would otherwise loop back to ``graph``.
+The module is deliberately dependency-free (stdlib only) so it never
+creates a circular import.
 """
 
 from __future__ import annotations

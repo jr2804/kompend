@@ -72,6 +72,7 @@ only when every stored dependency still matches the caller's.
 - **Value**: `Extraction` (summary, entities, concepts, tags)
 - **Hooks**: `TwoPhaseCompiler._extract_one()` in `two_phase.py`
 - **On hit**: skips LLM extraction call for that source
+- **Gate**: the reference-extraction pre-pass that runs before extraction (and caches its located sections) is opt-in via `compile.reference_extraction` (default off) — when off, no reference calls are made and bibliography sections stay in source chunks
 
 ### Layer 5: Generation Cache (Tier 3 Phase 2, *new*)
 

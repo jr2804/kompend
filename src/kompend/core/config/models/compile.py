@@ -69,7 +69,6 @@ class BudgetConfig(_KompendBaseModel):
     #: Warning threshold for the body length of a group/node. Content below
     #: it is kept — the value never excludes anything.
     min_content_length: int = Field(default=50, validation_alias=EnvVar.BUDGET_MIN_CONTENT_LENGTH)
-    min_concept_sources: int = Field(default=2, validation_alias=EnvVar.BUDGET_MIN_CONCEPT_SOURCES)
     #: Minimum distinct sources an entity must span before the two-phase
     #: compiler emits a standalone entity page. Entities below it stay folded
     #: into their source summary pages — the mention is not lost.
@@ -78,9 +77,6 @@ class BudgetConfig(_KompendBaseModel):
     #: ``{"Organization": 1}``. Types are matched case-insensitively; types
     #: not listed use the default.
     entity_min_sources_by_type: dict[str, Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
-    #: Warning threshold for the number of concept pages. Above it every
-    #: candidate is compiled — the value never drops a candidate.
-    max_concept_pages: int = Field(default=50, validation_alias=EnvVar.BUDGET_MAX_CONCEPT_PAGES)
     chunk_size_min: int = Field(default=2048, validation_alias=EnvVar.BUDGET_CHUNK_SIZE_MIN)
     chunk_size_max: int = Field(default=131072, validation_alias=EnvVar.BUDGET_CHUNK_SIZE_MAX)
     #: Characters per payload window of the summarizer. One window costs one
@@ -296,6 +292,11 @@ class CompileConfig(_KompendBaseModel):
     #: Full lint pipeline after compile (structural + LLM rules + remediate).
     #: Off by default: the LLM pass costs minutes per compile and must be asked for.
     lint_all: bool = Field(default=False, validation_alias=EnvVar.COMPILE_LINT_ALL)
+    #: Reference-extraction pre-pass before extraction (decision-model navigation
+    #: plus one extraction call per located section). Off by default: the pass
+    #: costs LLM calls per source; bibliography sections stay in source chunks
+    #: when off, and ``references.md`` keeps whatever an enabled run last parsed.
+    reference_extraction: bool = Field(default=False, validation_alias=EnvVar.COMPILE_REFERENCE_EXTRACTION)
     start_at_tier: Tier = Field(default=Tier.INDEX, validation_alias=EnvVar.START_AT_TIER)
     stop_at_tier: Tier = Field(default=Tier.OUTPUT, validation_alias=EnvVar.STOP_AT_TIER)
     respect_gitignore: bool = True

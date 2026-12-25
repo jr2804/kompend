@@ -395,14 +395,12 @@ request); run it before a long compile.
 
 ## Warning thresholds (they never exclude)
 
-These three only warn. Lowering them does not remove content, and raising
-them does not create any.
+Lowering the threshold does not remove content, and raising it does not
+create any.
 
 | Parameter | Default | Behaviour |
 |---|---|---|
 | `compile.budget.min_content_length` | `50` | pages shorter than this are kept and named in a warning |
-| `compile.budget.min_concept_sources` | `2` | concepts below this source count are warned about, still paged |
-| `compile.budget.max_concept_pages` | `50` | every candidate page is generated; the log names how many exceeded the threshold |
 
 ## Refinement and vision
 

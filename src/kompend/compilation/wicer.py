@@ -29,7 +29,6 @@ from kompend.agents.deps import WicerDiagnoseDeps, WicerEvaluateDeps, WicerProbe
 from kompend.agents.failure import classify_agent_failure
 from kompend.agents.wicer import WicerDiagnoseAgent, WicerEvaluateAgent, WicerProbeAgent
 from kompend.compilation.base import BaseCompiler
-from kompend.compilation.graph import GraphCompiler
 from kompend.compilation.two_phase import chars_to_tokens, tokens_to_chars
 from kompend.core.cache.store import CacheStore
 from kompend.core.config import ContextManagerPreset
@@ -159,17 +158,16 @@ class WiCERCompiler(BaseCompiler):
     a monotonically growing pin set of facts the prior pass dropped.
 
     The base compiler must be synthesis-capable so the pin set can be
-    honored through the generation prompt; a non-synthesis compiler
-    (e.g. raw :class:`GraphCompiler`) will silently drop the pin set
-    and the loop will not converge.
+    honored through the generation prompt; a compiler that drops the pin
+    set will not converge.
 
     Parameters
     ----------
     base_compiler:
-        The underlying compiler used for blind and refined compilation.
-        Defaults to a fresh :class:`GraphCompiler` (sufficient for tests
-        and offline fallback, but the production pipeline wires a
-        :class:`~kompend.compilation.two_phase.TwoPhaseCompiler` here).
+        The underlying compiler used for blind and refined compilation —
+        the production pipeline passes a
+        :class:`~kompend.compilation.two_phase.TwoPhaseCompiler`. Required —
+        there is no implicit fallback compiler.
     max_iterations:
         Maximum number of refinement rounds. ``0`` (the default) means
         "until the loop converges" — the loop stops on its own when it
@@ -189,10 +187,10 @@ class WiCERCompiler(BaseCompiler):
         base_compiler: BaseCompiler | None = None,
     ) -> None:
         self._config = config
-        self._compiler = base_compiler or GraphCompiler(
-            model=config.llm.default_model or "",
-            min_content_length=config.budget.min_content_length,
-        )
+        if base_compiler is None:
+            msg = "WiCERCompiler needs an explicit base_compiler (e.g. a TwoPhaseCompiler)"
+            raise ValueError(msg)
+        self._compiler = base_compiler
         self.max_iterations = config.budget.wicer_max_iterations
         self._max_seconds = config.budget.wicer_max_seconds
         self._has_llm = bool(config.llm.default_model)

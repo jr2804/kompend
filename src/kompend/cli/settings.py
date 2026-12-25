@@ -25,6 +25,7 @@ from kompend.core.keys import (
     COMPILE_MEMORY_ENABLED,
     COMPILE_PRIVATE,
     COMPILE_PROVENANCE,
+    COMPILE_REFERENCE_EXTRACTION,
     COMPILE_REPARSE,
     COMPILE_REVIEW,
     COMPILE_START_AT_TIER,
@@ -98,6 +99,7 @@ def build_cli_overrides(
     index_store: bool | None = None,
     compile_lint: bool | None = None,
     compile_lint_all: bool | None = None,
+    reference_extraction: bool | None = None,
     ignore: list[str] | None = None,
     llm_default_model: str | None = None,
     vlm_model: str | None = None,
@@ -149,6 +151,7 @@ def build_cli_overrides(
         (COMPILE_INDEX, index_store),
         (COMPILE_LINT, compile_lint),
         (COMPILE_LINT_ALL, compile_lint_all),
+        (COMPILE_REFERENCE_EXTRACTION, reference_extraction),
         (COMPILE_MEMORY_ENABLED, memory_enabled),
     ]
     for key, val in _flags:

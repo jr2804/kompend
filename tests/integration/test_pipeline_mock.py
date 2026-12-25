@@ -8,8 +8,7 @@ output for every result type without any network or model load. Embedding is
 replaced by an in-process deterministic provider.
 
 This is the only integration test that exercises the full
-``GraphCompiler / WiCERCompiler → MarkdownWriter / JsonWriter`` surface end
-to end. Real-engine tests (``test_arxiv_pipeline.py``, ``test_real_corpus.py``)
+``compiler → MarkdownWriter / JsonWriter`` surface end to end. Real-engine tests (``test_arxiv_pipeline.py``, ``test_real_corpus.py``)
 cover network-bound preprocessing only — they make no LLM/VLM/embedding calls.
 
 Rule: see ``tests/AGENTS.md`` — never let real LLM/VLM/embedding calls into
@@ -26,10 +25,12 @@ from pydantic_ai.models.test import TestModel
 
 import kompend.llm.models as _llm_models
 from kompend.chunking import HierarchicalChunker
-from kompend.compilation.graph import GraphCompiler
+from kompend.compilation.base import BaseCompiler
+from kompend.compilation.two_phase import slugify
 from kompend.compilation.wicer import WiCERCompiler
 from kompend.core.config import EmbeddingConfig, Flavor, LLMConfig
-from kompend.core.models import Chunk, ChunkTree, CompiledWiki, ResolvedChunk
+from kompend.core.models import Chunk, ChunkTree, CompiledWiki, ResolvedChunk, WikiNode
+from kompend.core.models.enums import NodeType
 from kompend.core.paths import KOMP_DIR, STATE_FILE
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.pipeline.state import SourceState, TierState, TierStateStore
@@ -49,16 +50,47 @@ VLM_MODEL = "ollama/mock-vlm"
 # ── Tests ────────────────────────────────────────────────────────────────────
 
 
-def test_graph_compiler_produces_wiki(
+class _StubCompiler(BaseCompiler):
+    """Deterministic test compiler: one page per heading group, no LLM call."""
+
+    def compile(
+        self,
+        chunks: list[ResolvedChunk],
+        *,
+        trees: list[ChunkTree] | None = None,
+        pinned_facts: list[str] | None = None,
+    ) -> CompiledWiki:
+        del trees, pinned_facts
+        groups: dict[str, list[str]] = {}
+        for rc in chunks:
+            groups.setdefault(rc.chunk.heading_context or "Overview", []).append(rc.chunk.text)
+        nodes = [
+            WikiNode(
+                id=slugify(heading) or f"section-{i}",
+                title=heading,
+                content="\n\n".join(texts),
+                node_type=NodeType.SECTION,
+            )
+            for i, (heading, texts) in enumerate(groups.items())
+        ]
+        return CompiledWiki(
+            nodes=nodes,
+            edges=[],
+            toc=[{"title": n.title, "id": n.id, "level": 1} for n in nodes],
+            metadata={"chunk_count": len(chunks)},
+        )
+
+
+def test_compiler_produces_wiki(
     raw_chunks: list[ResolvedChunk],
     tmp_path: Path,
     mock_llm: None,
 ) -> None:
-    """Graph backend compiles chunks into a wiki; vault writer serializes it."""
+    """The compiler turns chunks into a wiki; vault writer serializes it."""
     config = _make_config(tmp_path)
     config.llm.request_ceiling_s = 30
 
-    compiler = GraphCompiler(LLM_MODEL)
+    compiler = _StubCompiler()
     wiki: CompiledWiki = compiler.compile(raw_chunks)
     assert wiki is not None
     assert hasattr(wiki, "nodes")
@@ -78,8 +110,7 @@ def test_wicer_compiler_produces_wiki(
     config = _make_config(tmp_path)
     config.llm.request_ceiling_s = 30
 
-    base = GraphCompiler(LLM_MODEL)
-    compiler = WiCERCompiler(config=config, base_compiler=base)
+    compiler = WiCERCompiler(config=config, base_compiler=_StubCompiler())
     wiki: CompiledWiki = compiler.compile(raw_chunks)
     assert wiki is not None
 
@@ -96,7 +127,7 @@ def test_json_writer_emits_valid_json(
 ) -> None:
     """JsonWriter emits parseable JSON for the compiled wiki."""
     _make_config(tmp_path)
-    compiler = GraphCompiler(LLM_MODEL)
+    compiler = _StubCompiler()
     wiki: CompiledWiki = compiler.compile(raw_chunks)
 
     writer = JsonWriter()
@@ -116,7 +147,7 @@ def test_vault_files_have_v2_frontmatter(
 ) -> None:
     """Every vault page declares OKF v0.2 frontmatter (``generated`` block)."""
     _make_config(tmp_path)
-    compiler = GraphCompiler(LLM_MODEL)
+    compiler = _StubCompiler()
     wiki: CompiledWiki = compiler.compile(raw_chunks)
 
     writer = _vault_for(tmp_path)

@@ -22,7 +22,6 @@ from kompend.chunking.summarizer import (
     TraversalPlanner,
 )
 from kompend.compilation.base import BaseCompiler
-from kompend.compilation.graph import GraphCompiler
 from kompend.compilation.two_phase import TwoPhaseCompiler
 from kompend.compilation.wicer import WiCERCompiler
 from kompend.core.cache.store import (
@@ -267,7 +266,7 @@ def build_pipeline(
     - The parsecraft parser, wired from ``config.parser_options``
     - HierarchicalChunker
     - Compiler selected by ``config.compiler``:
-      - ``"graph"``: TwoPhaseCompiler wrapping GraphCompiler (default)
+      - ``"graph"``: TwoPhaseCompiler (heading-based extraction, default)
       - ``"wicer"``: WiCERCompiler wrapping TwoPhaseCompiler — EXPERIMENTAL,
         benchmark-only whole-corpus mode; refused unless
         ``config.experimental_wicer_whole_corpus`` is set. Targeted
@@ -471,7 +470,7 @@ def build_pipeline(
 
 
 def build_two_phase_compiler(config: PipelineConfig, *, context_window: ContextWindow | None = None) -> TwoPhaseCompiler:
-    """The graph-backend compiler: ``TwoPhaseCompiler`` over ``GraphCompiler``.
+    """The graph-backend compiler: the ``TwoPhaseCompiler``.
 
     Shared by :func:`build_pipeline` and ``kompend refine`` — refinement always
     regenerates through this flow, whatever backend the vault config selects
@@ -482,14 +481,4 @@ def build_two_phase_compiler(config: PipelineConfig, *, context_window: ContextW
         msg = "LLM model required for the two-phase compiler"
         raise ValueError(msg)
     cw = context_window or discover_context_window(model, llm_config=config.llm)
-    return TwoPhaseCompiler(
-        config=config,
-        base=GraphCompiler(
-            model=model,
-            min_content_length=config.budget.min_content_length,
-            min_concept_sources=config.budget.min_concept_sources,
-            max_concept_pages=config.budget.max_concept_pages,
-            display=config.display,
-        ),
-        context_window=cw,
-    )
+    return TwoPhaseCompiler(config=config, context_window=cw)

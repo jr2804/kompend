@@ -81,6 +81,10 @@ REMOVED_KEYS: dict[str, list[str]] = {  # nocheck: str-registry — frozen list 
         "lint_output_max",
         "wicer_probe_output_max",
         "wicer_eval_output_max",
+        # Dead in the two-phase pipeline: only the removed legacy compiler read
+        # them (an entity is gated by entity_min_sources; no page cap exists).
+        "min_concept_sources",
+        "max_concept_pages",
     ],
     # [search.agentic] opted into the split agentic query path; the query
     # session is unified, so the gate and its knobs are gone.

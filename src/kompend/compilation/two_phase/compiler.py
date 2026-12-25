@@ -7,10 +7,6 @@ Phase 2 (generate): merge same-named entities/concepts across sources,
 then ask the LLM to generate one page per unique entity/concept. Each
 page carries ``[source.pdf:42-58]`` provenance citations per N4.
 
-When the LLM call fails, the compiler falls back to the underlying
-``base`` compiler (typically :class:`GraphCompiler`) so the pipeline
-remains useful offline.
-
 Implementation split into :mod:`kompend.compilation.flows` submodules:
 - :mod:`flows.extraction` — extraction phase
 - :mod:`flows.generation` — generation phase + wiki assembly
@@ -40,7 +36,6 @@ from kompend.compilation.flows.generation import (
     run_generation,
 )
 from kompend.compilation.flows.references import run_reference_extraction
-from kompend.compilation.graph import GraphCompiler
 from kompend.compilation.two_phase.core import chars_to_tokens, segment_sources, tokens_to_chars
 from kompend.compilation.two_phase.state import BatchFailureTracker, Extraction, ExtractionSet
 from kompend.core.cache.store import CacheStore
@@ -86,8 +81,6 @@ class TwoPhaseCompiler(BaseCompiler):
     ----------
     config:
         Pipeline configuration including budget and context window settings.
-    base:
-        Compiler used as a fallback when the LLM is unavailable.
     context_window:
         Pre-discovered context window. When ``None``, discovered independently
         from Ollama or models.dev as a fallback.
@@ -96,12 +89,10 @@ class TwoPhaseCompiler(BaseCompiler):
     def __init__(
         self,
         config: PipelineConfig,
-        base: BaseCompiler | None = None,
         *,
         context_window: ContextWindow | None = None,
     ) -> None:
         self._model = config.llm.default_model or ""
-        self._base = base or GraphCompiler(model=self._model)
         self._budget = config.budget
         self._config = config
         self._timeout = config.llm.request_ceiling_s
@@ -174,23 +165,29 @@ class TwoPhaseCompiler(BaseCompiler):
         # Detect and parse bibliographic references before the main
         # extraction phase so the LLM sees content, not bibliographies.
         ref_store = ReferenceStore(self._config.paths.references_file)
-        ref_start = time.monotonic()
-        try:
-            run_reference_extraction(self, chunks, ref_store)
-        except ModelQuotaExceededError:
-            # A tripped model cannot serve the main pass either. Stop with the
-            # breaker's cause instead of logging "non-fatal" and failing every
-            # extraction batch behind it.
-            raise
-        except Exception as exc:  # reference extraction is non-fatal: the main pass still runs
-            logger.warning("TwoPhase: reference extraction failed (non-fatal): %s", exc)
-        ref_elapsed = time.monotonic() - ref_start
-        if ref_store.total_count() > 0:
+        if self._config.reference_extraction:
+            ref_start = time.monotonic()
+            try:
+                run_reference_extraction(self, chunks, ref_store)
+            except ModelQuotaExceededError:
+                # A tripped model cannot serve the main pass either. Stop with the
+                # breaker's cause instead of logging "non-fatal" and failing every
+                # extraction batch behind it.
+                raise
+            except Exception as exc:  # reference extraction is non-fatal: the main pass still runs
+                logger.warning("TwoPhase: reference extraction failed (non-fatal): %s", exc)
+            ref_elapsed = time.monotonic() - ref_start
+            if ref_store.total_count() > 0:
+                logger.info(
+                    "TwoPhase: references parsed in %.1fs - %d from %d source(s)",
+                    ref_elapsed,
+                    ref_store.total_count(),
+                    ref_store.source_count(),
+                )
+        else:
             logger.info(
-                "TwoPhase: references parsed in %.1fs — %d from %d source(s)",
-                ref_elapsed,
-                ref_store.total_count(),
-                ref_store.source_count(),
+                "TwoPhase: reference extraction is off (compile.reference_extraction) - skipping the pre-pass; "
+                "bibliography sections stay in source chunks and references.md keeps its last parsed state"
             )
 
         # ── Asset separation (pre-extraction pass) ───────────────────

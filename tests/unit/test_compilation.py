@@ -1,4 +1,4 @@
-"""Tests for kompend Tier 4 compilers — GraphCompiler and WiCERCompiler."""
+"""Tests for kompend Tier 4 compilers — TwoPhaseCompiler and WiCERCompiler."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pydantic_ai.models.test import TestModel
 from kompend.agents.base import models as agent_models
 from kompend.agents.wicer import WicerDiagnoseAgent, WicerEvaluateAgent, WicerProbeAgent
 from kompend.cli.workflow.post_compile import print_compile_summary
-from kompend.compilation import GraphCompiler, WiCERCompiler
+from kompend.compilation import WiCERCompiler
 from kompend.compilation.base import BaseCompiler
 from kompend.compilation.schema import (
     Concept,
@@ -31,7 +31,6 @@ from kompend.compilation.two_phase import (
     ExtractionSet,
     TwoPhaseCompiler,
     extract_images_from_chunks,
-    merge_node,
     slugify,
 )
 from kompend.compilation.two_phase.compiler import _write_decision_metadata
@@ -42,572 +41,10 @@ from kompend.core.cache.store import CacheStore
 from kompend.core.config import EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, ChunkTree, CompiledWiki, ElementType, MetadataField, ResolvedChunk, WikiNode
 from kompend.core.models.enums import NodeType
-from kompend.core.models.metadata import meta_dict, meta_str, meta_str_list
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.llm.context_window import ContextSource, ContextWindow
 from kompend.llm.usage import UsageTracker
 from tests.conftest import make_tmp_vault
-
-# ===========================================================================
-#  GraphCompiler
-# ===========================================================================
-
-
-class TestGraphCompiler:
-    """GraphCompiler behaviour."""
-
-    def test_empty_input_returns_empty_wiki(self) -> None:
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile([])
-        assert isinstance(wiki, CompiledWiki)
-        assert wiki.nodes == []
-        assert wiki.edges == []
-        assert wiki.toc == []
-        assert wiki.metadata["chunk_count"] == 0
-        assert wiki.metadata["source_count"] == 0
-        assert wiki.metadata["source_names"] == []
-
-    def test_heading_groups_form_nodes(self) -> None:
-        chunks = _make_chunks(count=4, heading="Section A")
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        # All chunks under same heading → one node
-        assert len(wiki.nodes) == 1
-        assert wiki.nodes[0].title == "Section A"
-        assert len(wiki.nodes[0].source_chunks or []) == 4  # all 4 merged
-
-    def test_multiple_headings_multiple_nodes(self) -> None:
-        chunks = _make_chunks(count=4, heading="Section A")
-        # Add one chunk with a different heading
-        c = _chunk(
-            text="Different section.",
-            heading="Section B",
-            chunk_id="chunk_extra",
-        )
-        chunks.append(ResolvedChunk(chunk=c))
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        assert len(wiki.nodes) == 2
-        titles = {n.title for n in wiki.nodes}
-        assert titles == {"Section A", "Section B"}
-
-    def test_root_heading_becomes_overview(self) -> None:
-        c = _chunk(
-            text="No heading context.",
-            heading="",
-            chunk_id="chunk_root",
-        )
-        chunks = [ResolvedChunk(chunk=c)]
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        assert len(wiki.nodes) == 1
-        assert wiki.nodes[0].title == "Overview"
-
-    def test_content_is_merged(self) -> None:
-        chunks = _make_chunks(count=3, heading="Intro")
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        assert len(wiki.nodes) == 1
-        # All three texts merged with double newlines
-        assert "Content for chunk 0" in wiki.nodes[0].content
-        assert "Content for chunk 1" in wiki.nodes[0].content
-        assert "Content for chunk 2" in wiki.nodes[0].content
-
-    def testmerge_node_dict_valued_provenance_no_crash(self) -> None:
-        """Regression: merge_node must not crash when provenance/related hold
-        dicts (malformed LLM output). Previously raised 'unhashable type: dict'.
-        """
-        a = WikiNode(
-            id="neural-net",
-            title="Neural Net",
-            content="c1",
-            node_type=NodeType.CONCEPT,
-            source_chunks=[],
-            metadata={"provenance": [{"chunk": "c1", "quote": "x"}], "related": [{"id": "r1"}]},
-        )
-        b = WikiNode(
-            id="neural-net",
-            title="Neural Net",
-            content="c2",
-            node_type=NodeType.CONCEPT,
-            source_chunks=[],
-            metadata={"provenance": [{"chunk": "c2"}, {"chunk": "c1", "quote": "x"}]},
-        )
-        merged = merge_node(a, b)  # must not raise
-        # dedup: c1 in both -> 2 unique (merge stringifies dict entries)
-        assert len(meta_str_list(merged.metadata.get("provenance"))) == 2
-        assert len(meta_str_list(merged.metadata.get("related"))) == 1
-
-    def test_entities_create_cross_section_edges(self) -> None:
-        chunks = _make_diverse_chunks()
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        # All sections mention kompend and WiCER — expect edges between them
-        assert len(wiki.edges) > 0
-        # Each edge should have source, target, type, entity
-        for edge in wiki.edges:
-            assert "source" in edge
-            assert "target" in edge
-            assert edge["type"] == "entity_reference"
-            assert "entity" in edge
-
-    def test_toc_from_headings(self) -> None:
-        chunks = _make_diverse_chunks()
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        assert len(wiki.toc) == len(wiki.nodes)
-        for entry in wiki.toc:
-            assert "title" in entry
-            assert "id" in entry
-            assert "level" in entry
-
-    def test_metadata_contains_counts(self) -> None:
-        chunks = _make_chunks(count=5)
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        assert wiki.metadata["chunk_count"] == 5
-        assert wiki.metadata["node_count"] == 1  # all same heading
-        assert "model" in wiki.metadata
-
-    def test_source_count_and_names_from_chunks(self) -> None:
-        chunks = [
-            ResolvedChunk(chunk=_chunk(text="A", heading="Sec", chunk_id="c1", source_file=Path("paper1.pdf"))),
-            ResolvedChunk(chunk=_chunk(text="B", heading="Sec", chunk_id="c2", source_file=Path("paper1.pdf"))),
-            ResolvedChunk(chunk=_chunk(text="C", heading="Sec", chunk_id="c3", source_file=Path("paper2.pdf"))),
-        ]
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        assert wiki.metadata["source_count"] == 2
-        assert wiki.metadata["source_names"] == ["paper1.pdf", "paper2.pdf"]
-
-    def test_no_entities_no_edges(self) -> None:
-        c = _chunk(text="Simple text.", heading="Docs")
-        rc = ResolvedChunk(chunk=c, entities=[])
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile([rc])
-        assert wiki.edges == []
-
-    def test_typed_relations_create_edges(self) -> None:
-        c1 = _chunk(text="kompend overview.", heading="Overview", chunk_id="c1")
-        c2 = _chunk(text="WiCER details.", heading="Methods", chunk_id="c2")
-        rc1 = ResolvedChunk(
-            chunk=c1,
-            entities=[{"name": "kompend", "type": "project"}],
-            relations=[{"source": "kompend", "target": "WiCER", "type": "uses", "confidence": 0.85}],
-        )
-        rc2 = ResolvedChunk(
-            chunk=c2,
-            entities=[{"name": "WiCER", "type": "method"}],
-            relations=[],
-        )
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile([rc1, rc2])
-        typed = [e for e in wiki.edges if e.get("type") == "uses"]
-        assert len(typed) == 1
-        assert typed[0]["source"] != typed[0]["target"]
-        assert typed[0]["confidence"] == pytest.approx(0.85)
-
-    def test_typed_relations_skip_missing_entities(self) -> None:
-        c1 = _chunk(text="kompend overview.", heading="Overview", chunk_id="c1")
-        rc1 = ResolvedChunk(
-            chunk=c1,
-            entities=[{"name": "kompend", "type": "project"}],
-            relations=[{"source": "kompend", "target": "Missing", "type": "uses", "confidence": 0.9}],
-        )
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile([rc1])
-        assert wiki.edges == []
-
-    def test_overview_kind_inferred(self) -> None:
-        c = _chunk(text="Overview content.", heading="", chunk_id="c1")
-        rc = ResolvedChunk(chunk=c)
-        wiki = GraphCompiler("model").compile([rc])
-        assert wiki.nodes[0].node_type == NodeType.OVERVIEW
-        assert meta_str(meta_dict(wiki.nodes[0].metadata.get("frontmatter")).get("kind")) == "overview"
-
-    def test_comparison_kind_inferred(self) -> None:
-        c = _chunk(text="Comparison text.", heading="Comparison of Methods", chunk_id="c1")
-        rc = ResolvedChunk(chunk=c)
-        wiki = GraphCompiler("model").compile([rc])
-        assert wiki.nodes[0].node_type == NodeType.COMPARISON
-
-    def test_entity_kind_inferred_when_title_matches_entity(self) -> None:
-        c = _chunk(text="kompend details.", heading="kompend", chunk_id="c1")
-        rc = ResolvedChunk(chunk=c, entities=[{"name": "kompend", "type": "project"}])
-        wiki = GraphCompiler("model").compile([rc])
-        assert wiki.nodes[0].node_type == NodeType.ENTITY
-
-    def test_concept_kind_default(self) -> None:
-        c = _chunk(text="Some concept.", heading="Signal Theory", chunk_id="c1")
-        rc = ResolvedChunk(chunk=c, entities=[{"name": "kompend", "type": "project"}])
-        wiki = GraphCompiler("model").compile([rc])
-        assert wiki.nodes[0].node_type == NodeType.CONCEPT
-
-    def test_kind_distribution_in_metadata(self) -> None:
-        chunks = [
-            ResolvedChunk(chunk=_chunk(text="Overview.", heading="", chunk_id="c1")),
-            ResolvedChunk(chunk=_chunk(text="Comparison.", heading="Comparison", chunk_id="c2")),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        assert wiki.metadata["kinds"] == {"overview": 1, "comparison": 1}
-
-    def test_duplicate_titles_disambiguated(self) -> None:
-        """knox-wgt.5: headings differing only in case get disambiguated."""
-        chunks = [
-            ResolvedChunk(chunk=_chunk(text="Refs A.", heading="References", chunk_id="c1", source_file=Path("paper-a.pdf"))),
-            ResolvedChunk(chunk=_chunk(text="Refs B.", heading="REFERENCES", chunk_id="c2", source_file=Path("paper-b.pdf"))),
-        ]
-        compiler = GraphCompiler("model")
-        wiki = compiler.compile(chunks)
-        titles = {n.title for n in wiki.nodes}
-        assert len(titles) == 2, f"Expected 2 unique titles, got {titles}"
-        # Both should have source context in the title
-        assert any("paper-a" in t for t in titles)
-        assert any("paper-b" in t for t in titles)
-
-    def test_duplicate_titles_same_source_get_counter(self) -> None:
-        """Duplicates from the same source get a numeric counter."""
-        chunks = [
-            ResolvedChunk(chunk=_chunk(text="Refs.", heading="References", chunk_id="c1", source_file=Path("paper.pdf"))),
-            ResolvedChunk(chunk=_chunk(text="More refs.", heading="REFERENCES", chunk_id="c2", source_file=Path("paper.pdf"))),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        titles = {n.title for n in wiki.nodes}
-        assert len(titles) == 2
-
-    def test_unique_titles_not_modified(self) -> None:
-        """Nodes with unique titles are not renamed."""
-        chunks = [
-            ResolvedChunk(chunk=_chunk(text="Intro.", heading="Introduction", chunk_id="c1")),
-            ResolvedChunk(chunk=_chunk(text="Methods.", heading="Methods", chunk_id="c2")),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        titles = {n.title for n in wiki.nodes}
-        assert titles == {"Introduction", "Methods"}
-
-    def test_disambiguated_titles_in_toc(self) -> None:
-        """TOC entries reflect the disambiguated titles."""
-        chunks = [
-            ResolvedChunk(chunk=_chunk(text="Refs A.", heading="References", chunk_id="c1", source_file=Path("paper-a.pdf"))),
-            ResolvedChunk(chunk=_chunk(text="Refs B.", heading="REFERENCES", chunk_id="c2", source_file=Path("paper-b.pdf"))),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        toc_titles = {entry["title"] for entry in wiki.toc}
-        node_titles = {n.title for n in wiki.nodes}
-        assert toc_titles == node_titles
-
-
-class TestCrossDocumentSeparation:
-    """Ensure generic headings from different sources don't mix."""
-
-    def test_same_heading_different_sources_creates_separate_nodes(self) -> None:
-        """Two papers with 'Introduction' headings produce two nodes."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Introduction from paper A.",
-                    heading="Introduction",
-                    chunk_id="c1",
-                    source_file=Path("paper-a.pdf"),
-                ),
-            ),
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Introduction from paper B.",
-                    heading="Introduction",
-                    chunk_id="c2",
-                    source_file=Path("paper-b.pdf"),
-                ),
-            ),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        assert len(wiki.nodes) == 2
-        contents = {n.content for n in wiki.nodes}
-        assert "Introduction from paper A." in contents
-        assert "Introduction from paper B." in contents
-
-    def test_same_heading_same_source_keeps_single_node(self) -> None:
-        """Two chunks from the same source and heading merge into one node."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Part one.",
-                    heading="Methods",
-                    chunk_id="c1",
-                    source_file=Path("paper-a.pdf"),
-                ),
-            ),
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Part two.",
-                    heading="Methods",
-                    chunk_id="c2",
-                    source_file=Path("paper-a.pdf"),
-                ),
-            ),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        assert len(wiki.nodes) == 1
-        assert "Part one." in wiki.nodes[0].content
-        assert "Part two." in wiki.nodes[0].content
-
-    def test_node_metadata_stores_source_file(self) -> None:
-        """Each node records which source file it came from."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Content.",
-                    heading="Results",
-                    chunk_id="c1",
-                    source_file=Path("paper-x.pdf"),
-                ),
-            ),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        assert wiki.nodes[0].metadata["source_file"] == str(Path("paper-x.pdf"))
-
-    def test_no_source_file_chunks_group_together(self) -> None:
-        """Chunks without source_file still group by heading alone."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(text="Text A.", heading="Abstract", chunk_id="c1"),
-            ),
-            ResolvedChunk(
-                chunk=_chunk(text="Text B.", heading="Abstract", chunk_id="c2"),
-            ),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        assert len(wiki.nodes) == 1
-
-
-class TestSiblingEdges:
-    """Cross-linking via same-source sibling edges (knox-wgt.8)."""
-
-    def test_multi_section_source_gets_sibling_edges(self) -> None:
-        """Consecutive same-source nodes are linked bidirectionally."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text=f"Section {i} body content here.",
-                    heading=f"Section {i}",
-                    chunk_id=f"c{i}",
-                    source_file=Path("paper.pdf"),
-                ),
-            )
-            for i in range(1, 4)
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        assert len(wiki.nodes) == 3
-        sibling_edges = [e for e in wiki.edges if e.get("type") == "sibling"]
-        # 2 consecutive pairs × 2 directions = 4 edges
-        assert len(sibling_edges) == 4
-        targets = {e["target"] for e in sibling_edges}
-        sources = {e["source"] for e in sibling_edges}
-        # Every node should appear as both source and target
-        for node in wiki.nodes:
-            assert node.id in targets
-            assert node.id in sources
-
-    def test_single_section_source_no_sibling_edges(self) -> None:
-        """A source with only one section gets no sibling edges."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Only section.",
-                    heading="Intro",
-                    chunk_id="c1",
-                    source_file=Path("paper.pdf"),
-                ),
-            ),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        sibling_edges = [e for e in wiki.edges if e.get("type") == "sibling"]
-        assert len(sibling_edges) == 0
-
-    def test_no_source_file_no_sibling_edges(self) -> None:
-        """Nodes without source_file do not get sibling edges."""
-        chunks = _make_chunks(3, heading="Shared")
-        wiki = GraphCompiler("model").compile(chunks)
-        sibling_edges = [e for e in wiki.edges if e.get("type") == "sibling"]
-        assert len(sibling_edges) == 0
-
-    def test_sibling_edges_dedup_with_entity_edges(self) -> None:
-        """Sibling edges are not duplicated if an entity edge already exists."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Section 1 references Foo.",
-                    heading="Section 1",
-                    chunk_id="c1",
-                    source_file=Path("paper.pdf"),
-                ),
-                entities=[{"name": "Foo", "type": "CONCEPT"}],
-            ),
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Section 2 also mentions Foo.",
-                    heading="Section 2",
-                    chunk_id="c2",
-                    source_file=Path("paper.pdf"),
-                ),
-                entities=[{"name": "Foo", "type": "CONCEPT"}],
-            ),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        # Entity edge creates one direction; sibling fills the other
-        pair_edges = [e for e in wiki.edges if {e["source"], e["target"]} == {"node_0", "node_1"}]
-        # Should have entity_reference + sibling in both directions = 3 max
-        assert len(pair_edges) <= 3
-
-
-class TestConceptPages:
-    """Cross-cutting concept page generation (knox-wgt.7)."""
-
-    def test_concept_page_created_for_cross_source_entity(self) -> None:
-        """Entity in 2+ source documents gets a concept page."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="The MTD metric is widely used for evaluation.",
-                    heading="Methods",
-                    chunk_id="c1",
-                    source_file=Path("paper-a.pdf"),
-                ),
-                entities=[{"name": "MTD", "type": "METRIC"}],
-            ),
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="We employed MTD as our primary measure.",
-                    heading="Results",
-                    chunk_id="c2",
-                    source_file=Path("paper-b.pdf"),
-                ),
-                entities=[{"name": "MTD", "type": "METRIC"}],
-            ),
-        ]
-        compiler = GraphCompiler("model", min_concept_sources=2, max_concept_pages=50)
-        wiki = compiler.compile(chunks)
-        concepts = self._generated_concepts(wiki)
-        assert len(concepts) == 1
-        assert concepts[0].title == "MTD"
-        assert concepts[0].metadata.get("source_count") == 2
-
-    def test_no_concept_page_for_single_source_entity(self) -> None:
-        """Entity in only 1 source does not get a concept page."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="The MTD metric.",
-                    heading="Methods",
-                    chunk_id="c1",
-                    source_file=Path("paper-a.pdf"),
-                ),
-                entities=[{"name": "MTD", "type": "METRIC"}],
-            ),
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Also MTD.",
-                    heading="Results",
-                    chunk_id="c2",
-                    source_file=Path("paper-a.pdf"),
-                ),
-                entities=[{"name": "MTD", "type": "METRIC"}],
-            ),
-        ]
-        compiler = GraphCompiler("model", min_concept_sources=2, max_concept_pages=50)
-        wiki = compiler.compile(chunks)
-        assert len(self._generated_concepts(wiki)) == 0
-
-    def test_concept_page_has_bidirectional_edges(self) -> None:
-        """Concept page links to and from source sections."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="STOI is a standard metric.",
-                    heading="Intro",
-                    chunk_id="c1",
-                    source_file=Path("paper-a.pdf"),
-                ),
-                entities=[{"name": "STOI", "type": "METRIC"}],
-            ),
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="We compare against STOI.",
-                    heading="Methods",
-                    chunk_id="c2",
-                    source_file=Path("paper-b.pdf"),
-                ),
-                entities=[{"name": "STOI", "type": "METRIC"}],
-            ),
-        ]
-        compiler = GraphCompiler("model", min_concept_sources=2, max_concept_pages=50)
-        wiki = compiler.compile(chunks)
-        concept = next(n for n in wiki.nodes if n.metadata.get("cross_cutting"))
-        concept_edges = [e for e in wiki.edges if e.get("type") == "concept_reference"]
-        outgoing = [e for e in concept_edges if e["source"] == concept.id]
-        incoming = [e for e in concept_edges if e["target"] == concept.id]
-        assert len(outgoing) == 2
-        assert len(incoming) == 2
-
-    def test_concept_pages_disabled_by_default(self) -> None:
-        """Without min_concept_sources config, no concept pages."""
-        chunks = [
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Entity A.",
-                    heading="S1",
-                    chunk_id="c1",
-                    source_file=Path("a.pdf"),
-                ),
-                entities=[{"name": "EntityA", "type": "X"}],
-            ),
-            ResolvedChunk(
-                chunk=_chunk(
-                    text="Entity A again.",
-                    heading="S2",
-                    chunk_id="c2",
-                    source_file=Path("b.pdf"),
-                ),
-                entities=[{"name": "EntityA", "type": "X"}],
-            ),
-        ]
-        wiki = GraphCompiler("model").compile(chunks)
-        assert not any(n.metadata.get("cross_cutting") for n in wiki.nodes)
-
-    def test_max_concept_pages_is_a_warning_threshold(self) -> None:
-        """max_concept_pages never excludes a candidate — all of them are compiled."""
-        chunks: list[ResolvedChunk] = []
-        for i in range(5):
-            chunks.append(
-                ResolvedChunk(
-                    chunk=_chunk(
-                        text=f"Concept {i} is discussed here.",
-                        heading=f"Section {i}",
-                        chunk_id=f"c{i}a",
-                        source_file=Path(f"paper-{i}.pdf"),
-                    ),
-                    entities=[{"name": f"Concept{i}", "type": "X"}],
-                ),
-            )
-            chunks.append(
-                ResolvedChunk(
-                    chunk=_chunk(
-                        text=f"Concept {i} appears again.",
-                        heading="Other",
-                        chunk_id=f"c{i}b",
-                        source_file=Path("shared.pdf"),
-                    ),
-                    entities=[{"name": f"Concept{i}", "type": "X"}],
-                ),
-            )
-        compiler = GraphCompiler("model", min_concept_sources=2, max_concept_pages=2)
-        wiki = compiler.compile(chunks)
-        assert len(self._generated_concepts(wiki)) == 5
-
-    @staticmethod
-    def _generated_concepts(wiki: CompiledWiki) -> list[WikiNode]:
-        return [n for n in wiki.nodes if n.metadata.get("cross_cutting")]
-
 
 # ===========================================================================
 #  WiCERCompiler
@@ -627,7 +64,7 @@ class TestWiCERCompilerUnavailable:
             source_dir=make_tmp_vault(), output_dir=make_tmp_vault(), llm=LLMConfig(default_model="", vlm_model="vlm"), embedding=EmbeddingConfig(model="model")
         )
         config.budget.wicer_max_iterations = 3
-        compiler = WiCERCompiler(config=config)
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler())
         wiki = compiler.compile([])
         assert isinstance(wiki, CompiledWiki)
         assert wiki.nodes == []
@@ -642,7 +79,7 @@ class TestWiCERCompilerUnavailable:
             source_dir=make_tmp_vault(), output_dir=make_tmp_vault(), llm=LLMConfig(default_model="", vlm_model="vlm"), embedding=EmbeddingConfig(model="model")
         )
         config.budget.wicer_max_iterations = 3
-        compiler = WiCERCompiler(config=config)
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler())
         wiki = compiler.compile(chunks)
         assert len(wiki.nodes) == 1
         assert wiki.nodes[0].title == "Test Section"
@@ -655,7 +92,7 @@ class TestWiCERCompilerUnavailable:
             source_dir=make_tmp_vault(), output_dir=make_tmp_vault(), llm=LLMConfig(default_model="", vlm_model="vlm"), embedding=EmbeddingConfig(model="model")
         )
         config.budget.wicer_max_iterations = 1
-        compiler = WiCERCompiler(config=config)
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler())
         wiki = compiler.compile(chunks)
         assert isinstance(wiki, CompiledWiki)
         assert wiki.metadata["wicer_iterations"] == 0
@@ -665,7 +102,7 @@ class TestWiCERCompilerUnavailable:
             source_dir=make_tmp_vault(), output_dir=make_tmp_vault(), llm=LLMConfig(default_model="", vlm_model="vlm"), embedding=EmbeddingConfig(model="model")
         )
         config.budget.wicer_max_iterations = 3
-        compiler = WiCERCompiler(config=config)
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler())
         wiki = compiler.compile([])
         assert wiki.metadata["chunk_count"] == 0
 
@@ -811,7 +248,7 @@ class TestWiCERCompilerWithMock:
             embedding=EmbeddingConfig(model="model"),
         )
         config.budget.wicer_max_iterations = 1
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         wiki = compiler.compile(chunks)
         assert wiki.metadata["wicer_probes_generated"] == 2
@@ -827,7 +264,7 @@ class TestWiCERCompilerWithMock:
             embedding=EmbeddingConfig(model="model"),
         )
         config.budget.wicer_max_iterations = 1
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         with pytest.raises(ModelQuotaExceededError, match="circuit-broken"):
             compiler.compile(chunks)
@@ -848,7 +285,7 @@ class TestWiCERCompilerWithMock:
         )
         config.budget.wicer_max_iterations = 1
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         wiki = compiler.compile(chunks)
         assert wiki.metadata["wicer_refinements"] == 1
@@ -866,7 +303,7 @@ class TestWiCERCompilerWithMock:
             embedding=EmbeddingConfig(model="model"),
         )
         config.budget.wicer_max_iterations = 3
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         wiki = compiler.compile(chunks)
         assert wiki.metadata["wicer_iterations"] == 1
@@ -882,7 +319,7 @@ class TestWiCERCompilerWithMock:
             embedding=EmbeddingConfig(model="model"),
         )
         config.budget.wicer_max_iterations = 2
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         with (
             patch("kompend.compilation.wicer.WicerProbeAgent.run", side_effect=LLMOutputError("boom")),
             patch("kompend.compilation.wicer.WicerEvaluateAgent.run", side_effect=LLMOutputError("boom")),
@@ -906,7 +343,7 @@ class TestWiCERCompilerWithMock:
         )
         config.budget.wicer_max_iterations = 0
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         wiki = compiler.compile(chunks)
         # Iteration 1 pins the fact, iteration 2 finds nothing new → stop.
@@ -928,7 +365,7 @@ class TestWiCERCompilerWithMock:
         config.budget.wicer_max_iterations = 0
         config.budget.wicer_max_seconds = 1
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         clock = {"t": 0.0}
 
@@ -966,7 +403,7 @@ class TestWiCERCompilerWithMock:
         config.budget.wicer_max_iterations = 0
         config.budget.wicer_max_seconds = 1800
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         clock = {"t": 0.0}
 
@@ -1004,7 +441,7 @@ class TestWiCERCompilerWithMock:
         config.budget.wicer_max_iterations = 0
         config.budget.wicer_max_seconds = 1800
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         clock = {"t": 0.0}
 
@@ -1192,7 +629,7 @@ class TestWiCERCompilerWithMock:
         )
         config.budget.wicer_max_iterations = 0
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         return compiler
 
@@ -1397,7 +834,7 @@ class TestWicerEvalUnavailable:
         )
         config.budget.wicer_max_iterations = 1
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         compiler._has_llm = True
         return compiler
 
@@ -1422,7 +859,7 @@ class TestWiCERUsageAccounting:
         )
         config.budget.wicer_max_iterations = 1
         config.budget.min_content_length = 0
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
+        compiler = WiCERCompiler(config=config, base_compiler=_StubBaseCompiler(), context_window=_make_test_cw())
         wiki = compiler.compile(chunks)
         assert wiki.metadata["wicer_llm_calls"] >= 1
         assert wiki.metadata["wicer_llm_prompt_tokens"] > 0
@@ -1435,7 +872,7 @@ class TestWiCERUsageAccounting:
             llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
             embedding=EmbeddingConfig(model="model"),
         )
-        base = TwoPhaseCompiler(config=config, base=GraphCompiler("model"))
+        base = TwoPhaseCompiler(config=config)
         compiler = WiCERCompiler(config=config, base_compiler=base, context_window=_make_test_cw())
         seen: list[UsageTracker] = []
 
@@ -1452,47 +889,6 @@ class TestWiCERUsageAccounting:
 
 
 # ===========================================================================
-#  Integration: WiCER with real GraphCompiler
-# ===========================================================================
-
-
-class TestWiCERWithGraphCompiler:
-    """WiCERCompiler wrapping a real GraphCompiler."""
-
-    def test_compiles_multi_section_doc(self) -> None:
-        chunks = _make_diverse_chunks()
-        config = PipelineConfig(
-            source_dir=make_tmp_vault(),
-            output_dir=make_tmp_vault(),
-            llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
-            embedding=EmbeddingConfig(model="model"),
-        )
-        config.budget.wicer_max_iterations = 1
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
-        wiki = compiler.compile(chunks)
-        assert len(wiki.nodes) == 4  # 4 sections
-        assert "kompend" in str(wiki.edges)
-        assert wiki.metadata["chunk_count"] == 8
-
-    def test_default_initializer(self) -> None:
-        """WiCERCompiler() creates a GraphCompiler internally."""
-        config = PipelineConfig(
-            source_dir=make_tmp_vault(),
-            output_dir=make_tmp_vault(),
-            llm=LLMConfig(default_model="ollama/test", vlm_model="vlm"),
-            embedding=EmbeddingConfig(model="model"),
-        )
-        config.budget.wicer_max_iterations = 3
-        compiler = WiCERCompiler(config=config, context_window=_make_test_cw())
-        assert compiler._compiler is not None
-        assert isinstance(compiler._compiler, GraphCompiler)
-
-    @pytest.fixture(autouse=True)
-    def _no_llm(self) -> None:  # noqa: ANN202 — generator fixture
-        return
-
-
-# ===========================================================================
 #  Empty-node filtering (knox-wgt.4)
 # ===========================================================================
 
@@ -1503,27 +899,6 @@ class TestEmptyNodeFiltering:
     def test_effective_content_length_strips_headings(self) -> None:
         assert BaseCompiler.effective_content_length("# Title\nBody text here.") == len("Body text here.")
         assert BaseCompiler.effective_content_length("# Title") == 0
-
-    def test_filter_empty_groups_keeps_root_and_nonempty(self) -> None:
-        groups = {
-            "_root": [ResolvedChunk(chunk=_chunk("Overview text.", heading="", chunk_id="r"))],
-            "Title Only": [ResolvedChunk(chunk=_chunk("# Title Only", heading="Title Only", chunk_id="t"))],
-            "Has Body": [ResolvedChunk(chunk=_chunk("# Has Body\nSome useful content here.", heading="Has Body", chunk_id="b"))],
-        }
-        filtered = BaseCompiler.filter_empty_groups(groups, min_content_length=10)
-        assert "_root" in filtered
-        assert "Has Body" in filtered
-        assert "Title Only" not in filtered
-
-    def test_filter_empty_groups_drops_only_empty_content(self) -> None:
-        """min_content_length is a warning threshold — it never keeps empty content alive."""
-        groups = {"Title Only": [ResolvedChunk(chunk=_chunk("# Title Only", heading="Title Only", chunk_id="t"))]}
-        assert BaseCompiler.filter_empty_groups(groups, min_content_length=0) == {}
-
-    def test_filter_empty_groups_keeps_short_content(self) -> None:
-        """Content shorter than the warning threshold is kept — size never excludes."""
-        groups = {"Short": [ResolvedChunk(chunk=_chunk("# Short\nTiny.", heading="Short", chunk_id="s"))]}
-        assert "Short" in BaseCompiler.filter_empty_groups(groups, min_content_length=500)
 
     def test_filter_empty_nodes_keeps_overview(self) -> None:
         nodes = [
@@ -1539,16 +914,6 @@ class TestEmptyNodeFiltering:
         nodes = [WikiNode(id="n1", title="Short", content="Tiny.", node_type=NodeType.CONCEPT)]
         filtered = BaseCompiler.filter_empty_nodes(nodes, min_content_length=500)
         assert len(filtered) == 1
-
-    def test_graph_compiler_filters_heading_only_nodes(self) -> None:
-        chunks = [
-            ResolvedChunk(chunk=_chunk("# Title Only", heading="Title Only", chunk_id="c1")),
-            ResolvedChunk(chunk=_chunk("This section has enough body text to remain." * 3, heading="Real Section", chunk_id="c2")),
-        ]
-        compiler = GraphCompiler("model", min_content_length=20)
-        wiki = compiler.compile(chunks)
-        assert len(wiki.nodes) == 1
-        assert wiki.nodes[0].title == "Real Section"
 
     def test_dedup_content_duplicate_nodes_drops_identical_body(self) -> None:
         """knox-h7bm: singular/plural pages with identical content collapse to one."""
@@ -1567,69 +932,6 @@ class TestEmptyNodeFiltering:
         ]
         kept = BaseCompiler.dedup_content_duplicate_nodes(nodes)
         assert len(kept) == 2
-
-
-class TestDeduplication:
-    def test_repeated_heading_prefix_collapsed(self) -> None:
-        c1 = _chunk(
-            text="[2. Methods] First paragraph about methods.",
-            heading="2. Methods",
-            chunk_id="c1",
-        )
-        c2 = _chunk(
-            text="[2. Methods] Second paragraph with more detail.",
-            heading="2. Methods",
-            chunk_id="c2",
-        )
-        rc1 = ResolvedChunk(chunk=c1)
-        rc2 = ResolvedChunk(chunk=c2)
-        wiki = GraphCompiler("model").compile([rc1, rc2])
-        assert len(wiki.nodes) == 1
-        content = wiki.nodes[0].content
-        assert "[2. Methods]" not in content
-        assert "First paragraph" in content
-        assert "Second paragraph" in content
-
-    def test_duplicate_paragraph_removed(self) -> None:
-        para = "Posteriorgrams are used in the M-Measure."
-        c1 = _chunk(text=para, heading="Methods", chunk_id="c1")
-        c2 = _chunk(text=para, heading="Methods", chunk_id="c2")
-        rc1 = ResolvedChunk(chunk=c1)
-        rc2 = ResolvedChunk(chunk=c2)
-        wiki = GraphCompiler("model").compile([rc1, rc2])
-        assert wiki.nodes[0].content.count(para) == 1
-
-    def test_reference_prefix_stripped(self) -> None:
-        c1 = _chunk(
-            text="[7. References] Smith, J. (2020). Important paper.",
-            heading="7. References",
-            chunk_id="c1",
-        )
-        c2 = _chunk(
-            text="[7. References] Doe, A. (2021). Another study.",
-            heading="7. References",
-            chunk_id="c2",
-        )
-        rc1 = ResolvedChunk(chunk=c1)
-        rc2 = ResolvedChunk(chunk=c2)
-        wiki = GraphCompiler("model").compile([rc1, rc2])
-        content = wiki.nodes[0].content
-        assert "[7. References]" not in content
-        assert "Smith, J. (2020)" in content
-        assert "Doe, A. (2021)" in content
-
-    def test_similar_but_different_paragraphs_kept(self) -> None:
-        c1 = _chunk(text="The model was trained on data A.", heading="Training", chunk_id="c1")
-        c2 = _chunk(text="The model was tested on data B.", heading="Training", chunk_id="c2")
-        rc1 = ResolvedChunk(chunk=c1)
-        rc2 = ResolvedChunk(chunk=c2)
-        wiki = GraphCompiler("model").compile([rc1, rc2])
-        content = wiki.nodes[0].content
-        assert "trained on data A" in content
-        assert "tested on data B" in content
-
-    def test_deduplicate_group_text_empty(self) -> None:
-        assert BaseCompiler.deduplicate_group_text([]) == ""
 
 
 class TestTwoPhaseConceptSalvage:
@@ -1696,7 +998,7 @@ class TestTwoPhaseConceptSalvage:
             embedding=EmbeddingConfig(model="hash"),
         )
         config.no_cache = True
-        compiler = TwoPhaseCompiler(config=config, base=GraphCompiler("model"))
+        compiler = TwoPhaseCompiler(config=config)
         ext_set = ExtractionSet()
         ext_set.add(
             Extraction(
@@ -1724,7 +1026,7 @@ class TestTwoPhaseConceptSalvage:
             embedding=EmbeddingConfig(model="hash"),
         )
         config.no_cache = True
-        compiler = TwoPhaseCompiler(config=config, base=GraphCompiler("model"))
+        compiler = TwoPhaseCompiler(config=config)
         ext_set = ExtractionSet()
         ext_set.add(
             Extraction(
@@ -1750,14 +1052,6 @@ class TestTwoPhaseConceptSalvage:
 class TestVlmArtifactFiltering:
     """knox-ary0: vlm_filtered/vlm_skipped must never become concept pages."""
 
-    def test_vlm_markers_not_in_graph_concept_pages(self) -> None:
-        compiler = GraphCompiler("model", min_concept_sources=2, max_concept_pages=50)
-        wiki = compiler.compile(self._make_vlm_chunks())
-        concept_titles = {n.title for n in wiki.nodes if n.metadata.get("cross_cutting")}
-        assert "vlm_filtered" not in concept_titles
-        assert "vlm_skipped" not in concept_titles
-        assert "Real Entity" in concept_titles
-
     def test_vlm_markers_not_in_extraction_concept_pages(self) -> None:
         ext_set = ExtractionSet()
         ext_set.add(
@@ -1775,18 +1069,6 @@ class TestVlmArtifactFiltering:
         assert "vlm_filtered" not in names
         assert "vlm_skipped" not in names
         assert "Listening Effort" in names
-
-    def _make_vlm_chunks(self) -> list[ResolvedChunk]:
-        """Two chunks from different sources both carrying vlm_filtered entity."""
-        c1 = ResolvedChunk(
-            chunk=_chunk("Some text.", heading="Intro", chunk_id="c1", source_file=Path("a.pdf")),
-            entities=[{"name": "vlm_filtered", "type": "Term"}, {"name": "Real Entity", "type": "Term"}],
-        )
-        c2 = ResolvedChunk(
-            chunk=_chunk("More text.", heading="Intro", chunk_id="c2", source_file=Path("b.pdf")),
-            entities=[{"name": "vlm_skipped", "type": "Term"}, {"name": "Real Entity", "type": "Term"}],
-        )
-        return [c1, c2]
 
 
 class TestBatchFailureTracker:
@@ -1905,6 +1187,37 @@ class _CachingBaseCompiler(BaseCompiler):
         return CompiledWiki(nodes=[], edges=[], toc=[], metadata={})
 
 
+class _StubBaseCompiler(BaseCompiler):
+    """Deterministic stand-in base for WiCER tests: one page per heading group."""
+
+    def compile(
+        self,
+        chunks: list[ResolvedChunk],
+        *,
+        trees: list[ChunkTree] | None = None,
+        pinned_facts: list[str] | None = None,
+    ) -> CompiledWiki:
+        del trees, pinned_facts
+        groups: dict[str, list[str]] = {}
+        for rc in chunks:
+            groups.setdefault(rc.chunk.heading_context or "Overview", []).append(rc.chunk.text)
+        nodes = [
+            WikiNode(
+                id=slugify(heading) or f"section-{i}",
+                title=heading,
+                content="\n\n".join(texts),
+                node_type=NodeType.SECTION,
+            )
+            for i, (heading, texts) in enumerate(groups.items())
+        ]
+        return CompiledWiki(
+            nodes=nodes,
+            edges=[],
+            toc=[{"title": n.title, "id": n.id, "level": 1} for n in nodes],
+            metadata={"chunk_count": len(chunks)},
+        )
+
+
 class TestWiCERCaching:
     """Probes and judgements persist, so a cancelled refinement pass keeps its work."""
 
@@ -1992,27 +1305,6 @@ def _make_chunks(
             entities=[Entity(name="kompend", type="PROJECT", context="knowledge base").model_dump()] if i == 0 else [],
         )
         chunks.append(rc)
-    return chunks
-
-
-def _make_diverse_chunks() -> list[ResolvedChunk]:
-    """Chunks across multiple headings for cross-section edge testing."""
-    chunks: list[ResolvedChunk] = []
-    for section in ["Introduction", "Methods", "Results", "Conclusion"]:
-        for i in range(2):
-            c = _chunk(
-                text=f"{section} content paragraph {i}.",
-                heading=section,
-                chunk_id=f"chunk_{section.lower()}_{i}",
-            )
-            rc = ResolvedChunk(
-                chunk=c,
-                entities=[
-                    {"name": "kompend", "type": "PROJECT", "context": "knowledge base"},
-                    {"name": "WiCER", "type": "METHOD", "context": "compilation loop"},
-                ],
-            )
-            chunks.append(rc)
     return chunks
 
 
