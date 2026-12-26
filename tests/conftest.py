@@ -69,20 +69,26 @@ def _isolate_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolate_global_config(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never read the developer's real ``~/.config/kompend/config.toml``.
+    """Never read the developer's real ``~/.config/kompend`` or parsecraft config.
 
     The CLI layers a global config under every explicit path, so a stale key
     there (a pre-rename ``compile.llm.timeout``, say) leaks a migration warning
     into a command's output and fails assertions that have nothing to do with
-    configuration. ``find_global_config`` honours ``XDG_CONFIG_HOME``, so
-    pointing it at an empty directory makes every test hermetic.
+    configuration. ``find_global_config`` honours ``XDG_CONFIG_HOME``; parsecraft
+    reads its global file home-relative and ignores XDG, so its config seam is
+    patched to an empty directory too.
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg-config")))
+    parsecraft_config_dir = tmp_path_factory.mktemp("parsecraft-config")
+    parsecraft_config_file = parsecraft_config_dir / "config.toml"
+    monkeypatch.setattr("parsecraft.cli.config.global_config_path", lambda: parsecraft_config_file)
+    monkeypatch.setattr("parsecraft.cli.config.config_root", lambda: parsecraft_config_dir)
+    monkeypatch.setattr("parsecraft.paths.config_root", lambda: parsecraft_config_dir)
 
 
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Strip ambient ``KOMP_*`` variables before every test.
+    """Strip ambient ``KOMP_*`` and ``PARSECRAFT_*`` variables before every test.
 
     Config resolution reads the environment, so the developer's shell decided
     whether the suite passed: with ``KOMP_LLM_DEFAULT_MODEL`` unset, five tests
@@ -95,7 +101,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     the ambient noise, which no test may depend on.
     """
     for name in list(os.environ):
-        if name.startswith("KOMP_") and name not in _PRESERVED_ENV_VARS:
+        if name.startswith(("KOMP_", "PARSECRAFT_")) and name not in _PRESERVED_ENV_VARS:
             monkeypatch.delenv(name, raising=False)
 
 
