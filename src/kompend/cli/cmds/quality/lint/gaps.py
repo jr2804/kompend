@@ -77,7 +77,7 @@ def lint_gaps(
 
     entries = load_lint_history(state_dir / LINT_HISTORY_FILE, last_n=1)
     if not entries:
-        get_err_console().print("No lint history found. Run `kompend lint run` or compile with --lint first.")
+        get_err_console().print("No lint history found. Run `kompend lint all` or compile with --lint first.")
         raise SystemExit(1)
 
     report_payload = entries[-1].report

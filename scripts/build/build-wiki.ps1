@@ -260,14 +260,13 @@ if (-not $Preview) {
     }
 }
 
-# ------ Stage 5: Lint (Structural + LLM rules, saves to lint_history.jsonl) ---------------------------
+# ------ Stage 5: Lint (structural + LLM + gaps + remediation, saves merged history entry) ----------
 Write-Host ""
-Write-Host "=== Stage 5: Running Linter (Structural + LLM rules) ===" -ForegroundColor Cyan
+Write-Host "=== Stage 5: Running Linter (structural + LLM rules) ===" -ForegroundColor Cyan
 $LintArgs = @(
     "uv", "run", "kompend",
     "--wiki-dir", $OutputPath,
-    "lint", "run",
-    "--llm",
+    "lint", "all",
     "--fix"
 )
 
@@ -531,8 +530,8 @@ Write-Host "=== Stage 13: Final Lint Check (post-remediation score) ===" -Foregr
 $FinalLintArgs = @(
     "uv", "run", "kompend",
     "--wiki-dir", $OutputPath,
-    "lint", "run",
-    "--llm"
+    "lint", "all",
+    "--no-fix"
 )
 
 Write-Host ""

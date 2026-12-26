@@ -120,7 +120,7 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
             if name == LintStep.CHECK:
                 check_report, _ = _run_pass(wiki, vp, cfg, rules=None, enable_llm=False, lint_agent=None, fix=fix, fix_destructive=fix_destructive)
             elif name == LintStep.FORMAT:
-                _format_output_phase(vp, cfg)
+                _format_output_phase(vp, cfg, fix=fix)
             elif name == LintStep.SEMANTIC:
                 semantic_report, _ = _run_pass(wiki, vp, cfg, rules=None, enable_llm=True, lint_agent=lint_agent, fix=False)
             elif name == LintStep.GAPS:
@@ -266,8 +266,8 @@ def _rich_report(results: list[LintResult]) -> LintReport:
     return _build_report(results)
 
 
-def _format_output_phase(vp: VaultPaths, cfg: Any) -> None:
-    """Step: run rumdl format pass on the output dir."""
+def _format_output_phase(vp: VaultPaths, cfg: Any, *, fix: bool = True) -> None:
+    """Step: run rumdl format pass on the output dir (check-only with --no-fix)."""
     rumdl_cfg = resolve_rumdl_config(vp.base_dir, cfg.kompend.compile.output.rumdl_config)
     extra_files = [p for fname in (INDEX_FILE, OVERVIEW_MD) if (p := vp.base_dir / fname).exists()]
     format_output(
@@ -275,7 +275,7 @@ def _format_output_phase(vp: VaultPaths, cfg: Any) -> None:
         flavor=cfg.kompend.compile.output.flavor,
         rumdl_config=rumdl_cfg,
         extra_files=extra_files or None,
-        check_only=False,
+        check_only=not fix,
     )
 
 

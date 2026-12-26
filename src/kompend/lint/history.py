@@ -346,7 +346,7 @@ def history_to_text(
 ) -> str:
     """Format lint history as a human-readable summary."""
     if not entries:
-        return "No lint history found. Run 'kompend lint run' first."
+        return "No lint history found. Run 'kompend lint all' first."
 
     lines: list[str] = []
     lines.append(f"Lint History ({len(entries)} entr{'y' if len(entries) == 1 else 'ies'})")

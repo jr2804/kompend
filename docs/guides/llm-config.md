@@ -428,7 +428,7 @@ delta_retry_enabled = false  # recommended for small models
 llm_timeout = 300.0    # seconds, per LLM lint call
 ```
 
-`kompend lint --llm` and the post-compile lint run four LLM rules. They are
+`kompend lint semantic`, the LLM steps of `kompend lint all`, and the post-compile `--lint-all` run four LLM rules. They are
 long-context JSON requests - `coverage-gap` sends a batch of page summaries,
 `clarity-score` and `factual-consistency` send whole pages - so they need more
 headroom than a compile call of the same model. `lint.llm_timeout` is separate

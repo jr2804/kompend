@@ -18,7 +18,7 @@ from kompend.core.cache.wiki import write_wiki_cache
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
 from kompend.core.paths import VaultPaths
-from kompend.lint.flow import run_full_lint_flow
+from kompend.lint.flow import LintPlanStep, LintStep, run_full_lint_flow
 from kompend.lint.gap_analysis import load_degree_map
 from kompend.lint.runner import LintReportPayload
 
@@ -46,6 +46,32 @@ def test_run_full_lint_flow_succeeds_on_seeded_store(tmp_path: Path, monkeypatch
     monkeypatch.setattr("kompend.lint.flow._plan", lambda *args, **kwargs: [])
     result = run_full_lint_flow(VaultPaths(tmp_path), types.SimpleNamespace(raw={}), show_progress=False, json_output=True)
     assert isinstance(result, LintReportPayload)
+
+
+def test_no_fix_formats_check_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--no-fix must not rewrite markdown during the format step."""
+    _seed_wiki(tmp_path)
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr("kompend.lint.flow._make_lint_agent", lambda cfg: (None, None))
+    monkeypatch.setattr(
+        "kompend.lint.flow._plan",
+        lambda *args, **kwargs: [LintPlanStep(name=LintStep.FORMAT, weight=1, items=1)],
+    )
+    monkeypatch.setattr("kompend.lint.flow.resolve_rumdl_config", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "kompend.lint.flow.format_output",
+        lambda *args, **kwargs: calls.append(kwargs) or [],
+    )
+    cfg = types.SimpleNamespace(
+        raw={},
+        kompend=types.SimpleNamespace(
+            compile=types.SimpleNamespace(
+                output=types.SimpleNamespace(flavor="gfm", rumdl_config=None),
+            ),
+        ),
+    )
+    run_full_lint_flow(VaultPaths(tmp_path), cfg, fix=False, show_progress=False, json_output=True)
+    assert calls == [{"flavor": "gfm", "rumdl_config": None, "extra_files": None, "check_only": True}]
 
 
 def _seed_wiki(base_dir: Path) -> None:
