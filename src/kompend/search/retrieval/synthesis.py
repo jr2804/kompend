@@ -114,6 +114,7 @@ def synthesize_results(
             )
         deps = QueryAgentDeps(
             question=query,
+            retriever=retriever,
             context=context_text,
             source_id="query",
             verbosity=verbosity,

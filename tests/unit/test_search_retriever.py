@@ -317,6 +317,23 @@ class TestSynthesizeContextBudget:
         assert "x" * 1_000 not in deps.context
         assert "read_page(article_id='long')" in deps.context
 
+    def test_the_retriever_is_handed_to_the_query_deps(self) -> None:
+        agent = MagicMock()
+        agent.run.return_value = "answer"
+        retriever = MagicMock()
+        result = SearchResult(
+            article_id="alpha",
+            title="Alpha",
+            content="body",
+            snippet="snip",
+            score=1.0,
+        )
+
+        synthesize_results("q", [result], model="m", query_agent=agent, retriever=retriever)
+
+        deps = agent.run.call_args.args[0]
+        assert deps.retriever is retriever
+
     def test_without_tools_the_whole_body_stays_inline(self) -> None:
         agent = MagicMock()
         agent.run.return_value = "answer"
