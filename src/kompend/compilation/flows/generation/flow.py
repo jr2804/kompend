@@ -89,6 +89,7 @@ from kompend.core.utils.exceptions import (
 from kompend.llm.decision import DecisionState, ErrorAction
 from kompend.llm.request_budget import RequestBudget, calibrated_density_for, chars_to_tokens, tokens_to_chars
 from kompend.logging import LOG_SAMPLE_LIMIT, get_logger
+from kompend.types import CacheValue
 
 #: Passes one unit may spend on its own request budget when it has no batch
 #: left to halve: a fresh budget on the same small batch is one honest
@@ -115,6 +116,8 @@ _EVIDENCE_WINDOW_MAX_CHARS: Final[int] = 3600
 #: text, model, pinned facts, prompt). Reuses finished pages when a unit's
 #: concept pool or the corpus segmentation changes.
 _PAGE_CACHE_LAYER: Final[str] = "generate_page"
+_PAGE_CACHE_STAGE: Final[str] = "page_source_local"
+_PAGE_CACHE_LEGACY_STAGE: Final[str] = "page"
 _PAGE_PROMPT_TEMPLATES: Final[tuple[str, ...]] = (
     "compilation/generation_agentic_prompt.md.j2",
     "compilation/generation_agentic_system.md.j2",
@@ -674,16 +677,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         # only the remaining concepts reach the model.
         preloaded_pages: list[tuple[str, GenerationPage]] = []
         page_base_deps = None if compiler._config.no_cache else _page_cache_base_deps(compiler, pinned_facts)
-        legacy_base_deps = None if page_base_deps is None else _legacy_page_cache_base_deps(page_base_deps, segment)
         if page_base_deps is not None:
             for concept in broker.remaining_concepts(seg_id):
-                cached_page = _cached_page_for_concept(
-                    compiler,
-                    concept,
-                    page_base_deps,
-                    source_text_hashes,
-                    legacy_base_deps=legacy_base_deps,
-                )
+                cached_page = _cached_page_for_concept(compiler, concept, page_base_deps, source_text_hashes)
                 if cached_page is not None:
                     preloaded_pages.append((str(concept.get(ExtractionField.NAME, "")), cached_page))
         preloaded_titles: set[str] = set()
@@ -1305,7 +1301,7 @@ def _page_cache_base_deps(
     deps = {
         CacheDeps.PINNED_FACTS: hashlib.sha256(pin_text.encode("utf-8")).hexdigest(),
         CacheDeps.PROMPT: hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
-        CacheDeps.STAGE: "page",
+        CacheDeps.STAGE: _PAGE_CACHE_STAGE,
     }
     if not compiler._config.cache_ignore_model:
         deps[CacheDeps.MODEL] = compiler._model or ""
@@ -1328,42 +1324,40 @@ def _source_text_hashes(source_segments: list[list[tuple[str, str]]]) -> dict[st
     return {label: hashlib.sha256(body.encode("utf-8")).hexdigest() for label, body in bodies.items()}
 
 
-def _legacy_page_cache_base_deps(
-    base_deps: dict[str, str],
-    segment: list[tuple[str, str]],
-) -> dict[str, str]:
-    """Pre-source-local key base: the whole segment text, kept for migration."""
-    segment_text = "\n\n".join(f"{label}\n{content}" for label, content in segment)
-    deps = dict(base_deps)
-    deps[CacheDeps.SOURCE_TEXT] = hashlib.sha256(segment_text.encode("utf-8")).hexdigest()
-    return deps
-
-
 def _cached_page_for_concept(
     compiler: TwoPhaseRuntime,
     concept: dict[str, Any],
     base_deps: dict[str, str],
     source_text_hashes: dict[str, str],
-    *,
-    legacy_base_deps: dict[str, str] | None = None,
 ) -> GenerationPage | None:
-    """Return a validated cached page for *concept*, or ``None``."""
+    """Return a validated cached page for *concept*, or None."""
     if compiler._config.no_cache:
         return None
-    page = _read_cached_page(compiler, _page_cache_deps(concept, base_deps, source_text_hashes), concept)
-    if page is not None or legacy_base_deps is None:
+    cached = compiler._cache_store.get_dict(_PAGE_CACHE_LAYER, _page_cache_deps(concept, base_deps, source_text_hashes))
+    page = _page_from_cached(cached, concept)
+    if page is not None:
         return page
-    legacy_deps = dict(legacy_base_deps)
-    legacy_deps[CacheDeps.CONCEPT] = _concept_hash(concept)
-    page = _read_cached_page(compiler, legacy_deps, concept)
+    legacy = compiler._cache_store.find_by_deps(
+        _PAGE_CACHE_LAYER,
+        _legacy_page_cache_deps(concept, base_deps),
+        ignore=frozenset({CacheDeps.SOURCE_TEXT}),
+    )
+    page = _page_from_cached(legacy, concept)
     if page is not None:
         _store_cached_page(compiler, concept, page, base_deps, source_text_hashes)
     return page
 
 
-def _read_cached_page(compiler: TwoPhaseRuntime, deps: dict[str, str], concept: dict[str, Any]) -> GenerationPage | None:
-    cached = compiler._cache_store.get_dict(_PAGE_CACHE_LAYER, deps)
-    if cached is None:
+def _legacy_page_cache_deps(concept: dict[str, Any], base_deps: dict[str, str]) -> dict[str, str]:
+    """Pre-source-local key shape: a whole-segment source hash and stage 'page'."""
+    deps = dict(base_deps)
+    deps[CacheDeps.STAGE] = _PAGE_CACHE_LEGACY_STAGE
+    deps[CacheDeps.CONCEPT] = _concept_hash(concept)
+    return deps
+
+
+def _page_from_cached(cached: CacheValue | None, concept: dict[str, Any]) -> GenerationPage | None:
+    if not isinstance(cached, dict):
         return None
     raw = cached.get("page")
     if not isinstance(raw, dict):

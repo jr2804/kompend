@@ -55,6 +55,13 @@ class TestCacheStoreRoundTrip:
         # Same layer+key but dep changed → should miss
         assert store.get("test", {"src": "xyz"}) is None
 
+    def test_find_by_deps_ignores_only_the_named_dep(self, tmp_path: Path) -> None:
+        store = CacheStore(tmp_path)
+        store.set("test", {"src": "old", "cfg": "1"}, "val")
+        assert store.find_by_deps("test", {"cfg": "1"}, ignore=frozenset({"src"})) == "val"
+        assert store.find_by_deps("test", {"cfg": "2"}, ignore=frozenset({"src"})) is None
+        assert store.find_by_deps("test", {"src": "old", "cfg": "1", "extra": "x"}, ignore=frozenset({"src"})) is None
+
     def test_miss_on_removed_dep(self, tmp_path: Path) -> None:
         """Caller no longer tracks a dep that the entry was created with."""
         store = CacheStore(tmp_path)

@@ -223,6 +223,47 @@ class CacheStore:
         self._write_payload(layer, key, payload)
         logger.debug("Cache write OK layer=%s key=%s size=%d", layer, key, len(payload))
 
+    def find_by_deps(
+        self,
+        layer: str,
+        deps: dict[str, str],
+        *,
+        ignore: frozenset[str] = frozenset(),
+    ) -> CacheValue | None:
+        """Newest extraction-layer value matching *deps* except *ignore* keys.
+
+        Migration seam for key shapes that dropped or renamed one dependency:
+        every other dependency must still match and the remaining key set must
+        be identical, so a match is never looser than the ignored dependency
+        alone.
+        """
+        if layer == _CHUNK_LAYER or not self._db_path.exists():
+            return None
+        wanted = {key: value for key, value in deps.items() if key not in ignore}
+        best: CacheValue | None = None
+        best_created = ""
+        with open_store(self._db_path) as conn, core_connection(conn) as core:
+            rows = core.execute(select(extractions.c.payload).where(extractions.c.layer == layer)).fetchall()
+        for row in rows:
+            try:
+                decoded = decode_json(json.loads(row.payload))
+                if not isinstance(decoded, dict):
+                    continue
+                entry = cast("JSONDict", decoded)
+            except Exception:
+                logger.debug("Cache read error for %s - skipping row", layer, exc_info=True)
+                continue
+            stored_deps = entry.get("deps")
+            if not isinstance(stored_deps, dict):
+                continue
+            if {k: v for k, v in stored_deps.items() if k not in ignore} != wanted:
+                continue
+            created = str(entry.get("created_at") or "")
+            if best is None or created >= best_created:
+                best = entry.get("value")
+                best_created = created
+        return best
+
     def load_layer(self, layer: str) -> list[CacheValue]:
         """Return every cached value for *layer* (dependency checks skipped).
 

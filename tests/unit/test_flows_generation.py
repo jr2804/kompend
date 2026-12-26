@@ -437,9 +437,8 @@ class TestPageGenerationCache:
         compiler = _compiler()
         compiler._config.no_cache = False
         concepts = self._concepts(["Listening Effort"])
-        segment = self._segments()[0]
-        legacy_base = gen_flow._legacy_page_cache_base_deps(gen_flow._page_cache_base_deps(compiler, []), segment)
-        legacy_deps = {**legacy_base, CacheDeps.CONCEPT: gen_flow._concept_hash(concepts[0])}
+        legacy_base = gen_flow._legacy_page_cache_deps(concepts[0], gen_flow._page_cache_base_deps(compiler, []))
+        legacy_deps = {**legacy_base, CacheDeps.SOURCE_TEXT: "old-segment-hash"}
         page = GenerationPage(
             title="Listening Effort",
             content="Body about Listening Effort [sources/a.pdf].",
@@ -450,7 +449,7 @@ class TestPageGenerationCache:
         calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
         first = generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
         assert [node.title for node in first[0]] == ["Listening Effort"]
-        assert calls == [], "a legacy entry still matches the same segment and must be reused"
+        assert calls == [], "a legacy entry must migrate even when the segment key changed"
 
         regrouped = [[("a.pdf", "Listening effort and hearing aids."), ("b.pdf", "A new source.")]]
         second = generate_all_pages_agentic(compiler, concepts, regrouped, [], pinned_facts=[])
