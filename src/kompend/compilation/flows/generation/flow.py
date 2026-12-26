@@ -78,6 +78,7 @@ from kompend.compilation.two_phase import (
 )
 from kompend.core.models import ChunkTree, CompiledWiki, ImageRef, ResolvedChunk, WikiField, WikiNode, images_for_provenance
 from kompend.core.models.enums import CacheDeps, ExtractionField, MetadataField, NodeType
+from kompend.core.paths import safe_stem
 from kompend.core.pipeline.entity_types import EntityTypeRegistry
 from kompend.core.templates import get_template_loader
 from kompend.core.utils.exceptions import (
@@ -110,9 +111,9 @@ _CONCEPT_TOKEN = re.compile(r"[a-z0-9]+")
 _EVIDENCE_WINDOW_MIN_CHARS: Final[int] = 600
 _EVIDENCE_WINDOW_MAX_CHARS: Final[int] = 3600
 
-#: Per-page generation cache: one validated page per (segment, concept, model,
-#: pinned facts, prompt). Reuses finished pages when a unit's concept pool
-#: changes, instead of re-running every page in the unit.
+#: Per-page generation cache: one validated page per (concept, its own source
+#: text, model, pinned facts, prompt). Reuses finished pages when a unit's
+#: concept pool or the corpus segmentation changes.
 _PAGE_CACHE_LAYER: Final[str] = "generate_page"
 _PAGE_PROMPT_TEMPLATES: Final[tuple[str, ...]] = (
     "compilation/generation_agentic_prompt.md.j2",
@@ -460,6 +461,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
     per_segment = max(0, int(compiler._config.budget.concepts_per_segment))
     segment_plan, concept_pools = _plan_units(concepts, source_segments, per_segment)
     num_segments = len(segment_plan)
+    source_text_hashes = _source_text_hashes(source_segments)
 
     broker = ConceptBroker.from_pools(concept_pools)
     # Transcript identity: the *unit scope* (model, chunk sizes, pinned facts),
@@ -671,10 +673,17 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         # the same segment) keeps the pages whose own material did not change;
         # only the remaining concepts reach the model.
         preloaded_pages: list[tuple[str, GenerationPage]] = []
-        page_base_deps = None if compiler._config.no_cache else _page_cache_base_deps(compiler, segment, pinned_facts)
+        page_base_deps = None if compiler._config.no_cache else _page_cache_base_deps(compiler, pinned_facts)
+        legacy_base_deps = None if page_base_deps is None else _legacy_page_cache_base_deps(page_base_deps, segment)
         if page_base_deps is not None:
             for concept in broker.remaining_concepts(seg_id):
-                cached_page = _cached_page_for_concept(compiler, concept, page_base_deps)
+                cached_page = _cached_page_for_concept(
+                    compiler,
+                    concept,
+                    page_base_deps,
+                    source_text_hashes,
+                    legacy_base_deps=legacy_base_deps,
+                )
                 if cached_page is not None:
                     preloaded_pages.append((str(concept.get(ExtractionField.NAME, "")), cached_page))
         preloaded_titles: set[str] = set()
@@ -1076,7 +1085,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
 
             for title_key in _absorb_pages(gen_output, seg_idx):
                 seg_titles.add(title_key)
-            _cache_generated_pages(compiler, list(gen_output.pages), unit_concepts, page_base_deps)
+            _cache_generated_pages(compiler, list(gen_output.pages), unit_concepts, page_base_deps, source_text_hashes)
 
             # Requeue fetched-but-uncovered concepts: the model may fetch a
             # batch and only produce pages for part of it. Coverage credit
@@ -1280,11 +1289,9 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
 
 def _page_cache_base_deps(
     compiler: TwoPhaseRuntime,
-    segment: list[tuple[str, str]],
     pinned_facts: list[str],
 ) -> dict[str, str]:
-    """Unit-level identity shared by every page of one segment."""
-    segment_text = "\n\n".join(f"{label}\n{content}" for label, content in segment)
+    """Run-level identity shared by every cached page."""
     pin_text = "\n".join(sorted(str(f).strip() for f in pinned_facts if str(f).strip()))
     skills_text = json.dumps(compiler._config.skills, sort_keys=True, ensure_ascii=False)
     prompt_text = "\n".join(
@@ -1296,7 +1303,6 @@ def _page_cache_base_deps(
         )
     )
     deps = {
-        CacheDeps.SOURCE_TEXT: hashlib.sha256(segment_text.encode("utf-8")).hexdigest(),
         CacheDeps.PINNED_FACTS: hashlib.sha256(pin_text.encode("utf-8")).hexdigest(),
         CacheDeps.PROMPT: hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
         CacheDeps.STAGE: "page",
@@ -1306,15 +1312,57 @@ def _page_cache_base_deps(
     return deps
 
 
+def _source_text_hashes(source_segments: list[list[tuple[str, str]]]) -> dict[str, str]:
+    """Content hash per source label, independent of segment packing.
+
+    Page cache keys must survive source-set growth: when a new source changes
+    how sources are grouped into segments, an unchanged source's pages still
+    have the same material. Joining all pieces of one label recovers the
+    source's text regardless of where segment boundaries fell.
+    """
+    bodies: dict[str, str] = {}
+    for segment in source_segments:
+        for label, content in segment:
+            key = safe_stem(label)
+            bodies[key] = bodies.get(key, "") + content
+    return {label: hashlib.sha256(body.encode("utf-8")).hexdigest() for label, body in bodies.items()}
+
+
+def _legacy_page_cache_base_deps(
+    base_deps: dict[str, str],
+    segment: list[tuple[str, str]],
+) -> dict[str, str]:
+    """Pre-source-local key base: the whole segment text, kept for migration."""
+    segment_text = "\n\n".join(f"{label}\n{content}" for label, content in segment)
+    deps = dict(base_deps)
+    deps[CacheDeps.SOURCE_TEXT] = hashlib.sha256(segment_text.encode("utf-8")).hexdigest()
+    return deps
+
+
 def _cached_page_for_concept(
     compiler: TwoPhaseRuntime,
     concept: dict[str, Any],
     base_deps: dict[str, str],
+    source_text_hashes: dict[str, str],
+    *,
+    legacy_base_deps: dict[str, str] | None = None,
 ) -> GenerationPage | None:
     """Return a validated cached page for *concept*, or ``None``."""
     if compiler._config.no_cache:
         return None
-    cached = compiler._cache_store.get_dict(_PAGE_CACHE_LAYER, _page_cache_deps(concept, base_deps))
+    page = _read_cached_page(compiler, _page_cache_deps(concept, base_deps, source_text_hashes), concept)
+    if page is not None or legacy_base_deps is None:
+        return page
+    legacy_deps = dict(legacy_base_deps)
+    legacy_deps[CacheDeps.CONCEPT] = _concept_hash(concept)
+    page = _read_cached_page(compiler, legacy_deps, concept)
+    if page is not None:
+        _store_cached_page(compiler, concept, page, base_deps, source_text_hashes)
+    return page
+
+
+def _read_cached_page(compiler: TwoPhaseRuntime, deps: dict[str, str], concept: dict[str, Any]) -> GenerationPage | None:
+    cached = compiler._cache_store.get_dict(_PAGE_CACHE_LAYER, deps)
     if cached is None:
         return None
     raw = cached.get("page")
@@ -1333,6 +1381,7 @@ def _cache_generated_pages(
     pages: list[GenerationPage],
     concepts: list[dict[str, Any]],
     base_deps: dict[str, str] | None,
+    source_text_hashes: dict[str, str],
 ) -> None:
     """Store each generated page whose title matches one of *concepts*."""
     if base_deps is None:
@@ -1343,7 +1392,7 @@ def _cache_generated_pages(
     for page in pages:
         concept = by_key.get(normalize_concept_key(page.title or ""))
         if concept is not None:
-            _store_cached_page(compiler, concept, page, base_deps)
+            _store_cached_page(compiler, concept, page, base_deps, source_text_hashes)
 
 
 def _store_cached_page(
@@ -1351,23 +1400,40 @@ def _store_cached_page(
     concept: dict[str, Any],
     page: GenerationPage,
     base_deps: dict[str, str] | None,
+    source_text_hashes: dict[str, str],
 ) -> None:
-    """Store one validated page for reuse when the unit's pool changes."""
+    """Store one validated page for reuse when the corpus changes."""
     if base_deps is None or compiler._config.no_cache or not (page.content or "").strip():
         return
     compiler._cache_store.set(
         _PAGE_CACHE_LAYER,
-        _page_cache_deps(concept, base_deps),
+        _page_cache_deps(concept, base_deps, source_text_hashes),
         {"page": page.model_dump(mode="json")},
     )
 
 
-def _page_cache_deps(concept: dict[str, Any], base_deps: dict[str, str]) -> dict[str, str]:
-    """Identity of one generated page: unit identity + the concept payload."""
-    concept_text = json.dumps(concept, sort_keys=True, ensure_ascii=False, default=str)
+def _page_cache_deps(
+    concept: dict[str, Any],
+    base_deps: dict[str, str],
+    source_text_hashes: dict[str, str],
+) -> dict[str, str]:
+    """Identity of one generated page: concept + its own source text + run config."""
     deps = dict(base_deps)
-    deps[CacheDeps.CONCEPT] = hashlib.sha256(concept_text.encode("utf-8")).hexdigest()
+    deps[CacheDeps.CONCEPT] = _concept_hash(concept)
+    deps[CacheDeps.SOURCE_TEXT] = _concept_source_hash(concept, source_text_hashes)
     return deps
+
+
+def _concept_source_hash(concept: dict[str, Any], source_text_hashes: dict[str, str]) -> str:
+    """Hash the concept's own sources' text, never every source in its segment."""
+    labels = sorted({safe_stem(str(source)) for source in (concept.get("sources") or []) if str(source).strip()})
+    payload = [[label, source_text_hashes.get(label, "")] for label in labels]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _concept_hash(concept: dict[str, Any]) -> str:
+    concept_text = json.dumps(concept, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(concept_text.encode("utf-8")).hexdigest()
 
 
 def _generation_templates_identity() -> str:

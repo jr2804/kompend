@@ -44,6 +44,7 @@ from kompend.compilation.step_recovery import generation_conversation, pass_run_
 from kompend.compilation.two_phase import Extraction, ExtractionSet, TwoPhaseCompiler
 from kompend.core.config import BudgetConfig, EmbeddingConfig, LLMConfig
 from kompend.core.models import Chunk, ElementType, ResolvedChunk, WikiNode
+from kompend.core.models.enums import CacheDeps
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.utils.exceptions import LLMOutputError
 from kompend.llm.context_window import ContextSource, ContextWindow
@@ -410,6 +411,51 @@ class TestPageGenerationCache:
         assert sorted(node.title for node in second[0]) == ["Hearing Aids", "Listening Effort"]
         assert len(calls) == 1
         assert fetched_new == [["Hearing Aids"]], "the cached concept must not be handed to the model again"
+
+    def test_adding_or_regrouping_other_sources_reuses_the_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        concepts = self._concepts(["Listening Effort"])
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
+        generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert len(calls) == 1
+
+        calls.clear()
+        regrouped = [[("a.pdf", "Listening effort and hearing aids."), ("b.pdf", "A new source about something else.")]]
+        generate_all_pages_agentic(compiler, concepts, regrouped, [], pinned_facts=[])
+        assert calls == [], "a new source in the same segment must not invalidate an unchanged concept"
+
+        calls.clear()
+        split = [
+            [("a.pdf", "Listening effort and hearing aids.")],
+            [("b.pdf", "A new source about something else.")],
+        ]
+        generate_all_pages_agentic(compiler, concepts, split, [], pinned_facts=[])
+        assert calls == [], "segment regrouping must not invalidate an unchanged concept"
+
+    def test_a_legacy_segment_key_is_migrated_to_the_local_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        concepts = self._concepts(["Listening Effort"])
+        segment = self._segments()[0]
+        legacy_base = gen_flow._legacy_page_cache_base_deps(gen_flow._page_cache_base_deps(compiler, []), segment)
+        legacy_deps = {**legacy_base, CacheDeps.CONCEPT: gen_flow._concept_hash(concepts[0])}
+        page = GenerationPage(
+            title="Listening Effort",
+            content="Body about Listening Effort [sources/a.pdf].",
+            provenance=["sources/a.pdf"],
+        )
+        compiler._cache_store.set(gen_flow._PAGE_CACHE_LAYER, legacy_deps, {"page": page.model_dump(mode="json")})
+
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
+        first = generate_all_pages_agentic(compiler, concepts, self._segments(), [], pinned_facts=[])
+        assert [node.title for node in first[0]] == ["Listening Effort"]
+        assert calls == [], "a legacy entry still matches the same segment and must be reused"
+
+        regrouped = [[("a.pdf", "Listening effort and hearing aids."), ("b.pdf", "A new source.")]]
+        second = generate_all_pages_agentic(compiler, concepts, regrouped, [], pinned_facts=[])
+        assert [node.title for node in second[0]] == ["Listening Effort"]
+        assert calls == [], "the migrated entry must survive segment regrouping"
 
     def test_changed_segment_or_pinned_facts_invalidates_the_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
         compiler = _compiler()

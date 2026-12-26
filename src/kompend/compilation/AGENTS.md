@@ -282,9 +282,10 @@ merging and targeted refinement behind an improvement gate (`kompend refine`).
   carries a deterministic compact evidence pack (`evidence.py`: definition,
   related briefs, source-attributed passages) instead of reading whole segments.
   `read_segment` remains a bounded fallback. A per-page cache (`generate_page`
-  layer, keyed by segment text hash + concept payload + pinned facts + model +
-  prompt/template identity) reuses finished pages when a unit's concept pool
-  changes; unit transcripts remain the within-unit resume record. Independent extraction sources run
+  layer, keyed by the concept's own source-text hash + concept payload + pinned
+  facts + model + prompt/template identity) reuses finished pages when a unit's
+  concept pool or the corpus segmentation changes; unit transcripts remain the
+  within-unit resume record. Independent extraction sources run
   through a shared thread-safe concurrency limiter (`ThreadSafeConcurrencyLimiter`
   implements pydantic-ai's `AbstractConcurrencyLimiter`; pydantic-ai's own
   anyio-based limiter is loop-bound and cannot be shared across per-thread event

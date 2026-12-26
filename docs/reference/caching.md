@@ -81,7 +81,7 @@ only when every stored dependency still matches the caller's.
 - **Deps**: `{"extractions": <sha256>, "model": "<model>", "gen_source_segment": "<n>", "concepts_per_batch": "<n>"}`
 - **Value**: `CompiledWiki` (nodes, edges, toc)
 - **Hooks**: `TwoPhaseCompiler.compile()` in `two_phase.py`
-- **Per-page cache**: `.kompend/kompend.db` (`generate_page` layer) caches each validated `GenerationPage` under `{"source_text": <segment hash>, "concept": <concept hash>, "pinned_facts": <hash>, "prompt": <template+config hash>, "stage": "page", "model": "<model>"}`. A unit whose concept pool changed reuses cached pages and sends only the remaining concepts to the model; `no_cache` bypasses it, `cache_ignore_model` drops `model`.
+- **Per-page cache**: `.kompend/kompend.db` (`generate_page` layer) caches each validated `GenerationPage` under `{"source_text": <hash of the concept's own source texts>, "concept": <concept hash>, "pinned_facts": <hash>, "prompt": <template+config hash>, "stage": "page", "model": "<model>"}`. A unit whose concept pool or corpus segmentation changed reuses cached pages whose own source material is unchanged and sends only the remaining concepts to the model; entries written under the previous whole-segment key are migrated on first hit; `no_cache` bypasses it, `cache_ignore_model` drops `model`.
 - **On hit**: skips all LLM generation calls; returns cached wiki directly
 
 ### Layer 6: Overview Cache (post-compile, *new*)
