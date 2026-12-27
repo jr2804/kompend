@@ -1630,7 +1630,7 @@ def _coalesced_segment(
             if key not in seen:
                 seen.add(key)
                 windows.append((label, text))
-    return windows
+    return windows or material
 
 
 def _contiguous_pools(concepts: list[dict[str, Any]], count: int) -> list[list[dict[str, Any]]]:
