@@ -462,3 +462,15 @@ evidence that an agentic path is wired — wiring status is tracked in
   verification, write, distill, generation, overview).
 
 **Related:** `kompend-0iv2`, `kompend-0iv2.7`, `kompend-0iv2.8`, `kompend-0iv2.9`, `kompend-0iv2.11`, `kompend-0iv2.13`, `kompend-0iv2.14`
+
+## Incremental generation sessions (2026-12)
+
+### Decision: Resolve the page cache before planning and pack remaining concepts into bounded sessions
+
+**Date:** Dec 27, 2026
+
+**Context:** Cached pages are keyed per concept, but generation used to plan one session per source-segment concept pool before consulting the cache. A generation session has a large fixed cost (many sequential agent turns, tens of minutes even for one or two concepts), so adding two documents that invalidated only a small fraction of pages still ran a session for nearly every unit. Cache reuse saved page writes, not sessions.
+
+**Decision:** Resolve the per-page cache before `_plan_units`: absorb cached pages first, remove those concepts from the pool, and plan and broker only the remaining concepts. Then coalesce fresh natural units across source segments with `_coalesce_units` into chunks of at most `compile.budget.concepts_per_segment`, so sessions approach `ceil(remaining concept count / concepts_per_segment)`. A natural unit with an existing step-store transcript stays separate so recovery still replays it. A single-source chunk keeps its full material; a mixed-source chunk keeps all source pairs when the rendered block fits the content budget, otherwise it gets one relevant evidence window per concept with full sources still reachable through the run-wide SourceIndex tools (`search_sources` / `read_source_window`). Concept page-cache identity remains the concept payload (normalized as an order-independent identity for list fields) plus the concept's own source texts, so packing or extraction-list reordering cannot invalidate cached pages; raw-hash entries from the first source-local release migrate on hit.
+
+**Consequences:** Fully cached runs open zero generation sessions; a small change among a large corpus opens only as many sessions as the remaining concepts and material budget require. The raw pool still keeps its deterministic merge order; new raw concepts joining an existing cluster legitimately change that cluster's payload and regenerate its page.

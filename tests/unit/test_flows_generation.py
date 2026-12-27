@@ -153,7 +153,7 @@ class TestAgenticPassLoop:
 
     def test_a_batch_that_cannot_shrink_is_a_recorded_hole(self, caplog: pytest.LogCaptureFixture) -> None:
         """One unit pages, its sibling cannot halve and spends: a hole, not a failed run."""
-        compiler = _compiler()
+        compiler = _compiler(budget=BudgetConfig(concepts_per_segment=1))
         agent = MagicMock()
         calls = 0
 
@@ -432,6 +432,133 @@ class TestPageGenerationCache:
         ]
         generate_all_pages_agentic(compiler, concepts, split, [], pinned_facts=[])
         assert calls == [], "segment regrouping must not invalidate an unchanged concept"
+
+    def test_cached_concepts_are_removed_before_unit_planning(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler(budget=BudgetConfig(concepts_per_segment=2))
+        compiler._config.no_cache = False
+        names = ["Alpha One", "Beta Two", "Gamma Three", "Delta Four"]
+        concepts = [{"name": n, "kind": "concept", "definition": f"Definition of {n}.", "sources": ["sources/a.pdf"]} for n in names]
+        segments = [[("a.pdf", "Alpha One beta two gamma three delta four listening effort.")]]
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Alpha One", "Gamma Three"])
+        generate_all_pages_agentic(compiler, [concepts[0], concepts[2]], segments, [], pinned_facts=[])
+        calls.clear()
+
+        fetched: list[list[str]] = []
+
+        def _factory(**_kwargs: object) -> MagicMock:
+            agent = MagicMock()
+
+            def _run(deps: ToolGenerationDeps, **_run_kwargs: object) -> GenerationOutput:
+                broker = deps.concept_broker
+                batch = broker.fetch(deps.source_id, limit=10) if broker is not None else []
+                fetched.append([str(c["name"]) for c in batch])
+                calls.append(GenerationOutput(pages=[]))
+                names_to_page = [str(c["name"]) for c in batch]
+                return GenerationOutput(
+                    pages=[GenerationPage(title=n, content=f"Body about {n}.", provenance=["sources/a.pdf"]) for n in names_to_page],
+                )
+
+            agent.run.side_effect = _run
+            return agent
+
+        monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
+        generate_all_pages_agentic(compiler, concepts, segments, [], pinned_facts=[])
+        assert len(calls) == 1, "two units with one uncached concept each collapse into one session"
+        assert fetched == [["Beta Two", "Delta Four"]]
+
+    def test_remaining_concepts_across_sources_share_one_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler(budget=BudgetConfig(concepts_per_segment=2))
+        compiler._config.no_cache = False
+        concepts = [
+            {"name": "Alpha One", "kind": "concept", "definition": "Definition Alpha One.", "sources": ["sources/a.pdf"]},
+            {"name": "Alpha Two", "kind": "concept", "definition": "Definition Alpha Two.", "sources": ["sources/a.pdf"]},
+            {"name": "Beta One", "kind": "concept", "definition": "Definition Beta One.", "sources": ["sources/b.pdf"]},
+            {"name": "Beta Two", "kind": "concept", "definition": "Definition Beta Two.", "sources": ["sources/b.pdf"]},
+        ]
+        segments = [
+            [("a.pdf", "Alpha one alpha two visual speech material.")],
+            [("b.pdf", "Beta one beta two auditory effort material.")],
+        ]
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Alpha One", "Beta One"])
+        generate_all_pages_agentic(compiler, [concepts[0], concepts[2]], segments, [], pinned_facts=[])
+        calls.clear()
+
+        seen: list[ToolGenerationDeps] = []
+
+        def _factory(**_kwargs: object) -> MagicMock:
+            agent = MagicMock()
+
+            def _run(deps: ToolGenerationDeps, **_run_kwargs: object) -> GenerationOutput:
+                seen.append(deps)
+                broker = deps.concept_broker
+                batch = broker.fetch(deps.source_id, limit=10) if broker is not None else []
+                return GenerationOutput(
+                    pages=[GenerationPage(title=str(c["name"]), content=f"Body about {c['name']}.", provenance=["sources/a.pdf"]) for c in batch],
+                )
+
+            agent.run.side_effect = _run
+            return agent
+
+        monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
+        generate_all_pages_agentic(compiler, concepts, segments, [], pinned_facts=[])
+        assert len(seen) == 1, "remaining concepts from two source segments share one session"
+        assert "### a.pdf" in seen[0].source_content
+        assert "### b.pdf" in seen[0].source_content
+
+    def test_reordered_concept_lists_reuse_the_page(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiler = _compiler()
+        compiler._config.no_cache = False
+        first = [
+            {
+                "name": "Listening Effort",
+                "kind": "concept",
+                "definition": "Def.",
+                "sources": ["sources/a.pdf"],
+                "definitions": ["one", "two"],
+                "aspects": ["x", "y"],
+            }
+        ]
+        reordered = [
+            {
+                "name": "Listening Effort",
+                "kind": "concept",
+                "definition": "Def.",
+                "sources": ["sources/a.pdf"],
+                "definitions": ["two", "one"],
+                "aspects": ["y", "x"],
+            }
+        ]
+        calls, _fetched = self._run_with_pages(monkeypatch, cached_concepts=["Listening Effort"])
+        generate_all_pages_agentic(compiler, first, self._segments(), [], pinned_facts=[])
+        assert len(calls) == 1
+        calls.clear()
+        generate_all_pages_agentic(compiler, reordered, self._segments(), [], pinned_facts=[])
+        assert calls == [], "reordered list fields share one stable concept identity"
+
+    def test_mixed_chunk_over_budget_uses_evidence_windows(self) -> None:
+        concept_a: dict[str, Any] = {"name": "Alpha One", "sources": ["sources/a.pdf"], "definition": "Definition Alpha One."}
+        concept_b: dict[str, Any] = {"name": "Beta Two", "sources": ["sources/b.pdf"], "definition": "Definition Beta Two."}
+        segment_a: list[tuple[str, str]] = [("a.pdf", "Alpha One " * 2000)]
+        segment_b: list[tuple[str, str]] = [("b.pdf", "Beta Two " * 2000)]
+        coalesced = gen_flow._coalesced_segment(
+            [(segment_a, concept_a), (segment_b, concept_b)],
+            window_chars=500,
+            content_budget_chars=1000,
+        )
+        assert {label for label, _text in coalesced} == {"a.pdf", "b.pdf"}
+        assert all(len(text) <= 500 for _label, text in coalesced)
+
+    def test_mixed_chunk_within_budget_keeps_full_material(self) -> None:
+        concept_a: dict[str, Any] = {"name": "Alpha One", "sources": ["sources/a.pdf"], "definition": "Definition Alpha One."}
+        concept_b: dict[str, Any] = {"name": "Beta Two", "sources": ["sources/b.pdf"], "definition": "Definition Beta Two."}
+        segment_a: list[tuple[str, str]] = [("a.pdf", "Alpha One details.")]
+        segment_b: list[tuple[str, str]] = [("b.pdf", "Beta Two details.")]
+        coalesced = gen_flow._coalesced_segment(
+            [(segment_a, concept_a), (segment_b, concept_b)],
+            window_chars=500,
+            content_budget_chars=1000,
+        )
+        assert coalesced == [("a.pdf", "Alpha One details."), ("b.pdf", "Beta Two details.")]
 
     def test_a_legacy_segment_key_is_migrated_to_the_local_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         compiler = _compiler()
@@ -735,7 +862,7 @@ class TestModelSkipVerdict:
 
     def test_a_skipped_segment_does_not_fail_the_run(self, caplog: pytest.LogCaptureFixture) -> None:
         """A segment the model skipped costs its page, not the compile."""
-        compiler = _compiler()
+        compiler = _compiler(budget=BudgetConfig(concepts_per_segment=1))
         agent = MagicMock()
         agent.run.side_effect = [
             EmptyAnswerError("the model returned nothing"),

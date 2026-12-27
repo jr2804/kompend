@@ -94,20 +94,7 @@ def build_evidence_pack(
         definition = "; ".join(str(d) for d in defs if str(d).strip()) if isinstance(defs, list) else str(defs or "").strip()
         name_tokens = _tokens(name)
         def_tokens = _tokens(definition)
-        sources = [str(s).replace("\\", "/").rsplit("/", 1)[-1] for s in (concept.get("sources") or [])]
-        scored: list[tuple[float, int]] = []
-        for idx, (label, _start, _text) in enumerate(chunks):
-            hits = chunk_tokens[idx]
-            name_hits = len(name_tokens & hits)
-            def_hits = len(def_tokens & hits)
-            score = 2.0 * name_hits + 0.5 * def_hits
-            if label in sources or any(label.endswith(src) or label.endswith("/" + src) for src in sources if src):
-                score += 0.25
-            if score > 0:
-                scored.append((score, idx))
-        if not scored:
-            scored = [(0.0, idx) for idx in range(min(max_passages, len(chunks)))]
-        scored.sort(key=lambda item: (-item[0], item[1]))
+        scored = _scored_chunks(concept, chunks, chunk_tokens, max_passages=max_passages)
         lines = [f"Concept: {name}"]
         if definition:
             lines.append(f"Definition: {definition}")
@@ -134,6 +121,66 @@ def build_evidence_pack(
             lines.append(f"- [{label} @ chars {start}-{start + len(text)}] {snippet}")
         pack[key] = "\n".join(lines)
     return pack
+
+
+def evidence_windows(
+    concepts: list[dict[str, Any]],
+    segment: list[tuple[str, str]],
+    *,
+    window_chars: int = _DEFAULT_PASSAGE_CHARS,
+    max_passages: int = _DEFAULT_PASSAGES_PER_CONCEPT,
+) -> list[tuple[str, str]]:
+    """Return unique source windows (label, text) selected for *concepts*.
+
+    Used to build a compact multi-source segment when a coalesced generation
+    session owns concepts from different source segments. Full sources stay
+    reachable through the run's SourceIndex tools; this is a window, not a crop.
+    """
+    if not concepts or not segment:
+        return []
+    chunks = _chunk_segment(segment, window_chars)
+    chunk_tokens = [_tokens(text) for _, _, text in chunks]
+    windows: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for concept in concepts:
+        if not str(concept.get(ExtractionField.NAME, "")).strip():
+            continue
+        for _score, idx in _scored_chunks(concept, chunks, chunk_tokens, max_passages=max_passages)[:max_passages]:
+            label, _start, text = chunks[idx]
+            key = (label, text)
+            if key not in seen:
+                seen.add(key)
+                windows.append((label, text))
+    return windows
+
+
+def _scored_chunks(
+    concept: dict[str, Any],
+    chunks: list[tuple[str, int, str]],
+    chunk_tokens: list[set[str]],
+    *,
+    max_passages: int,
+) -> list[tuple[float, int]]:
+    name = str(concept.get(ExtractionField.NAME, "")).strip()
+    defs = concept.get("definitions") or concept.get(ExtractionField.DEFINITION, "")
+    definition = "; ".join(str(d) for d in defs if str(d).strip()) if isinstance(defs, list) else str(defs or "").strip()
+    name_tokens = _tokens(name)
+    def_tokens = _tokens(definition)
+    sources = [str(s).replace("\\", "/").rsplit("/", 1)[-1] for s in (concept.get("sources") or [])]
+    scored: list[tuple[float, int]] = []
+    for idx, (label, _start, _text) in enumerate(chunks):
+        hits = chunk_tokens[idx]
+        name_hits = len(name_tokens & hits)
+        def_hits = len(def_tokens & hits)
+        score = 2.0 * name_hits + 0.5 * def_hits
+        if label in sources or any(label.endswith(src) or label.endswith("/" + src) for src in sources if src):
+            score += 0.25
+        if score > 0:
+            scored.append((score, idx))
+    if not scored:
+        scored = [(0.0, idx) for idx in range(min(max_passages, len(chunks)))]
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return scored
 
 
 def _tokens(text: str) -> set[str]:

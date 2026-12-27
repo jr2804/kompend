@@ -34,7 +34,7 @@ from kompend.compilation.flows.generation.budget import (
     _known_titles_windows,
 )
 from kompend.compilation.flows.generation.context import plan_generation_request
-from kompend.compilation.flows.generation.evidence import build_evidence_pack
+from kompend.compilation.flows.generation.evidence import build_evidence_pack, evidence_windows
 from kompend.compilation.flows.generation.prompt import _categories_block, build_known_titles
 from kompend.compilation.flows.generation.segments import (
     _DEAD_REQUEST_KINDS,
@@ -462,11 +462,25 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
     # per batch of pages. Extra segments reuse the source content round-robin -
     # content is read through the read_segment() tool, never cropped.
     per_segment = max(0, int(compiler._config.budget.concepts_per_segment))
-    segment_plan, concept_pools = _plan_units(concepts, source_segments, per_segment)
-    num_segments = len(segment_plan)
     source_text_hashes = _source_text_hashes(source_segments)
+    page_base_deps = None if compiler._config.no_cache else _page_cache_base_deps(compiler, pinned_facts)
+    effective_budget = budget or _agentic_budget(
+        compiler,
+        known_titles_prompt or [],
+        known_titles_page_chars,
+        list(pinned_facts),
+    )
+    window_cpt = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
+    # One tool result is a third of the request's content budget: three
+    # windows cover a segment sized by the same budget, and the fixed
+    # prompt, answer reserve and one more tool round still fit.
+    source_window_chars = tokens_to_chars(max(1, effective_budget.content_tokens // 3), chars_per_token=window_cpt)
+    content_budget_chars = tokens_to_chars(max(1, effective_budget.content_tokens), chars_per_token=window_cpt)
+    evidence_window_chars = min(
+        _EVIDENCE_WINDOW_MAX_CHARS,
+        max(_EVIDENCE_WINDOW_MIN_CHARS, source_window_chars or _EVIDENCE_WINDOW_MAX_CHARS),
+    )
 
-    broker = ConceptBroker.from_pools(concept_pools)
     # Transcript identity: the *unit scope* (model, chunk sizes, pinned facts),
     # not the extraction set - a re-run that extracts a few new texts would
     # otherwise discard every finished unit. A unit's own key is its text plus
@@ -556,15 +570,73 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             )
         return titles
 
+    # Resolve the page cache BEFORE planning units: cached concepts must not
+    # create generation sessions or keep partially-cached source segments
+    # alive. Their pages are absorbed now; only the remaining concepts are
+    # planned and handed to the broker.
+    cached_pages: list[GenerationPage] = []
+    remaining_concepts: list[dict[str, Any]] = []
+    if page_base_deps is not None:
+        for concept in concepts:
+            cached_page = _cached_page_for_concept(compiler, concept, page_base_deps, source_text_hashes)
+            if cached_page is not None:
+                cached_pages.append(cached_page)
+            else:
+                remaining_concepts.append(concept)
+    else:
+        remaining_concepts = list(concepts)
+    cached_titles: set[str] = set()
+    if cached_pages:
+        cached_titles = _absorb_pages(GenerationOutput(pages=cached_pages), -1)
+        logger.info(
+            "TwoPhase: reused %d of %d page(s) from the page cache (%d concept(s) remaining)",
+            len(cached_titles),
+            num_concepts,
+            len(remaining_concepts),
+        )
+
+    natural_segments, natural_pools = _plan_units(remaining_concepts, source_segments, per_segment)
+    natural_units = list(zip(natural_segments, natural_pools, strict=True))
+    recovery_prefixes: list[str | None] = []
+    for natural_segment, natural_pool in natural_units:
+        prefix = (
+            unit_run_prefix(step_conversation, natural_segment, [str(c.get(ExtractionField.NAME, "")) for c in natural_pool]) if step_conversation else None
+        )
+        if prefix is not None and step_store is not None and resume_enabled:
+            recovery = scan_prefix(step_store, step_conversation, prefix)
+            if recovery.snapshot is None:
+                prefix = None
+        elif not resume_enabled:
+            prefix = None
+        recovery_prefixes.append(prefix)
+    planned_units = _coalesce_units(
+        natural_units,
+        recovery_prefixes,
+        per_segment=per_segment,
+        window_chars=evidence_window_chars,
+        content_budget_chars=content_budget_chars,
+    )
+    num_segments = len(planned_units)
+    broker = ConceptBroker.from_pools([pool for _segment, pool, _prefix in planned_units])
+    if len(planned_units) != len(natural_units):
+        logger.info(
+            "TwoPhase: coalesced %d remaining unit(s) into %d generation session(s)",
+            len(natural_units),
+            num_segments,
+        )
     logger.info(
-        "TwoPhase: agentic generation — %d concept(s), %d segment(s)",
-        num_concepts,
+        "TwoPhase: agentic generation - %d concept(s) remaining, %d segment(s)",
+        len(remaining_concepts),
         num_segments,
     )
     gen_progress_total = num_concepts
-    pages_done = 0
+    pages_done = min(len(cached_titles), gen_progress_total)
     if num_segments > 0:
-        compiler._report(0, gen_progress_total, f"generating wiki ({num_concepts} concepts, {num_segments} segments)")
+        compiler._report(
+            pages_done,
+            gen_progress_total,
+            f"generating wiki ({len(remaining_concepts)} concepts, {num_segments} segments, {len(cached_titles)} cached)",
+        )
 
     # Loop-1 work queue: a unit that overflows the window is halved and its
     # halves re-queued in its place, so the loop below processes strictly
@@ -576,13 +648,13 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             label=f"segment {i + 1}/{num_segments}",
             seg_id=ConceptBroker.caller_id(i),
             segment=segment,
-            run_prefix=unit_run_prefix(step_conversation, segment, [str(c.get(ExtractionField.NAME, "")) for c in concept_pools[i]])
-            if step_conversation
-            else None,
+            run_prefix=fixed_prefix
+            if fixed_prefix is not None
+            else (unit_run_prefix(step_conversation, segment, [str(c.get(ExtractionField.NAME, "")) for c in pool]) if step_conversation else None),
             seg_idx=i,
             depth=0,
         )
-        for i, segment in enumerate(segment_plan)
+        for i, (segment, pool, fixed_prefix) in enumerate(planned_units)
     )
     # Segments the decision model skipped: they contribute no page, and the
     # run says so once, at the end, instead of leaving a silent hole.
@@ -671,48 +743,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         compiler._report(pages_done, gen_progress_total, generation_detail(pages_done, gen_progress_total))
         logger.info("TwoPhase: agentic %s", seg_label)
 
-        # Per-page cache: reuse finished pages for this unit's still-unpaged
-        # concepts. A unit whose concept pool changed (new concept assigned to
-        # the same segment) keeps the pages whose own material did not change;
-        # only the remaining concepts reach the model.
-        preloaded_pages: list[tuple[str, GenerationPage]] = []
-        page_base_deps = None if compiler._config.no_cache else _page_cache_base_deps(compiler, pinned_facts)
-        if page_base_deps is not None:
-            for concept in broker.remaining_concepts(seg_id):
-                cached_page = _cached_page_for_concept(compiler, concept, page_base_deps, source_text_hashes)
-                if cached_page is not None:
-                    preloaded_pages.append((str(concept.get(ExtractionField.NAME, "")), cached_page))
-        preloaded_titles: set[str] = set()
-        if preloaded_pages:
-            preloaded_titles = _absorb_pages(GenerationOutput(pages=[page for _, page in preloaded_pages]), seg_idx)
-            broker.consume_names(seg_id, [name for name, _ in preloaded_pages])
-            logger.info(
-                "TwoPhase: agentic %s reused %d page(s) from the page cache.",
-                seg_label,
-                len(preloaded_titles),
-            )
-        if broker.remaining(seg_id) == 0:
-            caller_progress[seg_id] = list(dict.fromkeys(caller_progress.get(seg_id, []) + sorted(preloaded_titles)))
-            pages_done = min(pages_done + len(preloaded_titles), gen_progress_total)
-            compiler._report(
-                pages_done,
-                gen_progress_total,
-                generation_detail(pages_done, gen_progress_total, note="(page cache)", rate=rate_suffix(compiler._usage_tracker)),
-            )
-            continue
-
         content_block = "\n\n".join(f"### {label}\n{content}" for label, content in segment)
-        effective_budget = budget or _agentic_budget(
-            compiler,
-            known_titles_prompt or [],
-            known_titles_page_chars,
-            list(pinned_facts),
-        )
-        window_cpt = calibrated_density_for(compiler._config.llm, compiler._usage_tracker, compiler._model or "")
-        # One tool result is a third of the request's content budget: three
-        # windows cover a segment sized by the same budget, and the fixed
-        # prompt, answer reserve and one more tool round still fit.
-        source_window_chars = tokens_to_chars(max(1, effective_budget.content_tokens // 3), chars_per_token=window_cpt)
 
         agent = make_agentic_generation_agent(
             model_string=compiler._model or "",
@@ -730,10 +761,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         evidence_pack = build_evidence_pack(
             unit_concepts,
             segment,
-            window_chars=min(
-                _EVIDENCE_WINDOW_MAX_CHARS,
-                max(_EVIDENCE_WINDOW_MIN_CHARS, source_window_chars or _EVIDENCE_WINDOW_MAX_CHARS),
-            ),
+            window_chars=evidence_window_chars,
         )
         deps = ToolGenerationDeps(
             source_content=content_block,
@@ -772,7 +800,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         # budget into a recorded hole instead of failing the compile.
         unjudged = False
         seg_start_nodes = len(nodes)
-        seg_titles: set[str] = set(preloaded_titles)  # normalized page titles produced for this segment
+        seg_titles: set[str] = set()  # normalized page titles produced for this segment
         seg_consumed_names: list[str] = list(caller_progress.get(seg_id, []))  # recovered from the transcript store
         # Request-fit guard: the segment content is placed in the conversation
         # by read_segment (a tool result), and the model still needs room for
@@ -1337,6 +1365,15 @@ def _cached_page_for_concept(
     page = _page_from_cached(cached, concept)
     if page is not None:
         return page
+    # Raw-hash entries from the first source-local cache release: migrate them
+    # to the order-independent identity on first hit.
+    raw = _page_from_cached(
+        compiler._cache_store.get_dict(_PAGE_CACHE_LAYER, _page_cache_deps(concept, base_deps, source_text_hashes, canonical=False)),
+        concept,
+    )
+    if raw is not None:
+        _store_cached_page(compiler, concept, raw, base_deps, source_text_hashes)
+        return raw
     legacy = compiler._cache_store.find_by_deps(
         _PAGE_CACHE_LAYER,
         _legacy_page_cache_deps(concept, base_deps),
@@ -1410,10 +1447,12 @@ def _page_cache_deps(
     concept: dict[str, Any],
     base_deps: dict[str, str],
     source_text_hashes: dict[str, str],
+    *,
+    canonical: bool = True,
 ) -> dict[str, str]:
     """Identity of one generated page: concept + its own source text + run config."""
     deps = dict(base_deps)
-    deps[CacheDeps.CONCEPT] = _concept_hash(concept)
+    deps[CacheDeps.CONCEPT] = _concept_identity_hash(concept) if canonical else _concept_hash(concept)
     deps[CacheDeps.SOURCE_TEXT] = _concept_source_hash(concept, source_text_hashes)
     return deps
 
@@ -1423,6 +1462,22 @@ def _concept_source_hash(concept: dict[str, Any], source_text_hashes: dict[str, 
     labels = sorted({safe_stem(str(source)) for source in (concept.get("sources") or []) if str(source).strip()})
     payload = [[label, source_text_hashes.get(label, "")] for label in labels]
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _concept_identity_hash(concept: dict[str, Any]) -> str:
+    """Order-independent concept identity for the page cache.
+
+    Extraction and merge order can present the same concept with its sources,
+    definitions or aspects in a different list order without changing page
+    content; hash those list fields as sorted sets so reordering does not
+    invalidate the cached page.
+    """
+    normalized = dict(concept)
+    for field in ("sources", "definitions", "aspects"):
+        value = normalized.get(field)
+        if isinstance(value, list):
+            normalized[field] = sorted({str(item) for item in value})
+    return _concept_hash(normalized)
 
 
 def _concept_hash(concept: dict[str, Any]) -> str:
@@ -1492,6 +1547,90 @@ def _plan_units(
             segment_plan.append(source_segments[index])
             pools.append(bucket[start : start + per_segment])
     return segment_plan, pools
+
+
+def _coalesce_units(
+    natural_units: list[tuple[list[tuple[str, str]], list[dict[str, Any]]]],
+    recovery_prefixes: list[str | None],
+    *,
+    per_segment: int,
+    window_chars: int,
+    content_budget_chars: int,
+) -> list[tuple[list[tuple[str, str]], list[dict[str, Any]], str | None]]:
+    """Pack uncached concepts across source segments into as few sessions as possible.
+
+    Natural units that own an existing step-store transcript keep their own
+    session so transcript recovery still replays them. All other units are
+    flattened and re-chunked at per_segment; a chunk spanning one source
+    segment keeps its full text, while a mixed-source chunk gets a compact
+    evidence-window segment (full sources remain reachable via the run's
+    SourceIndex tools).
+    """
+    if per_segment <= 0:
+        return [(segment, pool, prefix) for (segment, pool), prefix in zip(natural_units, recovery_prefixes, strict=True)]
+    planned: list[tuple[list[tuple[str, str]], list[dict[str, Any]], str | None]] = []
+    fresh: list[tuple[list[tuple[str, str]], dict[str, Any]]] = []
+
+    def flush() -> None:
+        if not fresh:
+            return
+        for start in range(0, len(fresh), per_segment):
+            chunk = fresh[start : start + per_segment]
+            planned.append(
+                (
+                    _coalesced_segment(chunk, window_chars=window_chars, content_budget_chars=content_budget_chars),
+                    [concept for _segment, concept in chunk],
+                    None,
+                )
+            )
+        fresh.clear()
+
+    for (segment, pool), prefix in zip(natural_units, recovery_prefixes, strict=True):
+        if prefix is not None:
+            flush()
+            planned.append((segment, pool, prefix))
+        else:
+            fresh.extend((segment, concept) for concept in pool)
+    flush()
+    return planned
+
+
+def _coalesced_segment(
+    chunk: list[tuple[list[tuple[str, str]], dict[str, Any]]],
+    *,
+    window_chars: int,
+    content_budget_chars: int,
+) -> list[tuple[str, str]]:
+    """The segment content for a coalesced chunk.
+
+    One source segment keeps its full text. A mixed chunk whose complete
+    material fits the content budget keeps all pairs; otherwise it gets one
+    relevant evidence window per concept, with full sources still reachable via
+    the run's SourceIndex tools (a windowed view, never a crop of the corpus).
+    """
+    if not chunk:
+        return []
+    if len({id(segment) for segment, _concept in chunk}) == 1:
+        return chunk[0][0]
+    material: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for segment, _concept in chunk:
+        for pair in segment:
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                material.append(pair)
+    rendered_chars = sum(len(label) + 5 + len(content) for label, content in material) + 2 * max(0, len(material) - 1)
+    if rendered_chars <= content_budget_chars:
+        return material
+    windows: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for segment, concept in chunk:
+        for label, text in evidence_windows([concept], segment, window_chars=window_chars, max_passages=1):
+            key = (label, text)
+            if key not in seen:
+                seen.add(key)
+                windows.append((label, text))
+    return windows
 
 
 def _contiguous_pools(concepts: list[dict[str, Any]], count: int) -> list[list[dict[str, Any]]]:
