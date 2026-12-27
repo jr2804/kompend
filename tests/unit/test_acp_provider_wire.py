@@ -220,6 +220,15 @@ class TestAdvertisedCapability:
         assert response.agent_capabilities is not None
         assert response.agent_capabilities.providers is not None
 
+    async def test_unadvertised_quota_status_is_method_not_found(self) -> None:
+        agent = build_acp_agent(cast(Any, SimpleNamespace(name="test", output_type=str)))
+
+        with pytest.raises(acp.RequestError) as caught:
+            await agent.quota_status()
+
+        assert caught.value.code == -32601
+        assert caught.value.data == {"method": "quota/status"}
+
 
 class _FixedSelector:
     def __init__(self, model: Model) -> None:

@@ -54,6 +54,9 @@ goes to the active conversational agent.
 - The `providers` capability in `initialize` must stay in lockstep with the
   served routes: `KompendACPAgent.initialize` advertises it because `serve`
   always registers them.
+- Unstable protocol methods the agent does not advertise are still abstract on
+  the SDK's `Agent` protocol; `KompendACPAgent.quota_status` rejects
+  `quota/status` with `method_not_found` because kompend has no quota support.
 - **The agent carries no model.** `build_kompend_agent` passes `model=None` plus
   a `SelectModel` capability; `ConfigModelSelector` resolves
   `compile.llm.default_model` once per session (from the session's `cwd`, so it

@@ -13,8 +13,9 @@ advertisement is unconditional because the routes are always registered here.
 from __future__ import annotations
 
 import asyncio
+from typing import override
 
-from acp import schema
+from acp import RequestError, schema
 from pydantic_ai import Agent
 from pydantic_ai_harness.experimental.acp import PydanticAIACPAgent
 
@@ -52,6 +53,12 @@ class KompendACPAgent(PydanticAIACPAgent[None, str]):
         capabilities = response.agent_capabilities or schema.AgentCapabilities()
         advertised = capabilities.model_copy(update={"providers": schema.ProvidersCapabilities()})
         return response.model_copy(update={"agent_capabilities": advertised})
+
+    @override
+    async def quota_status(self, **kwargs: object) -> schema.QuotaStatusResponse:
+        """Reject quota queries: kompend does not advertise the ``quota`` capability."""
+        del kwargs
+        raise RequestError.method_not_found("quota/status")
 
 
 def serve_sync(agent: Agent[None, str]) -> None:
