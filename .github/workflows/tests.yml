@@ -17,8 +17,8 @@
 # What it deliberately does not run:
 #   - the integration tier, which downloads corpora and may reach a real
 #     model; it belongs to a release-gate decision, not to every push
-#   - the optional extras (ocr, mineru, pdf-full, rerank): they pull model
-#     weights and native wheels that no unit test needs
+#   - the optional extras (ocr, mineru, otel): they pull heavy model stacks
+#     or telemetry that no unit test needs
 
 name: Tests
 
@@ -64,15 +64,13 @@ jobs:
       - name: Install dependencies
         # `uv.lock` is gitignored, so there is no committed lock file to pin:
         # `uv sync` resolves the dependency set from pyproject.toml. The
-        # project plus its dev group is all the unit tier needs, plus the
-        # 'rerank' extra — the flashrank backend is an optional dependency
-        # the unit tier exercises, and CI is where its real import gets
-        # covered.
+        # project plus its dev group is all the unit tier needs; the
+        # flashrank backend is a core dependency, so no extra is required.
         # `--python 3.13` pins the interpreter to the one setup-python put on
         # PATH: uv would otherwise pick its own default, and several
         # dependencies (unrar2-cffi) ship cp313 wheels only, so a different
         # minor version means building them from source.
-        run: uv sync --python 3.13 --extra rerank
+        run: uv sync --python 3.13
 
       - name: Type check
         # `ty` is a standalone tool rather than a project dependency (mise
