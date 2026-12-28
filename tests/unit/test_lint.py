@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 from pathlib import Path
@@ -17,18 +18,19 @@ from kompend.agents.remediate import RemediationAgent
 from kompend.agents.types import RemediationDeps, RemediationPageResult
 from kompend.compilation.schema import Concept, Entity
 from kompend.compilation.two_phase import Extraction
+from kompend.core.config import DisplayConfig, OutputConfig
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.config.rumdl import _shipped_hash, resolve_rumdl_config
 from kompend.core.models import CompiledWiki, WikiNode
-from kompend.core.models.enums import NodeType
+from kompend.core.models.enums import MetadataField, NodeType
 from kompend.core.models.metadata import meta_dict, meta_str
-from kompend.core.paths import ATTACHMENTS_DIR_NAME, KOMP_DIR
+from kompend.core.paths import ATTACHMENTS_DIR_NAME, KOMP_DIR, VaultPaths
 from kompend.core.pipeline.state import SourceState, TierState, TierStateStore
 from kompend.core.utils.exceptions import LLMOutputError, LLMTransientError
 from kompend.lint import _remediation_gaps as gaps_module
 from kompend.lint.base import BaseLintRule, LintReport, LintResult, LintRuleOutcome, RemediationStatus, Severity
 from kompend.lint.details import LintField
-from kompend.lint.flow import CHECK_STEP_RULES
+from kompend.lint.flow import CHECK_STEP_RULES, persist_lint_fixes
 from kompend.lint.history import LintRunOptions, entry_from_report, report_from_dict
 from kompend.lint.llm_rules import (
     Contradiction,
@@ -57,6 +59,7 @@ from kompend.lint.structural import (
     StalePageRule,
 )
 from kompend.lint.structural.markdown import _EXCLUDED_ROOT_DIRS, _RUMDL_FINDINGS
+from kompend.output import make_markdown_writer, vault_writer_options
 
 # ── Rule 1: broken-wikilinks ────────────────────────────────────────────
 
@@ -1358,6 +1361,151 @@ class TestCoverageGapRemediation:
         assert len(polqa_nodes) == 1
         assert polqa_nodes[0].content == "fresh content"
         assert (output_dir / "concepts" / "polqa.md").exists()
+
+
+class TestRemediationPreservesSurfaces:
+    """Remediation writes its own pages, never the rest of the bundle."""
+
+    def test_populated_references_page_survives_remediation_unchanged(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """A generated page must not rewrite references.md or untouched pages."""
+        monkeypatch.setattr(
+            gaps_module,
+            "load_all_extractions",
+            lambda b, s: {"doc1": Extraction(source="doc1", concepts=[Concept(name="Active Noise Control", definition="Noise reduction technique")])},
+        )
+        output_dir = tmp_path / "wiki"
+        (output_dir / "concepts").mkdir(parents=True)
+        references = output_dir / "references.md"
+        references_text = '---\ntype: Reference\ntitle: References\n---\n\n# References\n\n<a id="ref-1"></a> Existing entry\n'
+        references.write_text(references_text, encoding="utf-8")
+        existing = output_dir / "concepts" / "existing.md"
+        existing_text = "existing page kept verbatim\n"
+        existing.write_text(existing_text, encoding="utf-8")
+        existing_node = WikiNode(
+            id="existing",
+            title="Existing",
+            content="existing original body",
+            node_type=NodeType.CONCEPT,
+            metadata={MetadataField.FRONTMATTER: {"title": "Existing"}},
+        )
+        wiki = _make_wiki([existing_node])
+
+        remediate(
+            wiki,
+            LintReport(results=[_gap_result("Active Noise Control")]),
+            base_dir=tmp_path,
+            output_dir=output_dir,
+            agent=_mock_remediate_llm(),
+        )
+
+        assert references.read_text(encoding="utf-8") == references_text
+        assert existing.read_text(encoding="utf-8") == existing_text
+        assert (output_dir / "concepts" / "active-noise-control.md").exists()
+        assert "active-noise-control" in (output_dir / "index.md").read_text(encoding="utf-8")
+
+
+class TestWriterConstructionGuards:
+    """Every production MarkdownWriter vault construction carries resolved paths."""
+
+    def test_writer_options_carry_the_resolved_references_path(self, tmp_path: Path) -> None:
+        """The shared option builder passes VaultPaths' references and assets paths."""
+        vp = VaultPaths(tmp_path)
+        options = vault_writer_options(vp, output=OutputConfig(), display=DisplayConfig())
+        assert options["references_file"] == vp.references_file
+        assert options["assets_file"] == vp.assets_file
+        assert options["base_dir"] == vp.base_dir
+
+    def test_markdown_writer_constructions_never_drop_the_references_path(self) -> None:
+        """AST guard: no production MarkdownWriter call omits the resolved path."""
+        src_root = Path(__file__).resolve().parents[2] / "src" / "kompend"
+        offenders: list[str] = []
+        for path in sorted(src_root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+                if name != "MarkdownWriter":
+                    continue
+                keywords = {kw.arg for kw in node.keywords}
+                expanded = any(kw.arg is None for kw in node.keywords)
+                if "references_file" not in keywords and not expanded:
+                    offenders.append(f"{path.relative_to(src_root)}:{node.lineno}")
+        assert not offenders, f"MarkdownWriter construction without resolved references path: {offenders}"
+
+
+class TestPersistLintFixes:
+    """Lint fixes land in the real vault bundle file, not node_<id>.md."""
+
+    def test_wikilink_fix_changes_the_bundle_file(self, tmp_path: Path) -> None:
+        """A broken-wikilink fix is re-rendered into concepts/<slug>.md."""
+        vp = VaultPaths(tmp_path)
+        wiki = _make_wiki(
+            [
+                WikiNode(
+                    id="alpha",
+                    title="Alpha",
+                    content="See [[Missing Topic]] for details.",
+                    node_type=NodeType.CONCEPT,
+                    metadata={MetadataField.FRONTMATTER: {"title": "Alpha"}},
+                ),
+                WikiNode(
+                    id="beta",
+                    title="Beta",
+                    content="Beta body.",
+                    node_type=NodeType.CONCEPT,
+                    metadata={MetadataField.FRONTMATTER: {"title": "Beta"}},
+                ),
+            ]
+        )
+        make_markdown_writer(vp, output=OutputConfig(), display=DisplayConfig()).write(wiki, vp.output_dir)
+        alpha_file = vp.output_dir / "concepts" / "alpha.md"
+        beta_file = vp.output_dir / "concepts" / "beta.md"
+        assert "[[Missing Topic]]" in alpha_file.read_text(encoding="utf-8")
+        beta_before = beta_file.read_bytes()
+
+        rule = BrokenWikilinksRule()
+        results = rule.check(wiki)
+        failures = [r for r in results if r.outcome == LintRuleOutcome.FAIL]
+        fixed = rule.fix(wiki, failures)
+        fixed_ids = {r.page_id for r in fixed if r.fix_applied}
+        assert fixed_ids == {"alpha"}
+
+        updated = persist_lint_fixes(wiki, vp, page_ids=fixed_ids)
+
+        assert updated == 1
+        alpha_text = alpha_file.read_text(encoding="utf-8")
+        assert "[[Missing Topic]]" not in alpha_text
+        assert "Missing Topic" in alpha_text
+        assert beta_file.read_bytes() == beta_before
+
+    def test_missing_bundle_file_warns_naming_the_node(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A missing page file is a loud warning, never a silent no-op."""
+        vp = VaultPaths(tmp_path)
+        wiki = _make_wiki(
+            [
+                WikiNode(
+                    id="ghost",
+                    title="Ghost",
+                    content="Ghost body.",
+                    node_type=NodeType.CONCEPT,
+                    metadata={MetadataField.FRONTMATTER: {"title": "Ghost"}},
+                )
+            ]
+        )
+        with caplog.at_level(logging.WARNING):
+            updated = persist_lint_fixes(wiki, vp, page_ids={"ghost"})
+        assert updated == 0
+        assert any("ghost" in record.message for record in caplog.records)
 
 
 class TestAgenticRemediation:

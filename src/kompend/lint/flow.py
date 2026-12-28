@@ -9,18 +9,18 @@ override, then compile.llm.default_model).
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-import yaml
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from kompend.agents.lint import LintRuleAgent
 from kompend.agents.remediate import make_remediation_agent
 from kompend.cli.runtime.progress import EtaColumn, PercentageColumn, TokenRateColumn, _should_show_progress
 from kompend.core.cache.wiki import write_wiki_cache
-from kompend.core.config._configs import LintConfig, LintOutput
+from kompend.core.config._configs import DisplayConfig, LintConfig, LintOutput, OutputConfig
 from kompend.core.config.rumdl import resolve_rumdl_config
 from kompend.core.models import CompiledWiki, MetadataField, load_cached_wiki
 from kompend.core.paths import INDEX_FILE, LINT_HISTORY_FILE, OVERVIEW_MD, VaultPaths
@@ -32,6 +32,7 @@ from kompend.lint.remediation import RemediationStatus, remediate
 from kompend.lint.runner import LintReportPayload, LintRunner, _build_report
 from kompend.lint.structural import STRUCTURAL_RULES
 from kompend.logging import get_console, get_err_console, get_logger
+from kompend.output import make_markdown_writer, node_bundle_path
 from kompend.output.renderer import format_output
 
 LLM_STEP_WEIGHT = 100
@@ -145,7 +146,14 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
             progress.stop()
 
     if fix and check_report and any(r.fix_applied for r in check_report.results):
-        persist_lint_fixes(wiki, vp)
+        fixed_ids = {r.page_id for r in check_report.results if r.fix_applied and r.page_id}
+        persist_lint_fixes(
+            wiki,
+            vp,
+            page_ids=fixed_ids,
+            output=cfg.kompend.compile.output,
+            display=cfg.kompend.display,
+        )
 
     merged_results = _merge_results(check_report, semantic_report)
     merged_report = _rich_report(merged_results)
@@ -311,6 +319,8 @@ def _remediate_phase(
         output_dir=vp.output_dir,
         agent=agent,
         dry_run=not fix,
+        output=cfg.kompend.compile.output,
+        display=cfg.kompend.display,
     )
     if fix and any(a.status == RemediationStatus.APPLIED for a in actions):
         write_wiki_cache(wiki, vp.base_dir)
@@ -322,35 +332,52 @@ def _lint_model(cfg: Any) -> str | None:
     return cfg.kompend.lint.model or cfg.kompend.compile.llm.default_model
 
 
-def persist_lint_fixes(wiki: CompiledWiki, vp: VaultPaths) -> int:
-    """Write lint-fixed frontmatter to the written pages and refresh the wiki cache.
+def persist_lint_fixes(
+    wiki: CompiledWiki,
+    vp: VaultPaths,
+    *,
+    page_ids: Iterable[str] | None = None,
+    output: OutputConfig | None = None,
+    display: DisplayConfig | None = None,
+) -> int:
+    """Re-render lint-fixed pages to their bundle files and refresh the wiki cache.
 
-    Public because the MCP lint tool needs it too: one signature, so a caller
-    cannot silently pass the wrong arity.
-
-    Returns the number of files updated.
+    *page_ids* limits the pass to pages that carry applied fixes; when omitted,
+    every node with frontmatter is written (the direct-caller default). The
+    bundle path comes from the writer's own node-to-path mapping; a missing
+    page file is a bug and logs a warning naming the node. Returns the number
+    of files updated.
     """
+    if page_ids is None:
+        targets: set[str] = set()
+        for node in wiki.nodes:
+            fm = node.metadata.get(MetadataField.FRONTMATTER)
+            if isinstance(fm, dict) and "title" in fm:
+                targets.add(node.id)
+    else:
+        targets = set(page_ids)
+
     updated = 0
-    for node in wiki.nodes:
-        fm = node.metadata.get(MetadataField.FRONTMATTER, {})
-        if not isinstance(fm, dict) or "title" not in fm:
-            continue
-        md_file = vp.output_dir / f"node_{node.id}.md"
-        if not md_file.exists():
-            continue
-        text = md_file.read_text(encoding="utf-8")
-        normalized = text.replace("\r\n", "\n")
-        if normalized.startswith("---\n"):
-            end_idx = normalized.find("\n---\n", 4)
-            if end_idx < 0:
+    if targets:
+        by_id = {node.id: node for node in wiki.nodes}
+        existing: set[str] = set()
+        for node_id in sorted(targets):
+            node = by_id.get(node_id)
+            if node is None:
+                logger.warning("Lint fix persistence: node %s not found in wiki", node_id)
                 continue
-            old_fm_text = normalized[4:end_idx]
-            body = normalized[end_idx + 5 :]
-            old_fm = yaml.safe_load(old_fm_text) or {}
-            old_fm.update(fm)
-            new_fm = yaml.dump(old_fm, default_flow_style=False, sort_keys=False, allow_unicode=True)
-            md_file.write_text(f"---\n{new_fm}---\n{body}", encoding="utf-8")
-            updated += 1
+            md_file = vp.output_dir / node_bundle_path(node)
+            if not md_file.exists():
+                logger.warning("Lint fix persistence: page file missing for node %s (%s)", node.id, md_file)
+                continue
+            existing.add(node_id)
+        if existing:
+            writer = make_markdown_writer(
+                vp,
+                output=output or OutputConfig(),
+                display=display or DisplayConfig(),
+            )
+            updated = len(writer.write_pages(wiki, vp.output_dir, existing))
     write_wiki_cache(wiki, vp.base_dir)
     return updated
 

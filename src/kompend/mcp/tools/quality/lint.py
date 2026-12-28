@@ -95,7 +95,14 @@ def lint_check(
     report, elapsed = _run_rules_pass(wiki, vp, cfg, rules=CHECK_STEP_RULES, enable_llm=False, lint_agent=None, fix=fix)
     fixes_applied = 0
     if fix and any(r.fix_applied for r in report.results):
-        fixes_applied = persist_lint_fixes(wiki, vp)
+        fixed_ids = {r.page_id for r in report.results if r.fix_applied and r.page_id}
+        fixes_applied = persist_lint_fixes(
+            wiki,
+            vp,
+            page_ids=fixed_ids,
+            output=cfg.kompend.compile.output,
+            display=cfg.kompend.display,
+        )
     persist_history(report, vp=vp, config=cfg.raw, context=LintStep.CHECK, elapsed=elapsed, fix=fix, node_count=len(wiki.nodes), llm=None)
     return {
         "status": ToolStatus.OK,
@@ -293,6 +300,8 @@ def lint_remediate(
         output_dir=output_dir,
         agent=agent,
         dry_run=dry_run,
+        output=cfg.kompend.compile.output,
+        display=cfg.kompend.display,
     )
 
     applied_count = sum(1 for a in actions if a.status == RemediationStatus.APPLIED)

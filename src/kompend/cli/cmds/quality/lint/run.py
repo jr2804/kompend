@@ -97,7 +97,14 @@ def lint_check(
     report = run_runner_with_progress(runner, wiki, show_progress=None)
     elapsed = time.monotonic() - start
     if fix and any(r.fix_applied for r in report.results):
-        updated = persist_lint_fixes(wiki, vp)
+        fixed_ids = {r.page_id for r in report.results if r.fix_applied and r.page_id}
+        updated = persist_lint_fixes(
+            wiki,
+            vp,
+            page_ids=fixed_ids,
+            output=cfg.kompend.compile.output,
+            display=cfg.kompend.display,
+        )
         get_console().print(f"Persisted fixes to {updated} file(s).")
 
     persist_history(
