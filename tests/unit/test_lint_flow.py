@@ -9,6 +9,7 @@ seed a wiki snapshot through the real writer and assert the store path is used.
 
 from __future__ import annotations
 
+import re
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from kompend.cli.workflow.post_compile import run_post_compile_lint
 from kompend.core.cache.wiki import write_wiki_cache
 from kompend.core.config._configs import LlmDataFormat
 from kompend.core.models import CompiledWiki, WikiNode
@@ -77,6 +79,37 @@ class TestMergeResults:
 
     def test_absent_passes_merge_to_nothing(self) -> None:
         assert _merge_results(None, None) == ([], 0)
+
+
+class _FakeTask:
+    def __init__(self, total: float | None) -> None:
+        self.total = total
+
+
+class _FakeProgress:
+    """Records every bar mutation so the tick contract is observable."""
+
+    def __init__(self) -> None:
+        self.tasks: dict[int, _FakeTask] = {}
+        self.updates: list[dict[str, Any]] = []
+        self.refreshes = 0
+        self._next = 0
+
+    def add_task(self, description: str, total: float | None = None) -> int:
+        self._next += 1
+        self.tasks[self._next] = _FakeTask(total)
+        return self._next
+
+    def update(self, task_id: int, **fields: Any) -> None:
+        self.updates.append(dict(fields))
+        if fields.get("total") is not None:
+            self.tasks[task_id].total = fields["total"]
+
+    def refresh(self) -> None:
+        self.refreshes += 1
+
+    def stop(self) -> None:
+        pass
 
 
 def test_load_degree_map_reads_store_snapshot(tmp_path: Path) -> None:
@@ -176,6 +209,30 @@ def test_full_flow_runs_each_structural_rule_once(tmp_path: Path, monkeypatch: p
     assert payload.raw_findings == len(payload.results)
 
 
+def _orphan_finding(message: str = _ORPHAN_MSG, *, page_id: str = "") -> LintResult:
+    return LintResult(rule="orphan-attachments", outcome=LintRuleOutcome.FAIL, severity=Severity.WARNING, message=message, page_id=page_id)
+
+
+def test_full_flow_progress_renders_once_per_transition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """knox-6ut8: every bar update is paired with exactly one refresh and the
+    renders follow the step transitions - a long step cannot emit timer frames."""
+    _seed_wiki(tmp_path)
+    monkeypatch.setattr("kompend.lint.flow._make_lint_agent", lambda cfg: (None, None))
+    monkeypatch.setattr(
+        "kompend.lint.flow._plan",
+        lambda *args, **kwargs: [
+            LintPlanStep(name=LintStep.CHECK, weight=1, items=2),
+            LintPlanStep(name=LintStep.SEMANTIC, weight=100, items=2),
+        ],
+    )
+    fake = _FakeProgress()
+    monkeypatch.setattr("kompend.lint.flow._build_progress", lambda: fake)
+    run_full_lint_flow(VaultPaths(tmp_path), _cfg_stub(), fix=False, show_progress=True, json_output=True)
+    descriptions = [update.get("description") for update in fake.updates]
+    assert descriptions == ["lint [check]", "lint [check] done", "lint [semantic]", "lint [semantic] done", "lint complete"]
+    assert fake.refreshes == len(fake.updates)
+
+
 def _seed_wiki(base_dir: Path) -> None:
     wiki = CompiledWiki(
         nodes=[
@@ -207,5 +264,26 @@ def _cfg_stub() -> Any:
     )
 
 
-def _orphan_finding(message: str = _ORPHAN_MSG, *, page_id: str = "") -> LintResult:
-    return LintResult(rule="orphan-attachments", outcome=LintRuleOutcome.FAIL, severity=Severity.WARNING, message=message, page_id=page_id)
+def test_quiet_post_compile_lint_output_is_bounded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """knox-6ut8: a QUIET run states the verdict once - M findings do not
+    produce M lines; the summary and the report pointer stay."""
+    wiki = CompiledWiki(
+        nodes=[
+            WikiNode(
+                id="a",
+                title="A",
+                content="See [[missing-one]], [[missing-two]], [[missing-three]], [[missing-four]] and [[missing-five]].",
+                node_type=NodeType.CONCEPT,
+            ),
+            WikiNode(id="b", title="B", content="Back to [[a]].", node_type=NodeType.CONCEPT),
+        ],
+        edges=[],
+        toc=[],
+    )
+    run_post_compile_lint(wiki, tmp_path / "sources", base_dir=tmp_path)
+    out = capsys.readouterr().out
+    lines = [line for line in out.splitlines() if line.strip()]
+    assert "Lint:" in out
+    match = re.search(r"(\d+) fail", out)
+    assert match is not None and int(match.group(1)) >= 5
+    assert 0 < len(lines) < 20

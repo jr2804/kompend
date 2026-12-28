@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -160,6 +161,17 @@ class TestLintLogArtefact:
     def test_no_report_yet(self, tmp_path: Path) -> None:
         assert latest_lint_log(tmp_path) is None
         assert lint_log_dir(tmp_path) == tmp_path / ".kompend" / LINT_LOG_DIR
+
+    def test_payload_json_is_one_line(self, tmp_path: Path) -> None:
+        """knox-6ut8: the report lives in lint_runs; the log's JSON copy is
+        compact - an indented copy doubles the file size for no consumer."""
+        entry = self._entry(_report(_fail("rumdl", "MD024", "log.md")))
+
+        paths = write_lint_log(entry, tmp_path)
+
+        text = paths.payload.read_text(encoding="utf-8")
+        assert len(text.splitlines()) == 1
+        assert json.loads(text) == entry.model_dump(mode="json", by_alias=True)
 
     def _entry(self, report: LintReport) -> LintEntry:
         return entry_from_report(
