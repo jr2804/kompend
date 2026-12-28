@@ -46,6 +46,29 @@ the write; AST-built pages get equivalent escaping from wenmode's text-node
 renderer. A literal ``|`` in kompend-emitted prose can never be misread as
 GFM table structure (see `docs/architecture/decisions.md`).
 
+### Write-time gate: the bundle is clean the moment it is written
+
+Before any ``write_text``, the vault writer makes the bundle pass the cheap
+deterministic checks - lint is the verification net, not the first fixer
+(knox-qfg2):
+
+1. **Wikilinks resolve at write time.** ``VaultWriter._apply_write_time_gate``
+   runs ``convert_wikilinks`` over every node's content before documents are
+   built: the learned alias map (``MetadataField.WIKILINK_ALIASES``) first,
+   then the shared acceptance band
+   (``core.text.matching.WIKILINK_ALIAS_ACCEPTANCE`` - the band lint's
+   short-form-alias WARNING uses). Unresolvable targets stay raw
+   ``[[target]]`` for the lint error path; learned/fuzzy resolutions are
+   recorded (``WikilinkResolution``) and logged once per pass.
+2. **Markdown is canonical.** Node pages run the lint FORMAT step's rumdl
+   normalization (``MarkdownWriter._normalize_at_write_time``) before the
+   write, with the vault's resolved config.
+3. **Reference integrity is checked, never silent.**
+   ``check_reference_integrity`` (footnote uses vs definitions, same-page
+   fragment anchors, fenced code skipped) runs before ``write_text``; issues
+   are logged as one aggregated warning per pass, per-page detail at DEBUG,
+   and left for lint.
+
 ### OKF v0.2 conformance
 
 kompend emits OKF v0.2 bundles; OKF is a **compliance spec**, not an output

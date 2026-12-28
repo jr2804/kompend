@@ -342,7 +342,9 @@ class GeneratedSurfaceMixin:
         b.paragraph("Bibliographic entries extracted from the sources' reference sections.")
         b.paragraph("Candidates for additional sources to ingest.")
 
-        parts = [fm, "", b.render()]
+        # One blank line between frontmatter and body: the join supplies it,
+        # an extra spacer part would double it (MD012).
+        parts = [fm, b.render()]
         if all_refs:
             parts.extend(format_bibliography_entry(ref) for ref in all_refs)
         else:

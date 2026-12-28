@@ -28,11 +28,15 @@ from kompend.chunking import HierarchicalChunker
 from kompend.compilation.base import BaseCompiler
 from kompend.compilation.two_phase import slugify
 from kompend.core.config import EmbeddingConfig, Flavor, LLMConfig
-from kompend.core.models import Chunk, ChunkTree, CompiledWiki, ResolvedChunk, WikiNode
+from kompend.core.config.rumdl import resolve_rumdl_config
+from kompend.core.models import Chunk, ChunkTree, CompiledWiki, MetadataField, ResolvedChunk, WikiNode
 from kompend.core.models.enums import NodeType
 from kompend.core.paths import KOMP_DIR, STATE_FILE
 from kompend.core.pipeline.config import PipelineConfig
 from kompend.core.pipeline.state import SourceState, TierState, TierStateStore
+from kompend.lint.base import LintRuleOutcome
+from kompend.lint.details import LintField
+from kompend.lint.structural import BrokenWikilinksRule, RumdlRule
 from kompend.output.json_writer import JsonWriter
 from kompend.output.markdown import MarkdownWriter
 from tests.conftest import DeterministicTestEmbeddingProvider
@@ -148,6 +152,55 @@ def test_vault_files_have_v2_frontmatter(
         assert "generated" in fm, f"{f.name}: missing 'generated' field in frontmatter"
         assert "by:" in fm, f"{f.name}: missing 'generated.by' in frontmatter"
         assert "at:" in fm, f"{f.name}: missing 'generated.at' in frontmatter"
+
+
+def test_write_time_gate_leaves_the_bundle_clean(tmp_path: Path) -> None:
+    """knox-qfg2: the bundle passes the cheap checks the moment it is written.
+
+    A sample wiki whose pages carry messy markdown and three wikilink shapes
+    - exact, learned-alias, mid-band fuzzy - comes off the writer with zero
+    broken-wikilinks findings and zero MD009/MD012/MD022/MD047 rumdl
+    findings; lint never runs.
+    """
+    title = "POLQA (Perceptual Objective Listening Quality Analysis)"
+    wiki = CompiledWiki(
+        nodes=[
+            WikiNode(
+                id="page-a",
+                title="Page A",
+                content=(
+                    "Intro with trailing spaces   \n\n\n\nDouble blank lines.\n"
+                    "## Messy heading\n### Sub heading with no blank lines\n"
+                    "Exact [[polqa]], learned [[P.863]], mid-band [[quality metric polqa]].\n"
+                    "Footnote [^src1] without a definition.\n"
+                    "No trailing newline"
+                ),
+                node_type=NodeType.CONCEPT,
+            ),
+            WikiNode(id="polqa", title=title, content="Back to [[page-a]].", node_type=NodeType.CONCEPT),
+        ],
+        edges=[],
+        toc=[],
+        metadata={MetadataField.WIKILINK_ALIASES: {"P.863": title}},
+    )
+    writer = MarkdownWriter(flavor=Flavor.GFM, vault_mode=True, rumdl_config=resolve_rumdl_config(tmp_path, None))
+    out_dir = tmp_path / "wiki"
+    writer.write(wiki, out_dir)
+
+    # The gate resolved every wikilink in the content the next lint run reads.
+    broken = [r for r in BrokenWikilinksRule().check(wiki) if r.outcome == LintRuleOutcome.FAIL]
+    assert broken == []
+
+    # The learned-alias and mid-band targets rendered as page-relative links.
+    page_a = (out_dir / "concepts" / "page-a.md").read_text(encoding="utf-8")
+    assert "[P.863](polqa.md)" in page_a
+    assert "[quality metric polqa](polqa.md)" in page_a
+
+    # No MD009/MD012/MD022/MD047 findings in the written bundle.
+    (tmp_path / "sources").mkdir()
+    rumdl = RumdlRule().check(wiki, sources_dir=str(tmp_path / "sources"))
+    offenders = [r for r in rumdl if r.details.get(LintField.RUMDL_RULE) in {"MD009", "MD012", "MD022", "MD047"}]
+    assert offenders == []
 
 
 # ── Fixtures ────────────────────────────────────────────────────────────────

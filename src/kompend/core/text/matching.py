@@ -36,6 +36,15 @@ from kompend.logging import get_logger
 #: semantic tier's job.
 DEFAULT_SIMILARITY_THRESHOLD = 85.0
 
+#: Shared acceptance band for wikilink alias resolution (rapidfuzz 0-100):
+#: a target at or above this score IS a short form of an existing page.
+#: Owned here because two layers ask the same question at the same band -
+#: the write-time resolver (:func:`kompend.compilation.concept_keys.nearest_alias`)
+#: and lint's short-form-alias WARNING band
+#: (:mod:`kompend.lint.structural.links`). Lint's detection floor (25) is a
+#: severity policy and stays in lint.
+WIKILINK_ALIAS_ACCEPTANCE = 60.0
+
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 logger = get_logger(__name__)

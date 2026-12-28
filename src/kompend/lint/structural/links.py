@@ -16,7 +16,7 @@ from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.core.models import KIND_FOLDERS, CompiledWiki, MetadataField
 from kompend.core.models.metadata import meta_dict_list, meta_str
 from kompend.core.paths import KOMP_DIR
-from kompend.core.text.matching import best_match
+from kompend.core.text.matching import WIKILINK_ALIAS_ACCEPTANCE, best_match
 from kompend.lint.base import BaseLintRule, LintDetails, LintResult, LintRuleOutcome, Severity
 from kompend.lint.structural.images import _IMAGE_EXTENSIONS
 
@@ -24,12 +24,12 @@ from kompend.lint.structural.images import _IMAGE_EXTENSIONS
 #: (``.kompend/…``, ``./.kompend/…``, ``../.kompend/…``, ``/.kompend/…``).
 _KOMP_PATH_RE = re.compile(rf"\]\(((?:\.\./)*(?:\./)?/?{re.escape(KOMP_DIR)}/[^)\s]+)\)")
 
-#: Threshold above which a broken wikilink is treated as a SHORT-FORM alias
-#: (severity WARNING, the suggested alias is attached) instead of a hard
-#: failure (severity ERROR). Below the default best_match threshold (0.85)
-#: because most "broken" wikilinks are intentional short-form aliases emitted by
-#: small models -- surface these as guidance, not as a blocker.
-_WIKILINK_ALIAS_WARN_THRESHOLD: float = 60.0
+#: Above the shared acceptance band a broken wikilink is treated as a
+#: SHORT-FORM alias (severity WARNING, the suggested alias is attached)
+#: instead of a hard failure (severity ERROR). The write-time resolver
+#: accepts at the same band, so freshly compiled pages resolve short forms
+#: at write time; the ERROR/WARNING split stays lint's severity policy.
+_WIKILINK_ALIAS_WARN_THRESHOLD: float = WIKILINK_ALIAS_ACCEPTANCE
 
 #: Lower detection bound — anything below this is treated as a genuine
 #: missing topic (no alias suggestion, ERROR severity). Avoids noisy

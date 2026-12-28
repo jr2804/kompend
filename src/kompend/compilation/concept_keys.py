@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from kompend.core.text.matching import best_match
+from kompend.core.text.matching import WIKILINK_ALIAS_ACCEPTANCE, best_match
 
 # Strips a trailing parenthetical acronym/qualifier, e.g. "Foo (Bar)" → "Foo".
 _ACRONYM_RE = re.compile(r"\s*\([^)\d][^)]*\)\s*$")
@@ -45,11 +45,6 @@ _STRUCTURAL_CONCEPT_RE = re.compile(
 
 # ── Wikilink alias resolution ─────────────────────────────────────────
 
-#: Acceptance threshold for the rapidfuzz similarity behind alias
-#: resolution (same 0–100 scale as
-#: :data:`kompend.core.text.matching.DEFAULT_SIMILARITY_THRESHOLD`).
-WIKILINK_ALIAS_MIN_SIMILARITY = 85.0
-
 
 def is_structural_concept(name: str) -> bool:
     """Return True if *name* is a table/spreadsheet structural artifact.
@@ -80,17 +75,37 @@ def nearest_alias(target: str, alias_index: dict[str, str]) -> str | None:
     Returns the matched ``node.id``, or ``None`` when no alias candidate
     is strong enough.
     """
+    pair = nearest_alias_pair(target, alias_index)
+    return pair[1] if pair else None
+
+
+def nearest_alias_pair(target: str, alias_index: dict[str, str]) -> tuple[str, str] | None:
+    """Like :func:`nearest_alias`, but returns ``(matched_key, matched_value)``.
+
+    The write-time resolver records the matched key together with the
+    resolved path - which alias produced the link is part of the record
+    (knox-qfg2). Acceptance runs at the shared band
+    (:data:`kompend.core.text.matching.WIKILINK_ALIAS_ACCEPTANCE`), the same
+    band lint's short-form-alias WARNING uses, so a target the writer
+    resolves is never re-flagged by lint as a broken wikilink.
+    """
     target_norm = normalize_concept_key(target)
     if not target_norm:
         return None
 
     for acro in parenthetical_acronyms(target):
-        direct = alias_index.get(acro.lower()) or alias_index.get(normalize_concept_key(acro))
+        key = acro.lower()
+        direct = alias_index.get(key)
+        if direct is None:
+            key = normalize_concept_key(acro)
+            direct = alias_index.get(key)
         if direct is not None:
-            return direct
+            return key, direct
 
-    matched = best_match(target_norm, set(alias_index), threshold=WIKILINK_ALIAS_MIN_SIMILARITY)
-    return alias_index[matched[0]] if matched else None
+    matched = best_match(target_norm, set(alias_index), threshold=WIKILINK_ALIAS_ACCEPTANCE)
+    if matched is None:
+        return None
+    return matched[0], alias_index[matched[0]]
 
 
 def parenthetical_acronyms(target: str) -> list[str]:

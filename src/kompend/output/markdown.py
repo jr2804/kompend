@@ -65,6 +65,7 @@ from kompend.core.paths import (
 )
 from kompend.core.pipeline.assets import AssetStore
 from kompend.core.pipeline.references import ReferenceStore
+from kompend.core.text.rumdl import format_markdown_text
 from kompend.core.utils.time import iso_local
 from kompend.output.base import BaseOutputWriter
 from kompend.output.frontmatter import okf_frontmatter_yaml as _okf_frontmatter
@@ -119,10 +120,14 @@ class MarkdownWriter(VaultWriter):
         )
         self.frontmatter_defaults = frontmatter_defaults or {}
         self.renderer = DocumentRenderer(flavor=flavor, rumdl_config=rumdl_config)
+        #: The vault's resolved rumdl config - write-time normalization runs
+        #: the same one the lint FORMAT step runs (knox-qfg2).
+        self._rumdl_config = rumdl_config
         self.vault_mode = vault_mode
 
     def write(self, wiki: CompiledWiki, output_dir: Path) -> Path:
         output_dir.mkdir(parents=True, exist_ok=True)
+        self._apply_write_time_gate(wiki)
 
         docs = self._wiki_to_documents(wiki)
 
@@ -253,7 +258,19 @@ class MarkdownWriter(VaultWriter):
             if asset_footnotes:
                 rendered += "\n" + asset_footnotes
 
-        return rendered
+        return self._normalize_at_write_time(rendered)
+
+    def _normalize_at_write_time(self, rendered: str) -> str:
+        """Run the lint FORMAT step's normalization before the page hits disk.
+
+        Same rumdl config and flavor the FORMAT step resolves, so
+        MD009/MD012/MD022/MD047-class findings never regenerate per compile
+        (knox-qfg2). A missing rumdl binary or a failed call leaves the text
+        untouched (:func:`~kompend.core.text.rumdl.format_markdown_text`
+        returns ``None``).
+        """
+        formatted = format_markdown_text(rendered, flavor=self.renderer.flavor, rumdl_config=self._rumdl_config)
+        return rendered if formatted is None else formatted
 
     def _attachments_target(self, output_dir: Path) -> str | None:
         """Link from this index to the vault's ``attachments/``, or ``None``.
