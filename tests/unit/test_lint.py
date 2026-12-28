@@ -33,6 +33,7 @@ from kompend.lint.details import LintField
 from kompend.lint.flow import CHECK_STEP_RULES, persist_lint_fixes
 from kompend.lint.history import LintRunOptions, entry_from_report, report_from_dict
 from kompend.lint.llm_rules import (
+    LLM_RULE_BY_NAME,
     Contradiction,
     ContradictionOutput,
     CoverageGap,
@@ -766,23 +767,37 @@ class TestEntryFromReport:
             total_checks=1,
             failures=1,
             health_score=0.0,
+            raw_findings=2,
         )
 
         data = report_to_payload(report)
         assert data.results[0].outcome == "fail"
         assert data.results[0].severity == "error"
         assert data.results[0].fix_applied is True
+        assert data.raw_findings == 2
 
         restored = report_from_dict(data)
         assert restored.total_checks == 1
         assert restored.failures == 1
+        assert restored.raw_findings == 2
         assert restored.results[0] == report.results[0]
+
+    def test_raw_findings_reads_as_zero_for_a_row_that_lacks_it(self) -> None:
+        """A lint_runs row written before raw_findings existed must parse."""
+        legacy = report_to_payload(LintReport(results=[])).model_dump(mode="json")
+        del legacy["raw_findings"]
+        assert report_from_dict(legacy).raw_findings == 0
 
 
 # ── _build_report ────────────────────────────────────────────────────────
 
 
 class TestBuildReport:
+    def test_raw_findings_defaults_to_the_result_count(self) -> None:
+        """A single-pass report saw every finding it holds - nothing merged."""
+        report = _build_report([LintResult(rule="a", outcome=LintRuleOutcome.PASS)])
+        assert report.raw_findings == 1
+
     def test_all_pass_100_score(self) -> None:
         results = [
             LintResult(rule="a", outcome=LintRuleOutcome.PASS),
@@ -1028,6 +1043,27 @@ class TestEdgeCases:
         assert report.passes == 5
         assert report.skips == 3
         assert report.health_score == 71.8
+
+
+class TestPassScoping:
+    """knox-a8lo: the semantic pass must not re-run the structural rules."""
+
+    def test_without_rules_and_without_llm_the_structural_registry_runs(self) -> None:
+        wiki = _make_wiki([_make_node()])
+        rule_names = {r.rule for r in LintRunner().run(wiki).results}
+        assert rule_names
+        assert not rule_names & set(LLM_RULE_BY_NAME)
+
+    def test_without_rules_and_with_llm_only_llm_rules_run(self) -> None:
+        wiki = _make_wiki([_make_node()])
+        rule_names = {r.rule for r in LintRunner(enable_llm=True).run(wiki).results}
+        assert rule_names == set(LLM_RULE_BY_NAME)
+
+    def test_explicit_rules_are_never_reshaped(self) -> None:
+        wiki = _make_wiki([_make_node()])
+        runner = LintRunner(rules=["broken-wikilinks"], enable_llm=True)
+        rule_names = {r.rule for r in runner.run(wiki).results}
+        assert rule_names == set(LLM_RULE_BY_NAME) | {"broken-wikilinks"}
 
 
 class TestContradictionDetectionRule:

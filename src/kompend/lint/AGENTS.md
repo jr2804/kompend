@@ -60,6 +60,17 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
 - **One scorer.** `flow._rich_report` IS `runner._build_report`
   (severity-weighted: ERROR=3, WARNING=2, INFO=1, `100*max(0, 1-penalty/max)`).
   A second formula anywhere means two different numbers for one run.
+- **The semantic pass runs LLM rules only.** A `LintRunner` without explicit
+  `rules` and with `enable_llm=True` resolves to `LLM_RULE_BY_NAME` alone: the
+  structural rules ran in the deterministic pass and must not run again - the
+  old shape re-ran them, duplicating every finding and doubling wall time
+  (knox-a8lo). Explicit `rules=[...]` is never reshaped.
+- **The score counts unique findings.** `flow._merge_results` returns
+  `(unique, raw_total)`, keeping the first of each exactly-equal finding
+  (rule, outcome, severity, message, page_id, canonicalized details JSON).
+  `_rich_report` scores over `unique` and records `raw_findings` in the
+  payload and the log header, so the raw count survives without inflating
+  the score.
 - **The terminal shows a bounded report; the file shows everything.** A
   lint run over a big vault yields hundreds of findings, so the console prints
   the verdict plus (at most) one line per failing rule and points at
