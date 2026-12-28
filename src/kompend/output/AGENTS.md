@@ -120,7 +120,10 @@ User-facing guide: `docs/concepts/open-knowledge-format.md`.
   (one store save per output pass, after the page loop). Numeric ``[1]``
   markers resolve by position only on a page drawn from one source; a page
   combining sources leaves them untouched — there is no single numbering —
-  while key and author-year markers resolve across the union.
+  while key and author-year markers resolve across the union. Each link is
+  page-relative to ``references.md`` (``../references.md#anchor`` from a kind
+  folder; ``relativize``), the rewritten body is stored on the node so lint
+  sees it, and ``wiki.metadata[REFERENCES_ANCHORS]`` carries the emitted ids.
 - Importing this package auto-registers all built-in writers via
   ``BaseOutputWriter`` subclass registration.
 - ``VaultWriter._load_verification`` reads the latest ``verification`` row from

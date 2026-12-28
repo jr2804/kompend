@@ -204,7 +204,7 @@ class TestTemplateRenderers:
         assert VaultPaths(Path("/v")).run_log_file("abc").name == "run-abc.log"
 
     def test_reference_link(self) -> None:
-        assert _ref_link("Smith 2020", "smith-2020") == "[Smith 2020](#smith-2020)"
+        assert _ref_link("Smith 2020", "smith-2020") == "[Smith 2020](references.md#smith-2020)"
 
 
 class TestCompletionShell:

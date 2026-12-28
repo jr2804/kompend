@@ -18,6 +18,7 @@ from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
 from kompend.core.models.references import Author, Reference
 from kompend.core.pipeline.references import ReferenceStore
+from kompend.lint.structural.links import KompendReferenceRule
 from kompend.output.markdown import MarkdownWriter
 from kompend.output.markdown import MarkdownWriter as OkfWriter
 from kompend.output.reference_links import (
@@ -161,7 +162,7 @@ class TestRewriteEdgeCases:
 
     def test_numeric_replacement_is_not_rewritten_a_second_time(self, sample_refs: list[Reference]) -> None:
         result = rewrite_citation_links("See [1].", sample_refs)
-        assert result.text == "See [smith2020](#smith2020)."
+        assert result.text == "See [smith2020](references.md#smith2020)."
 
     def test_resolved_markers_are_reported_per_reference(self, sample_refs: list[Reference]) -> None:
         result = rewrite_citation_links("See [1, 3].", sample_refs)
@@ -232,6 +233,78 @@ class TestFormatBibliographyEntry:
         ref = _ref(id="smith2020")
         entry = format_bibliography_entry(ref)
         assert 'id="' in entry
+
+
+class TestPageRelativeFragmentLinks:
+    """Citation deep links are page-relative to references.md at every depth."""
+
+    def test_golden_pages_at_both_folder_depths(self, tmp_path: Path) -> None:
+        """Concept pages link ../references.md, root pages link references.md."""
+        ref_file = tmp_path / ".kompend" / "references.json"
+        ref_file.parent.mkdir(parents=True)
+        store = ReferenceStore(ref_file)
+        store.add_source("sources/paper.pdf", [_ref(id="smith2020")])
+        store.save()
+        wiki = CompiledWiki(
+            nodes=[
+                WikiNode(
+                    id="deep-concept",
+                    title="Deep Concept",
+                    content="This cites [1].",
+                    node_type=NodeType.CONCEPT,
+                    metadata={"frontmatter": {"sources": ["paper"]}, "provenance": ["sources/paper.pdf"]},
+                ),
+                WikiNode(
+                    id="root-page",
+                    title="Root Page",
+                    content="Root cites [1].",
+                    node_type=NodeType.OVERVIEW,
+                    metadata={"frontmatter": {"sources": ["paper"]}, "provenance": ["sources/paper.pdf"]},
+                ),
+            ],
+            edges=[],
+            toc=[],
+            metadata={"title": "Test Wiki"},
+        )
+        output_dir = tmp_path / "wiki"
+        MarkdownWriter(vault_mode=True, references_file=ref_file).write(wiki, output_dir)
+
+        concept_page = (output_dir / "concepts" / "deep-concept.md").read_text(encoding="utf-8")
+        root_page = (output_dir / "root-page.md").read_text(encoding="utf-8")
+        assert "[smith2020](../references.md#smith2020)" in concept_page
+        assert "[smith2020](references.md#smith2020)" in root_page
+        assert "[smith2020](../references.md#smith2020)" in wiki.nodes[0].content
+        assert "[smith2020](references.md#smith2020)" in wiki.nodes[1].content
+
+    def test_dangling_fragment_link_is_flagged(self, tmp_path: Path) -> None:
+        """A references.md#missing fragment fails the kompend-reference rule."""
+        ref_file = tmp_path / ".kompend" / "references.json"
+        ref_file.parent.mkdir(parents=True)
+        store = ReferenceStore(ref_file)
+        store.add_source("sources/paper.pdf", [_ref(id="smith2020")])
+        store.save()
+        wiki = _make_wiki()
+        MarkdownWriter(vault_mode=True, references_file=ref_file).write(wiki, tmp_path / "wiki")
+        wiki.nodes[0].content += "\nSee [missing](../references.md#missing)."
+
+        results = KompendReferenceRule().check(wiki, sources_dir=str(tmp_path / "sources"))
+        failures = [r for r in results if r.outcome.value == "fail"]
+        assert len(failures) == 1
+        assert failures[0].details["target"] == "../references.md#missing"
+        assert "missing" in failures[0].message
+
+    def test_valid_fragment_link_passes(self, tmp_path: Path) -> None:
+        """A link to an anchor emitted on references.md resolves."""
+        ref_file = tmp_path / ".kompend" / "references.json"
+        ref_file.parent.mkdir(parents=True)
+        store = ReferenceStore(ref_file)
+        store.add_source("sources/paper.pdf", [_ref(id="smith2020")])
+        store.save()
+        wiki = _make_wiki()
+        MarkdownWriter(vault_mode=True, references_file=ref_file).write(wiki, tmp_path / "wiki")
+
+        results = KompendReferenceRule().check(wiki)
+        assert all(r.outcome.value == "pass" for r in results)
 
 
 class TestMarkdownWriterReferencesPage:

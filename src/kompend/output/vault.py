@@ -339,6 +339,7 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
 
         related_edges = self._build_related_edges(wiki.edges, node_map)
 
+        nodes_by_id = {node.id: node for node in wiki.nodes}
         citations_recorded = 0
         written: list[Path] = []
         for doc in docs:
@@ -350,13 +351,17 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
                 continue
             target_dir.mkdir(parents=True, exist_ok=True)
 
-            # Rewrite in-text citation markers to reference links (shared).
+            # Rewrite in-text citation markers to reference links (shared),
+            # page-relative so the fragment targets references.md. Store the
+            # rewritten body on the node so lint validates the same text.
             body = doc.body
             if ref_store is not None:
                 source_files = doc.frontmatter.get("source_files") or []
                 if source_files:
-                    body, recorded = self._rewrite_citations(body, source_files, ref_store)
+                    body, recorded = self._rewrite_citations(body, source_files, ref_store, folder=folder)
                     citations_recorded += recorded
+                    if body != doc.body and doc.page_slug in nodes_by_id:
+                        nodes_by_id[doc.page_slug].content = body
 
             related = [] if doc.asset_page else related_edges.get(doc.page_slug, [])
             rendered = self._render_document(doc, body, related, wiki, slug_targets)
@@ -409,6 +414,8 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         body: str,
         source_files: list[str],
         store: ReferenceStore,
+        *,
+        folder: str = "",
     ) -> tuple[str, int]:
         """Rewrite a page's citation markers and record the resolved ones.
 
@@ -431,7 +438,7 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         if not keys:
             return body, 0
         refs = [ref for key in keys for ref in store.get_source(key)]
-        result = rewrite_citation_links(body, refs, allow_numeric=len(keys) == 1)
+        result = rewrite_citation_links(body, refs, allow_numeric=len(keys) == 1, folder=folder)
         return result.text, store.record_in_text_keys(result.keys_by_id())
 
     @staticmethod

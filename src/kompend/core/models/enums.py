@@ -226,6 +226,8 @@ class MetadataField(StrEnum):
     RELATED = "related"
     ENTITY_TYPE = "entity_type"
     WIKILINK_ALIASES = "wikilink_aliases"
+    REFERENCES_ANCHORS = "references_anchors"
+    """Anchor ids present on the generated references.md page (wiki metadata)."""
     FRONTMATTER = "frontmatter"
     ATTACHMENTS = "attachments"
     """Vault-relative paths of attachments registered for this node's sources."""

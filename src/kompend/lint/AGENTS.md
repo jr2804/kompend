@@ -80,6 +80,10 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
   `RemediationAgent` (free-text page writer); the lint-rule agent's
   `BaseModel | str` output cannot produce a page and fails validation. A single
   failed page is a skipped action, never an exception that ends `lint all`.
+- **Fragment links must resolve to an emitted anchor.** ``kompend-reference``
+  checks cross-page ``page.md#anchor`` links against the target node's anchors
+  and ``wiki.metadata[REFERENCES_ANCHORS]`` (or the written bundle when
+  ``sources_dir`` is supplied); a dangling ``references.md#missing`` fails.
 - **A lint pass writes only the pages it changed.** Remediation and
   fix persistence use `VaultWriter.write_pages` — never a full vault rewrite —
   so `references.md`, summaries, quality, log and untouched pages keep their

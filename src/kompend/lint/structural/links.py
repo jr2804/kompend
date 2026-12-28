@@ -9,16 +9,19 @@ state dir, which breaks portability).
 
 from __future__ import annotations
 
+import posixpath
 import re
 from pathlib import Path, PurePosixPath
 
 from kompend.compilation.concept_keys import normalize_concept_key
-from kompend.core.models import KIND_FOLDERS, CompiledWiki, MetadataField
+from kompend.core.models import KIND_FOLDERS, CompiledWiki, MetadataField, WikiNode
 from kompend.core.models.metadata import meta_dict_list, meta_str
-from kompend.core.paths import KOMP_DIR
+from kompend.core.paths import KOMP_DIR, REFERENCES_MD, VaultPaths
 from kompend.core.text.matching import best_match
 from kompend.lint.base import BaseLintRule, LintDetails, LintResult, LintRuleOutcome, Severity
 from kompend.lint.structural.images import _IMAGE_EXTENSIONS
+from kompend.logging import get_logger
+from kompend.output.page_paths import node_bundle_path
 
 #: Markdown link or embed target pointing into the ``.kompend/`` state dir
 #: (``.kompend/…``, ``./.kompend/…``, ``../.kompend/…``, ``/.kompend/…``).
@@ -38,6 +41,14 @@ _WIKILINK_ALIAS_WARN_THRESHOLD: float = 60.0
 _WIKILINK_ALIAS_MIN_DETECT: float = 25.0
 
 _WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+
+#: Inline markdown link whose target is a bundle page plus a fragment.
+_MD_FRAGMENT_LINK_RE = re.compile(r"\]\(\s*<?([^)>\s]*\.md#[^)>\s]+)>?\s*\)")
+#: Explicit HTML anchors emitted by the bibliography writer (and hand-written ones).
+_HTML_ANCHOR_RE = re.compile(r"<a\b[^>]*\b(?:id|name)\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+
+
+logger = get_logger(__name__)
 
 
 class BrokenWikilinksRule(BaseLintRule):
@@ -140,16 +151,20 @@ class BrokenWikilinksRule(BaseLintRule):
 
 
 class KompendReferenceRule(BaseLintRule):
-    """Detect page links/embeds that resolve into ``.kompend/``.
+    """Detect page links/embeds into ``.kompend/`` and dangling fragment links.
 
     Markdown-only invariant: ``.kompend/`` is derived state and may be absent
-    from a shared vault — a page referencing it breaks portability.
+    from a shared vault — a page referencing it breaks portability. Cross-page
+    fragment links (e.g. ``../references.md#anchor``) must name an anchor
+    that exists on the target page.
     """
 
     name = "kompend-reference"
-    description = "Links or embeds resolving into the .kompend/ state directory"
+    description = "Links into .kompend/ or to missing anchors in another bundle page"
 
     def check(self, wiki: CompiledWiki, *, sources_dir: str | None = None) -> list[LintResult]:
+        page_anchors = _page_anchors(wiki)
+        base_dir = Path(sources_dir).parent if sources_dir else None
         results: list[LintResult] = []
         for node in wiki.nodes:
             content = node.content or ""
@@ -162,6 +177,20 @@ class KompendReferenceRule(BaseLintRule):
                         message=(f"Page '{node.title}' references '{target}' inside {KOMP_DIR}/ — copy the file into attachments/ and link relatively"),
                         page_id=node.id,
                         details={"target": target},
+                    )
+                )
+            for raw_target in _MD_FRAGMENT_LINK_RE.findall(content):
+                resolved, anchor = _resolve_fragment_target(node, raw_target)
+                if anchor in _anchors_for(resolved, page_anchors, base_dir):
+                    continue
+                results.append(
+                    LintResult(
+                        rule=self.name,
+                        outcome=LintRuleOutcome.FAIL,
+                        severity=Severity.ERROR,
+                        message=(f"Page '{node.title}' links to fragment '{raw_target}' but anchor '{anchor}' does not exist on '{resolved}'"),
+                        page_id=node.id,
+                        details={"target": raw_target},
                     )
                 )
             for img in meta_dict_list(node.metadata.get(MetadataField.IMAGES)):
@@ -181,7 +210,7 @@ class KompendReferenceRule(BaseLintRule):
                         )
                     )
         if not results:
-            results.append(LintResult(rule=self.name, outcome=LintRuleOutcome.PASS, message=f"No page references {KOMP_DIR}/"))
+            results.append(LintResult(rule=self.name, outcome=LintRuleOutcome.PASS, message=f"No page references {KOMP_DIR}/ or missing fragment anchors"))
         return results
 
 
@@ -242,3 +271,46 @@ def _node_lookup_index(wiki: CompiledWiki) -> dict[str, str]:
 def _node_titles_index(wiki: CompiledWiki) -> dict[str, str]:
     """Map ``node.title.lower()`` → ``node.id`` (legacy alias for callers)."""
     return {n.title.lower(): n.id for n in wiki.nodes}
+
+
+def _page_anchors(wiki: CompiledWiki) -> dict[str, set[str]]:
+    """Bundle-relative page path → explicit anchor ids known for that page."""
+    anchors: dict[str, set[str]] = {}
+    for node in wiki.nodes:
+        path = node_bundle_path(node)
+        anchors.setdefault(path, set()).update(_content_anchors(node.content or ""))
+    recorded = wiki.metadata.get(MetadataField.REFERENCES_ANCHORS)
+    if isinstance(recorded, list | tuple | set):
+        anchors.setdefault(REFERENCES_MD, set()).update(str(anchor) for anchor in recorded)
+    return anchors
+
+
+def _resolve_fragment_target(node: WikiNode, raw_target: str) -> tuple[str, str]:
+    """Resolve a page-relative ``page.md#anchor`` to (bundle path, anchor)."""
+    target, anchor = raw_target.split("#", 1)
+    folder = PurePosixPath(node_bundle_path(node)).parent
+    resolved = posixpath.normpath((folder / target).as_posix())
+    return resolved, anchor
+
+
+def _anchors_for(
+    resolved: str,
+    page_anchors: dict[str, set[str]],
+    base_dir: Path | None,
+) -> set[str]:
+    """Anchor ids for *resolved* from the wiki and, when available, the written bundle."""
+    anchors = set(page_anchors.get(resolved, set()))
+    if base_dir is None or resolved.startswith(".."):
+        return anchors
+    path = VaultPaths(base_dir).output_dir / resolved
+    if path.is_file():
+        try:
+            anchors.update(_content_anchors(path.read_text(encoding="utf-8")))
+        except OSError as exc:
+            logger.warning("Cannot read target page %s while checking fragment anchors: %s", path, exc)
+    return anchors
+
+
+def _content_anchors(text: str) -> set[str]:
+    """Explicit HTML anchor ids in a page body."""
+    return set(_HTML_ANCHOR_RE.findall(text or ""))

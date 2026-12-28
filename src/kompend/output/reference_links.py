@@ -23,9 +23,11 @@ import re
 from dataclasses import dataclass
 
 from kompend.core.models.references import YEAR_DIGITS, Reference
+from kompend.core.paths import REFERENCES_MD
 from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.text.slug import slugify as _slugify
 from kompend.logging import get_logger
+from kompend.output.page import relativize
 
 __all__ = [
     "REFERENCE_PAGE_SLUG",
@@ -35,6 +37,7 @@ __all__ = [
     "build_reference_key_index",
     "format_bibliography_entry",
     "format_reference_line",
+    "reference_anchor",
     "rewrite_citation_links",
     "rewrite_source_references",
 ]
@@ -47,11 +50,11 @@ REFERENCE_PAGE_TITLE = "References"
 #: Regex patterns for in-text citation markers.
 # Bracketed numeric: [1], [2, 3], [1-3], [1, 3-5]
 _BRACKET_NUMERIC_RE = re.compile(
-    r"\[((?:\d+(?:\s*[-\u2013,]\s*\d+)*))\]",
+    r"\[((?:\d+(?:\s*[-\u2013,]\s*\d+)*))\](?!\()",
 )
 # Bracketed key: [Smith2020], [smith2020, p. 42]
 _BRACKET_KEY_RE = re.compile(
-    r"\[([A-Za-z][A-Za-z0-9_]+(?:\s*,\s*p\.\s*\d+)?)\]",
+    r"\[([A-Za-z][A-Za-z0-9_]+(?:\s*,\s*p\.\s*\d+)?)\](?!\()",
 )
 # Parenthetical author-year: (Smith, 2020), (Smith et al., 2020), (Smith & Doe, 2019)
 _PAREN_AUTHOR_YEAR_RE = re.compile(
@@ -110,7 +113,7 @@ def format_bibliography_entry(ref: Reference, number: int = 0) -> str:
     -------
     Formatted Markdown string.
     """
-    anchor = _slugify_ref(ref)
+    anchor = reference_anchor(ref)
     prefix = f"{number}. " if number else ""
 
     # -- Identifier line: bold ref.id when present --
@@ -212,17 +215,19 @@ def rewrite_source_references(
     body: str,
     source: str,
     store: ReferenceStore,
+    *,
+    folder: str = "",
 ) -> RewriteResult:
     """Rewrite citation markers in *body* using references for *source*.
 
     Convenience wrapper: loads references for a specific source from the
-    store, then calls :func:`rewrite_citation_links`. Returns its
-    :class:`RewriteResult`.
+    store, then calls :func:`rewrite_citation_links`. *folder* is the page's
+    folder inside the bundle (for the page-relative references.md path).
     """
     refs = store.get_source(source)
     if not refs:
         return RewriteResult(text=body)
-    return rewrite_citation_links(body, refs)
+    return rewrite_citation_links(body, refs, folder=folder)
 
 
 def rewrite_citation_links(
@@ -230,6 +235,7 @@ def rewrite_citation_links(
     refs: list[Reference],
     *,
     allow_numeric: bool = True,
+    folder: str = "",
 ) -> RewriteResult:
     r"""Rewrite in-text citation markers in *text* to reference links.
 
@@ -243,16 +249,20 @@ def rewrite_citation_links(
         Resolve ``[1]``-style markers by their position in *refs*. A page
         drawn from several sources has no single numbering, so its caller
         turns this off and numeric markers stay untouched.
+    folder:
+        The page's folder inside the bundle (empty for a root page). Used to
+        make the references.md fragment link page-relative.
 
     Returns:
     -------
     :class:`RewriteResult` — the text with markers replaced by
-    ``[label](#anchor)`` links, plus the markers that resolved.
-    Unknown markers are left untouched.
+    ``[label](<rel>references.md#anchor)`` links, plus the markers that
+    resolved. Unknown markers are left untouched.
     """
     if not refs or not text:
         return RewriteResult(text=text)
 
+    references_path = relativize(REFERENCES_MD, folder) if folder else REFERENCES_MD
     key_index = build_reference_key_index(refs)
     citations: list[CitationLink] = []
 
@@ -268,7 +278,7 @@ def rewrite_citation_links(
         if ref is None:
             return m.group(0)
         _record(ref, m.group(0))
-        return _format_ref_link(ref)
+        return _format_ref_link(ref, references_path)
 
     text = _BRACKET_KEY_RE.sub(_replace_bracket_key, text)
 
@@ -283,7 +293,7 @@ def rewrite_citation_links(
             ref = key_index.get(candidate)
             if ref is not None:
                 _record(ref, m.group(0))
-                return _format_ref_link(ref)
+                return _format_ref_link(ref, references_path)
         return m.group(0)
 
     text = _PAREN_AUTHOR_YEAR_RE.sub(_replace_paren_author_year, text)
@@ -307,7 +317,7 @@ def rewrite_citation_links(
             _record(ref, marker)
         # One link per reference: nested brackets would put a link inside
         # a link, which Markdown does not allow.
-        return ", ".join(_format_ref_link(ref) for ref in matched)
+        return ", ".join(_format_ref_link(ref, references_path) for ref in matched)
 
     if allow_numeric:
         text = _BRACKET_NUMERIC_RE.sub(_replace_bracket_numeric, text)
@@ -347,25 +357,26 @@ def build_reference_key_index(
     return index
 
 
-def _format_ref_link(ref: Reference) -> str:
+def _format_ref_link(ref: Reference, references_path: str = REFERENCES_MD) -> str:
     """Format a citation link to the references page."""
-    anchor = _slugify_ref(ref)
+    anchor = reference_anchor(ref)
     label = ref.id or ref.short_label()
-    return _ref_link(label, anchor)
+    return _ref_link(label, anchor, references_path=references_path)
 
 
 #: Link format for a single reference on the references page.
-#: Uses an anchor fragment so links point to the specific entry.
-def _ref_link(label: str, anchor: str) -> str:
+#: Uses the target page's relative path plus an anchor fragment.
+def _ref_link(label: str, anchor: str, *, references_path: str = REFERENCES_MD) -> str:
     """Render a link to one entry of the references page."""
-    return f"[{label}](#{anchor})"
+    return f"[{label}]({references_path}#{anchor})"
 
 
-def _slugify_ref(ref: Reference) -> str:
-    """Generate an HTML-safe anchor slug for a reference.
+def reference_anchor(ref: Reference) -> str:
+    """Generate the HTML-safe anchor slug for a reference entry.
 
     Prefers ``ref.id`` when present (e.g. ``itu-t-p48-1988``), falling back
-    to ``short_label()`` or title.
+    to ``short_label()`` or title. The bibliography writer and the lint
+    anchor check share this function so an emitted anchor always matches.
     """
     label = ref.id or ref.short_label() or ref.title[:_ANCHOR_TITLE_MAX]
     return _slugify(label, default="ref")

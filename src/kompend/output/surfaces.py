@@ -49,7 +49,7 @@ from kompend.core.utils.time import iso_local
 from kompend.logging import get_logger
 from kompend.output.frontmatter import okf_frontmatter_yaml
 from kompend.output.page import DEFAULT_STATUS, GENERATED_BY
-from kompend.output.reference_links import format_bibliography_entry
+from kompend.output.reference_links import format_bibliography_entry, reference_anchor
 
 __all__ = ["GeneratedSurfaceMixin", "source_keys"]
 
@@ -349,6 +349,7 @@ class GeneratedSurfaceMixin:
             parts.append("_(none extracted yet)_")
 
         (output_dir / REFERENCES_MD).write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        wiki.metadata[MetadataField.REFERENCES_ANCHORS] = sorted({reference_anchor(ref) for ref in all_refs})
 
 
 def source_keys(sources_dir: Path) -> list[str]:
