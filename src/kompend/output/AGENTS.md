@@ -114,6 +114,9 @@ User-facing guide: `docs/concepts/open-knowledge-format.md`.
   wikilinks stay as ``[[target]]`` so broken cross-links remain visible.
 - Footnote definitions are emitted only for ids actually referenced in the
   body, ordered by first reference (MD066/MD067-clean).
+- ``format_bibliography_entry`` emits one ``<a id="...">`` anchor per entry
+  (Markdown has no portable anchor syntax); the shipped rumdl default allows
+  the ``a`` element and nothing else under MD033.
 - In-text citation markers become reference links only through
   ``reference_links.rewrite_citation_links``. It reports the markers that
   resolved, and ``VaultWriter`` records them as ``Reference.in_text_keys``

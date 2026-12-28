@@ -80,6 +80,11 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
   `RemediationAgent` (free-text page writer); the lint-rule agent's
   `BaseModel | str` output cannot produce a page and fails validation. A single
   failed page is a skipped action, never an exception that ends `lint all`.
+- **The shipped rumdl default allows only the bibliography anchor.** MD033
+  ``allowed-elements = ["a"]`` (other inline HTML still fails); footnote
+  ordering is guarded by MD067 being explicitly enabled (rumdl 0.4.4 has no
+  ``[footnotes] check-ordering`` table); enable/fix lists stay empty so a
+  rule kompend's lint flow never runs is not silently turned on.
 - **Fragment links must resolve to an emitted anchor.** ``kompend-reference``
   checks cross-page ``page.md#anchor`` links against the target node's anchors
   and ``wiki.metadata[REFERENCES_ANCHORS]`` (or the written bundle when

@@ -7,6 +7,21 @@
 # Disabled by default; re-enable via `extend-enable = ["MD013"]` (with
 # `[MD013] line-length = …` if you want a custom limit).
 disable = ["MD013"]
+# The enable/fix lists stay empty: the shipped default runs rumdl's normal
+# rule set. A per-rule table must not silently enable a rule kompend's lint
+# flow never runs (add it to the flow or an explicit list instead).
+
+# Bibliography entries carry explicit <a id="..."></a> anchors because Markdown
+# has no portable anchor syntax; allow only the anchor tag, other inline HTML
+# (e.g. <div>) still fails MD033.
+[MD033]
+allowed-elements = ["a"]
+
+# Footnote ordering guard: rumdl 0.4.4 exposes the ordering check as MD067
+# (its schema has no [footnotes] check-ordering table); enabled explicitly so
+# a config overlay cannot silently drop footnote definition ordering.
+[MD067]
+enabled = true
 
 [MD022]
 # Headings need blank lines above/below them (auto-fixed by `rumdl fmt`).

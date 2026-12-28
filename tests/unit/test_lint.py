@@ -915,6 +915,33 @@ class TestRumdlRule:
         assert "--config" in captured[0]
         assert str(cfg_file) in captured[0]
 
+    def test_shipped_default_allows_anchor_html_but_flags_div(self, tmp_path: Path) -> None:
+        """The shipped config allows <a id> anchors but still flags other inline HTML."""
+        base = self._vault(tmp_path)
+        page = base / "wiki" / "references.md"
+        page.write_text('# References\n\n## One\n\n<a id="ref-a"></a>Entry\n', encoding="utf-8")
+        cfg = resolve_rumdl_config(base)
+        clean = RumdlRule(rumdl_config=cfg).check(_make_wiki([]), sources_dir=str(base / "sources"))
+        assert not [r for r in clean if r.outcome == LintRuleOutcome.FAIL and r.details.get(LintField.RUMDL_RULE) == "MD033"]
+
+        page.write_text('# References\n\n## One\n\n<a id="ref-a"></a>Entry\n\n<div>bad</div>\n', encoding="utf-8")
+        noisy = RumdlRule(rumdl_config=cfg).check(_make_wiki([]), sources_dir=str(base / "sources"))
+        md033 = [r for r in noisy if r.outcome == LintRuleOutcome.FAIL and r.details.get(LintField.RUMDL_RULE) == "MD033"]
+        assert len(md033) == 1
+        assert "div" in md033[0].message.lower()
+
+    def test_shipped_default_guards_footnote_ordering(self, tmp_path: Path) -> None:
+        """MD067 stays enabled in the shipped config for out-of-order footnotes."""
+        base = self._vault(tmp_path)
+        (base / "wiki" / "notes.md").write_text(
+            "# Notes\n\n## One\n\nSee [^b] first and [^a] second.\n\n[^a]: A\n\n[^b]: B\n",
+            encoding="utf-8",
+        )
+        cfg = resolve_rumdl_config(base)
+        results = RumdlRule(rumdl_config=cfg).check(_make_wiki([]), sources_dir=str(base / "sources"))
+        md067 = [r for r in results if r.outcome == LintRuleOutcome.FAIL and r.details.get(LintField.RUMDL_RULE) == "MD067"]
+        assert md067, "the shipped default must keep the footnote ordering check enabled"
+
     def _vault(self, tmp_path: Path) -> Path:
         (tmp_path / "sources").mkdir()
         (tmp_path / "wiki").mkdir()
