@@ -33,7 +33,7 @@ from kompend.llm.messages import NO_MODEL_CONFIGURED_MESSAGE
 from kompend.logging import get_logger
 from kompend.mcp.tools._helpers import ToolStatus
 from kompend.organize.engine import organize_sources, resolve_organize_config
-from kompend.output.markdown import MarkdownWriter
+from kompend.output import make_markdown_writer
 from kompend.output.models import Document
 from kompend.preprocessing.parsers import ParserOptions, build_parser
 from kompend.rag import build_vector_index
@@ -231,7 +231,7 @@ def wiki_write(
     write_dir.mkdir(parents=True, exist_ok=True)
     output_file = write_dir / f"{slug}.md"
 
-    writer = MarkdownWriter(description_max_chars=cfg.kompend.display.description_max_chars)
+    writer = make_markdown_writer(vp, output=cfg.kompend.compile.output, display=cfg.kompend.display, vault_mode=False)
     doc = Document(title=page_title, body=body, frontmatter=fm, node_type=NodeType.PAGE)
     rendered = writer.renderer.render(doc)
     output_file.write_text(rendered, encoding="utf-8")

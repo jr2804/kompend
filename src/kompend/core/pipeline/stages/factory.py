@@ -6,12 +6,12 @@ from kompend.chunking.hierarchical import HierarchicalChunker
 from kompend.compilation.base import BaseCompiler
 from kompend.compilation.two_phase import TwoPhaseCompiler
 from kompend.core.cancel import CancelState
-from kompend.core.config.rumdl import resolve_rumdl_config
 from kompend.core.pipeline.config import PipelineConfig, Tier
 from kompend.core.pipeline.stages.parse import build_resolver_chain
 from kompend.core.pipeline.stages.pipeline import WikiPipeline
 from kompend.llm.context_window import ContextWindow, discover_context_window
 from kompend.logging import get_logger
+from kompend.output import make_vault_writer
 from kompend.output.base import BaseOutputWriter
 from kompend.preprocessing.parsers import build_parser
 from kompend.preprocessing.splitting import SourceSplitter
@@ -98,16 +98,11 @@ def build_pipeline(
         ),
         resolver=resolver,
         compiler=base_compiler,
-        output_writer=writer_cls(
-            flavor=config.output.flavor,
-            frontmatter_defaults=config.output.frontmatter or {},
-            rumdl_config=resolve_rumdl_config(config.paths.base_dir, config.output.rumdl_config),
-            max_related_links=config.output.max_related_links,
-            description_max_chars=config.display.description_max_chars,
-            references_file=config.paths.references_file,
-            assets_file=config.paths.assets_file,
-            base_dir=config.paths.base_dir,
-            output_dir_name=config.paths.output_dir_name,
+        output_writer=make_vault_writer(
+            writer_cls,
+            config.paths,
+            output=config.output,
+            display=config.display,
         ),
     )
 

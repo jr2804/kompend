@@ -69,6 +69,12 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
   `RemediationAgent` (free-text page writer); the lint-rule agent's
   `BaseModel | str` output cannot produce a page and fails validation. A single
   failed page is a skipped action, never an exception that ends `lint all`.
+- **A lint pass writes only the pages it changed.** Remediation and
+  fix persistence use `VaultWriter.write_pages` — never a full vault rewrite —
+  so `references.md`, summaries, quality, log and untouched pages keep their
+  bytes (including rumdl formatting). A missing bundle file for a fix is a
+  WARNING naming the node, never a silent no-op; written paths come from
+  `output.page_paths.node_bundle_path`, the same mapping the writer uses.
 - **One definition per question.** Which rules count as the deterministic
   ``check`` step (``flow.CHECK_STEP_RULES``), what the steps are called
   (``flow.LintStep`` — the same values the history row records as

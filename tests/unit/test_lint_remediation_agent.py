@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from kompend.core.config import DisplayConfig, OutputConfig
 from kompend.core.models import CompiledWiki
 from kompend.lint import flow
 
@@ -58,8 +59,10 @@ def _config(model: str | None = "ollama/test-model") -> Any:
     return types.SimpleNamespace(
         kompend=types.SimpleNamespace(
             lint=types.SimpleNamespace(model=None, llm_timeout=300.0),
+            display=DisplayConfig(),
             compile=types.SimpleNamespace(
                 llm=types.SimpleNamespace(default_model=model),
+                output=OutputConfig(),
             ),
         )
     )

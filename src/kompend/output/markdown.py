@@ -45,7 +45,8 @@ from typing import Any, ClassVar, override
 
 from wenmode.nodes import Node, Paragraph, Text
 
-from kompend.core.config import Flavor
+from kompend.core.config import DisplayConfig, Flavor, OutputConfig
+from kompend.core.config.rumdl import resolve_rumdl_config
 from kompend.core.models import CompiledWiki, MetadataField
 from kompend.core.models.enums import NodeType
 from kompend.core.models.metadata import meta_int, meta_str, meta_str_list
@@ -60,10 +61,12 @@ from kompend.core.paths import (
     REFERENCES_MD,
     SUMMARIES_SUBDIR,
     WIKI_MARKDOWN_FILE,
+    VaultPaths,
 )
 from kompend.core.pipeline.assets import AssetStore
 from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.utils.time import iso_local
+from kompend.output.base import BaseOutputWriter
 from kompend.output.frontmatter import okf_frontmatter_yaml as _okf_frontmatter
 from kompend.output.models import Document
 from kompend.output.page import (
@@ -339,3 +342,51 @@ class MarkdownWriter(VaultWriter):
             action="Creation",
             detail=f"Compiled {article_count} page(s) from {source_count} source(s).",
         )
+
+
+def make_vault_writer(
+    writer_cls: type[BaseOutputWriter],
+    vp: VaultPaths,
+    *,
+    output: OutputConfig,
+    display: DisplayConfig,
+) -> BaseOutputWriter:
+    """Build the configured writer class with the resolved vault writer options."""
+    return writer_cls(vault_mode=True, **vault_writer_options(vp, output=output, display=display))
+
+
+def make_markdown_writer(
+    vp: VaultPaths,
+    *,
+    output: OutputConfig,
+    display: DisplayConfig,
+    vault_mode: bool = True,
+) -> MarkdownWriter:
+    """Build a MarkdownWriter from VaultPaths + resolved config."""
+    options = vault_writer_options(vp, output=output, display=display)
+    references_file = options.pop("references_file")
+    return MarkdownWriter(vault_mode=vault_mode, references_file=references_file, **options)
+
+
+def vault_writer_options(
+    vp: VaultPaths,
+    *,
+    output: OutputConfig,
+    display: DisplayConfig,
+) -> dict[str, Any]:
+    """Single construction point for vault writer options from VaultPaths + config.
+
+    Every vault writer passes the resolved references and assets paths; a
+    construction site cannot silently drop them.
+    """
+    return {
+        "flavor": output.flavor,
+        "frontmatter_defaults": output.frontmatter or {},
+        "rumdl_config": resolve_rumdl_config(vp.base_dir, output.rumdl_config),
+        "max_related_links": output.max_related_links,
+        "description_max_chars": display.description_max_chars,
+        "references_file": vp.references_file,
+        "assets_file": vp.assets_file,
+        "base_dir": vp.base_dir,
+        "output_dir_name": vp.output_dir_name,
+    }

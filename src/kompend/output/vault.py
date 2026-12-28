@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 import shutil
 from abc import abstractmethod
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Final
 
@@ -107,6 +108,39 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         output_dir.mkdir(parents=True, exist_ok=True)
         docs = self._wiki_to_documents(wiki)
         return self._write_vault(docs, wiki, output_dir)
+
+    def write_pages(
+        self,
+        wiki: CompiledWiki,
+        output_dir: Path,
+        node_ids: Iterable[str],
+        *,
+        write_missing: bool = False,
+        refresh_index: bool = False,
+    ) -> list[Path]:
+        """Write only the pages for *node_ids* without clearing the vault.
+
+        Used by incremental passes (lint remediation and fix persistence): the
+        untouched pages, references.md, summaries, quality and log stay
+        byte-identical. *write_missing* also materialises nodes whose page file
+        does not exist yet; *refresh_index* rewrites index.md from the full
+        document set. The writer options, including the resolved references
+        path, come from the same construction point as a full compile pass.
+        """
+        output_dir.mkdir(parents=True, exist_ok=True)
+        docs = self._wiki_to_documents(wiki)
+        ref_store = ReferenceStore(self._references_file) if self._references_file is not None else None
+        written = self._write_documents(
+            docs,
+            wiki,
+            output_dir,
+            selected_slugs=set(node_ids),
+            write_missing=write_missing,
+            ref_store=ref_store,
+        )
+        if refresh_index:
+            self._write_index(docs, output_dir, wiki)
+        return written
 
     def portablize_images(
         self,
@@ -261,49 +295,10 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
                 if next(child.iterdir(), None) is None:
                     child.rmdir()
 
-        # slug/title -> bundle-relative path mapping for link rendering.
-        # Paths are relative (no leading slash) so links stay portable.
-        slug_targets: dict[str, str] = {}
-        for doc in docs:
-            folder = self._folder_for_doc(doc)
-            path = bundle_path(folder, doc.page_slug)
-            slug_targets[doc.page_slug] = path
-            slug_targets[doc.title] = path
-
-        # Asset stubs are link-islands: nothing relates to them, they relate to nothing.
-        node_map = {doc.page_slug: doc.title for doc in docs if doc.page_slug and not doc.asset_page}
-
-        related_edges = self._build_related_edges(wiki.edges, node_map)
-
-        # Load reference store once for citation link rewriting.
         ref_store: ReferenceStore | None = None
         if self._references_file is not None:
             ref_store = ReferenceStore(self._references_file)
-
-        citations_recorded = 0
-        for doc in docs:
-            folder = self._folder_for_doc(doc)
-            target_dir = output_dir / folder if folder else output_dir
-            target_dir.mkdir(parents=True, exist_ok=True)
-            filename = f"{page_stem(doc.page_slug)}.md"
-
-            # Rewrite in-text citation markers to reference links (shared).
-            body = doc.body
-            if ref_store is not None:
-                source_files = doc.frontmatter.get("source_files") or []
-                if source_files:
-                    body, recorded = self._rewrite_citations(body, source_files, ref_store)
-                    citations_recorded += recorded
-
-            related = [] if doc.asset_page else related_edges.get(doc.page_slug, [])
-            rendered = self._render_document(doc, body, related, wiki, slug_targets)
-            (target_dir / filename).write_text(rendered, encoding="utf-8")
-
-        if ref_store is not None and citations_recorded:
-            # One write for the whole pass: the markers are query and
-            # bibliography metadata, and a per-page save would rewrite the
-            # database once per page.
-            ref_store.save()
+        self._write_documents(docs, wiki, output_dir, ref_store=ref_store)
 
         # References page is always generated — an empty bibliography is
         # information too (signals reference extraction found nothing).
@@ -318,6 +313,62 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         self._write_index(docs, output_dir, wiki)
         self._write_log(output_dir, wiki)
         return output_dir / INDEX_FILE
+
+    def _write_documents(
+        self,
+        docs: list[Document],
+        wiki: CompiledWiki,
+        output_dir: Path,
+        *,
+        selected_slugs: set[str] | None = None,
+        write_missing: bool = False,
+        ref_store: ReferenceStore | None = None,
+    ) -> list[Path]:
+        """Render and write node pages; *selected_slugs* limits the pass."""
+        # slug/title -> bundle-relative path mapping for link rendering.
+        # Paths are relative (no leading slash) so links stay portable.
+        slug_targets: dict[str, str] = {}
+        for doc in docs:
+            folder = self._folder_for_doc(doc)
+            path = bundle_path(folder, doc.page_slug)
+            slug_targets[doc.page_slug] = path
+            slug_targets[doc.title] = path
+
+        # Asset stubs are link-islands: nothing relates to them, they relate to nothing.
+        node_map = {doc.page_slug: doc.title for doc in docs if doc.page_slug and not doc.asset_page}
+
+        related_edges = self._build_related_edges(wiki.edges, node_map)
+
+        citations_recorded = 0
+        written: list[Path] = []
+        for doc in docs:
+            folder = self._folder_for_doc(doc)
+            target_dir = output_dir / folder if folder else output_dir
+            filename = f"{page_stem(doc.page_slug)}.md"
+            target = target_dir / filename
+            if selected_slugs is not None and doc.page_slug not in selected_slugs and not (write_missing and not target.exists()):
+                continue
+            target_dir.mkdir(parents=True, exist_ok=True)
+
+            # Rewrite in-text citation markers to reference links (shared).
+            body = doc.body
+            if ref_store is not None:
+                source_files = doc.frontmatter.get("source_files") or []
+                if source_files:
+                    body, recorded = self._rewrite_citations(body, source_files, ref_store)
+                    citations_recorded += recorded
+
+            related = [] if doc.asset_page else related_edges.get(doc.page_slug, [])
+            rendered = self._render_document(doc, body, related, wiki, slug_targets)
+            target.write_text(rendered, encoding="utf-8")
+            written.append(target)
+
+        if ref_store is not None and citations_recorded:
+            # One write for the whole pass: the markers are query and
+            # bibliography metadata, and a per-page save would rewrite the
+            # database once per page.
+            ref_store.save()
+        return written
 
     # --- Format-specific hooks (overridden by subclasses) -----------------
 

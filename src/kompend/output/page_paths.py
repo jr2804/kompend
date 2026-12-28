@@ -29,6 +29,7 @@ __all__ = [
     "PageLayoutMixin",
     "bundle_path",
     "is_asset_stub",
+    "node_bundle_path",
     "page_stem",
 ]
 
@@ -71,6 +72,24 @@ class PageLayoutMixin:
         if doc.asset_page:
             return ASSET_FOLDER
         return cls._folder_for_kind(doc.node_type, doc.entity_subtype)
+
+
+def node_bundle_path(node: WikiNode) -> str:
+    """Bundle-relative markdown path the vault writer writes for *node*.
+
+    The single path mapping shared by writers and lint fix persistence: the
+    folder comes from the page kind and entity subtype, the filename stem from
+    the node id (asset stubs quarantine into assets/).
+    """
+    folder = (
+        ASSET_FOLDER
+        if is_asset_stub(node)
+        else PageLayoutMixin._folder_for_kind(
+            node.node_type,
+            str(node.metadata.get(MetadataField.ENTITY_TYPE) or ""),
+        )
+    )
+    return bundle_path(folder, node.id)
 
 
 def is_asset_stub(node: WikiNode) -> bool:

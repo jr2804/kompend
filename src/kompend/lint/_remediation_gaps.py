@@ -11,8 +11,10 @@ from pathlib import Path
 from kompend.agents.remediate import RemediationAgent
 from kompend.agents.types import RemediationDeps
 from kompend.compilation.two_phase import Extraction, ExtractionSet
+from kompend.core.config import DisplayConfig, OutputConfig
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
+from kompend.core.paths import VaultPaths
 from kompend.core.text.matching import best_match
 from kompend.core.text.slug import slugify
 from kompend.lint.base import LintResult, RemediationAction, RemediationStatus
@@ -20,7 +22,7 @@ from kompend.lint.details import LintField
 from kompend.lint.gap_broker import GapBroker, GapConcept, gap_concept
 from kompend.logging import get_logger
 from kompend.organize.categorize import load_all_extractions
-from kompend.output.markdown import MarkdownWriter
+from kompend.output import make_markdown_writer
 
 #: rapidfuzz-scale (0–100) acceptance threshold for gap-name → concept
 #: matching. Mirrors the legacy 0.85 fuzzy_threshold on the new scale.
@@ -37,6 +39,8 @@ def remediate_coverage_gaps(
     agent: RemediationAgent,
     output_dir: Path | None = None,
     dry_run: bool = False,
+    output: OutputConfig | None = None,
+    display: DisplayConfig | None = None,
 ) -> list[RemediationAction]:
     """Generate concept pages for coverage gaps using cached extractions.
 
@@ -109,9 +113,11 @@ def remediate_coverage_gaps(
     except Exception as exc:
         logger.warning("Remediation session failed: %s", exc)
 
+    written_ids: list[str] = []
     for page_result in deps.pages:
         concept_name = page_result.name
         page_id = slugify(concept_name)
+        written_ids.append(page_id)
         new_node = WikiNode(
             id=page_id,
             title=concept_name,
@@ -147,11 +153,16 @@ def remediate_coverage_gaps(
         )
 
     if output_dir is not None and deps.pages:
-        # The writer needs the vault root: without it a figure keeps its cache
-        # path (`portablize_images` cannot copy or relativize it), so this pass
-        # would undo the output writer's portability and leave pages linking
-        # into `.kompend/` - the markdown-only invariant.
-        MarkdownWriter(vault_mode=True, base_dir=base_dir).write(wiki, output_dir)
+        # Write only the generated pages, plus any missing page files, and
+        # refresh the index: the rest of the bundle (references.md, summaries,
+        # quality, log and untouched pages) stays byte-identical. The writer
+        # carries every resolved path through the shared construction point.
+        writer = make_markdown_writer(
+            VaultPaths(base_dir),
+            output=output or OutputConfig(),
+            display=display or DisplayConfig(),
+        )
+        writer.write_pages(wiki, output_dir, written_ids, write_missing=True, refresh_index=True)
 
     return actions
 

@@ -92,6 +92,11 @@ User-facing guide: `docs/concepts/open-knowledge-format.md`.
   instead of growing ``vault.py``.
 - ``output/page_paths.py`` owns page-path *layout* only; artifact **names**
   come from ``core/paths.py``. Never invent a filename here.
+- **One writer construction point.** Vault writers are built through
+  `vault_writer_options` / `make_vault_writer` / `make_markdown_writer` so the
+  resolved `references_file` and `assets_file` reach every site; an incremental
+  `write_pages` pass never clears or rewrites untouched surfaces
+  (`references.md`, index, summaries, quality, log).
 - ``DocumentRenderer`` is the single path for per-page Markdown rendering;
   all generated output is additionally piped through ``rumdl fmt``
   (``format_output``) after write — no hand-rolled flavor converters.

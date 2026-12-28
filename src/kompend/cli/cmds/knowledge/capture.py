@@ -39,7 +39,7 @@ from kompend.core.text.matching import SemanticMatcher
 from kompend.core.text.slug import slugify
 from kompend.core.utils.time import iso_local
 from kompend.logging import get_console, get_err_console, get_logger
-from kompend.output.markdown import MarkdownWriter
+from kompend.output import make_markdown_writer
 from kompend.output.models import Document
 from kompend.rag.embedding_pydantic import make_provider
 
@@ -272,7 +272,7 @@ def write_cmd(
     write_dir.mkdir(parents=True, exist_ok=True)
     output_file = write_dir / f"{slug}.md"
 
-    writer = MarkdownWriter(description_max_chars=cfg.kompend.display.description_max_chars)
+    writer = make_markdown_writer(vp, output=cfg.kompend.compile.output, display=cfg.kompend.display, vault_mode=False)
     doc = Document(title=page_title, body=body, frontmatter=fm, node_type=NodeType.PAGE)
     rendered = writer.renderer.render(doc)
     output_file.write_text(rendered, encoding="utf-8")

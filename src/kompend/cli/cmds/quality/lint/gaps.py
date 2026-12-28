@@ -170,6 +170,8 @@ def _run_remediation_for_gaps(vp: VaultPaths, cfg: ResolvedConfig, report: LintR
         output_dir=vp.output_dir,
         agent=agent,
         dry_run=False,
+        output=cfg.kompend.compile.output,
+        display=cfg.kompend.display,
     )
     applied = [a for a in actions if a.status == RemediationStatus.APPLIED]
     if applied:

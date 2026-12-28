@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from kompend.agents.remediate import RemediationAgent
+from kompend.core.config import DisplayConfig, OutputConfig
 from kompend.core.models import CompiledWiki
 from kompend.lint._remediation_gaps import remediate_coverage_gaps
 from kompend.lint.base import LintReport, LintResult, RemediationAction, RemediationStatus
@@ -35,6 +36,8 @@ def remediate(
     output_dir: Path | None = None,
     agent: RemediationAgent | None = None,
     dry_run: bool = False,
+    output: OutputConfig | None = None,
+    display: DisplayConfig | None = None,
 ) -> list[RemediationAction]:
     """Generate concept pages for coverage-gap findings in *report*.
 
@@ -51,6 +54,10 @@ def remediate(
             session over all gaps (:class:`RemediationAgent`). When ``None``,
             nothing is generated.
         dry_run: If ``True``, report what would be done without modifying.
+        output: Resolved output config for the bundle writer; defaults to
+            :class:`OutputConfig`.
+        display: Resolved display config for the bundle writer; defaults to
+            :class:`DisplayConfig`.
 
     Returns a list of :class:`RemediationAction`.
     """
@@ -66,6 +73,8 @@ def remediate(
         output_dir=output_dir,
         agent=agent,
         dry_run=dry_run,
+        output=output,
+        display=display,
     )
 
 

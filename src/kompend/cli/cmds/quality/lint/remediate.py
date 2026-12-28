@@ -78,6 +78,8 @@ def lint_remediate(
         output_dir=output_dir,
         agent=agent,
         dry_run=dry_run,
+        output=cfg.kompend.compile.output,
+        display=cfg.kompend.display,
     )
 
     # Persist changes unless dry-run
