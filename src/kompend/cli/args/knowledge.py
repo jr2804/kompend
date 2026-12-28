@@ -144,6 +144,21 @@ AttachmentListAll = Annotated[
     Parameter(name=("--all", "-a"), help="Include deleted entries.", negative=""),
 ]
 
+AttachmentLegacySlug = Annotated[
+    str,
+    Parameter(help="Legacy attachment directory slug to migrate."),
+]
+
+AttachmentLiveSlug = Annotated[
+    str,
+    Parameter(help="Target attachment directory slug."),
+]
+
+AttachmentForce = Annotated[
+    bool,
+    Parameter(name="--force", help="Merge into a live or existing target slug directory.", negative=""),
+]
+
 # ── `references` command surface ────────────────────────────────────────
 
 ReferencesListSource = Annotated[

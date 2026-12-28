@@ -20,6 +20,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from kompend.cli.app import app
+from kompend.core.cache.wiki import write_wiki_cache
 from kompend.core.models.attachments import Attachment, AttachmentManifest
 from kompend.core.models.wiki import CompiledWiki
 from kompend.core.paths import attachment_slugs_for_source
@@ -28,6 +32,9 @@ from kompend.lint.base import LintResult, LintRuleOutcome
 from kompend.lint.details import LintField
 from kompend.lint.runner import LintRunner
 from kompend.lint.structural import OrphanAttachmentsRule
+from tests.helpers.cli import CliRunner
+
+_cli_runner = CliRunner()
 
 
 class TestAttachmentSlugsForSource:
@@ -114,6 +121,30 @@ class TestDestructiveGate:
         report = runner.run(CompiledWiki(nodes=[], edges=[], toc=[]))
         assert not orphan.exists(), "file must be deleted with fix_destructive"
         assert any(r.fix_applied for r in report.results)
+
+
+def test_cli_fix_destructive_prints_directories_and_bytes_before_deleting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The destructive CLI run announces each directory and its bytes first."""
+    vault = tmp_path
+    slug = vault / "attachments" / "ghost-source"
+    slug.mkdir(parents=True)
+    (slug / "a.txt").write_bytes(b"1234")
+    (slug / "b.txt").write_bytes(b"123456")
+    (vault / "sources").mkdir()
+    (vault / ".kompend").mkdir(exist_ok=True)
+    (vault / ".kompend" / "config.toml").write_text("", encoding="utf-8")
+    _seed_compile_state(vault)
+    write_wiki_cache(CompiledWiki(nodes=[], edges=[], toc=[]), vault)
+    monkeypatch.chdir(vault)
+
+    result = _cli_runner.invoke(app, ["lint", "check", "--fix-destructive", "--rule", "orphan-attachments"])
+    assert result.exit_code == 0, result.output
+    assert "ghost-source" in result.output
+    assert "10 bytes" in result.output
+    assert not slug.exists()
 
 
 def _seed_compile_state(vault: Path) -> None:

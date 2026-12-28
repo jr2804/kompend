@@ -17,6 +17,7 @@ from kompend.core.models.wiki import CompiledWiki
 from kompend.core.pipeline.state import SourceState, TierState, TierStateStore
 from kompend.lint.base import LintResult, LintRuleOutcome, Severity
 from kompend.lint.details import LintField
+from kompend.lint.runner import LintRunner
 from kompend.lint.structural import OrphanAttachmentsRule
 
 
@@ -211,6 +212,46 @@ def test_fix_acts_on_the_directory_the_caller_names(tmp_path: Path) -> None:
     )
 
     assert not orphan_second.exists()
+
+
+def test_directory_finding_shape_is_golden(tmp_path: Path) -> None:
+    """One finding per dead-slug directory carries count, bytes and dead_since."""
+    vault = tmp_path
+    slug = vault / "attachments" / "ghost-source"
+    slug.mkdir(parents=True)
+    (slug / "a.txt").write_bytes(b"1234")
+    (slug / "b.txt").write_bytes(b"123456")
+    (vault / ".kompend").mkdir(exist_ok=True)
+    store = TierStateStore(vault / ".kompend" / "compile_state.json")
+    store.save(TierState(entries={"report": SourceState(stem="report", source_file="sources/report.pdf", content_hash="h")}))
+
+    results = OrphanAttachmentsRule().check(CompiledWiki(nodes=[], edges=[], toc=[]), sources_dir=str(vault / "sources"))
+    failures = [r for r in results if r.outcome == LintRuleOutcome.FAIL]
+    assert len(failures) == 1
+    details = failures[0].details
+    assert details.get(LintField.ATTACHMENT_DIR) == Path("attachments/ghost-source")
+    assert details.get(LintField.FILE_COUNT) == 2
+    assert details.get(LintField.BYTES) == 10
+    assert details.get(LintField.TOTAL_BYTES) == 10
+    assert details.get(LintField.DEAD_SINCE) is not None
+    assert details.get(LintField.FILES) == ["attachments/ghost-source/a.txt", "attachments/ghost-source/b.txt"]
+
+
+def test_directory_finding_costs_one_penalty(tmp_path: Path) -> None:
+    """A directory of many files is one FAIL, not one finding per file."""
+    vault = tmp_path
+    slug = vault / "attachments" / "ghost-source"
+    slug.mkdir(parents=True)
+    for index in range(5):
+        (slug / f"f{index}.txt").write_text("x", encoding="utf-8")
+    (vault / ".kompend").mkdir(exist_ok=True)
+    store = TierStateStore(vault / ".kompend" / "compile_state.json")
+    store.save(TierState(entries={"report": SourceState(stem="report", source_file="sources/report.pdf", content_hash="h")}))
+    runner = LintRunner(rules=["orphan-attachments"], sources_dir=str(vault / "sources"))
+    report = runner.run(CompiledWiki(nodes=[], edges=[], toc=[]))
+    failures = [r for r in report.results if r.outcome == LintRuleOutcome.FAIL]
+    assert len(failures) == 1
+    assert failures[0].details.get(LintField.FILE_COUNT) == 5
 
 
 def _seed_compile_state(vault: Path, stem: str) -> None:

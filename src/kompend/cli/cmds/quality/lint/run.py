@@ -38,6 +38,7 @@ from kompend.lint.flow import (
 from kompend.lint.history import LintLlmMeta, persist_history
 from kompend.lint.llm_rules import LLM_RULE_BY_NAME
 from kompend.lint.runner import LintRunner
+from kompend.lint.structural import orphan_attachment_dir_stats
 from kompend.logging import get_console, get_err_console
 from kompend.output.pages.log import log_stage
 
@@ -78,6 +79,15 @@ def lint_check(
     if wiki is None:
         get_err_console().print(f"No compiled wiki found in {vp.output_dir}. Run 'kompend compile' first.")
         raise SystemExit(1)
+
+    if fix and fix_destructive and (rule is None or "orphan-attachments" in rule):
+        stats = orphan_attachment_dir_stats(vp.base_dir, vp.sources_dir)
+        if stats:
+            total_bytes = sum(stat.size_bytes for stat in stats)
+            console = get_err_console() if json_output else get_console()
+            console.print(f"[yellow]--fix-destructive:[/yellow] deleting {len(stats)} orphan attachment directory(ies) ({total_bytes} bytes):")
+            for stat in stats:
+                console.print(f"  {stat.directory} — {stat.file_count} file(s), {stat.size_bytes} bytes")
 
     start = time.monotonic()
     runner = LintRunner(

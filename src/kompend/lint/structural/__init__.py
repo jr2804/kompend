@@ -17,7 +17,9 @@ from kompend.lint.base import BaseLintRule
 from kompend.lint.base import Severity as Severity
 from kompend.lint.structural.attachments import ATTACHMENT_RULES
 from kompend.lint.structural.attachments import OrphanAttachmentsRule as OrphanAttachmentsRule
+from kompend.lint.structural.attachments import OrphanDirStats as OrphanDirStats
 from kompend.lint.structural.attachments import UnreferencedAttachmentsRule as UnreferencedAttachmentsRule
+from kompend.lint.structural.attachments import orphan_attachment_dir_stats as orphan_attachment_dir_stats
 from kompend.lint.structural.attachments import orphan_attachment_dirs as orphan_attachment_dirs
 from kompend.lint.structural.attachments import unreferenced_attachment_files as unreferenced_attachment_files
 from kompend.lint.structural.images import IMAGE_RULES
@@ -52,6 +54,7 @@ __all__ = [
     "KompendReferenceRule",
     "MissingFrontmatterRule",
     "OrphanAttachmentsRule",
+    "OrphanDirStats",
     "OrphanPageRule",
     "RumdlFinding",
     "RumdlRule",
@@ -59,6 +62,7 @@ __all__ = [
     "SourceNotFoundRule",
     "StalePageRule",
     "UnreferencedAttachmentsRule",
+    "orphan_attachment_dir_stats",
     "orphan_attachment_dirs",
     "unreferenced_attachment_files",
 ]

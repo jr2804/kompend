@@ -1804,7 +1804,8 @@ class TestOrphanAttachmentsRule:
         results = rule.check(_make_wiki([]), sources_dir=sources_dir)
         failures = [r for r in results if r.outcome == LintRuleOutcome.FAIL]
         assert len(failures) == 1
-        assert "ghost-source/x.txt" in failures[0].message
+        assert "attachments/ghost-source" in failures[0].message
+        assert failures[0].details.get(LintField.FILES) == ["attachments/ghost-source/x.txt"]
 
     def test_live_slug_passes(self, tmp_path: Any) -> None:
         base, sources_dir = self._vault(tmp_path)

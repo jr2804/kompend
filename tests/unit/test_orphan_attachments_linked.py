@@ -59,8 +59,8 @@ def test_an_unlinked_legacy_file_is_still_an_orphan(tmp_path: Path) -> None:
     rule = OrphanAttachmentsRule()
     results = rule.check(_wiki(), sources_dir=str(vault / "sources"))
     fails = [r for r in results if r.outcome == LintRuleOutcome.FAIL]
-    attachment_files = [r.details.get(LintField.ATTACHMENT_FILE) for r in fails]
-    named = [attachment_file.as_posix() for attachment_file in attachment_files if attachment_file is not None]
+    assert [r.details.get(LintField.ATTACHMENT_DIR) for r in fails] == [Path(f"attachments/{_DEAD_SLUG}")]
+    named = [str(item) for r in fails for item in r.details.get(LintField.FILES, [])]
     assert named == [dead.relative_to(vault).as_posix()]
 
     rule.fix(_wiki(), results, sources_dir=str(vault / "sources"))

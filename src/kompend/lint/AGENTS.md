@@ -142,6 +142,15 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
   used to disagree, and ``orphan-attachments`` deleted the figures of a
   captured note while ``unreferenced-attachments`` kept them. A protected slug
   is neither an orphan nor prunable, and it is not adopted.
+- **An orphan finding is one dead-slug directory, not one file.** The
+  directory finding carries `attachment_dir`, `file_count`, `bytes` (this
+  directory), `total_bytes` (all orphan directories), `dead_since` and
+  `files` (per-file detail for verbose consumers), and costs one score penalty;
+  fix deletes only its listed files. `kompend lint check --fix-destructive`
+  prints each directory and its bytes before the runner deletes it, and
+  `kompend attachments migrate <legacy> <live>` merges/renames the directory
+  and rewrites bundle references, node metadata and manifest rows (refusing a
+  live/existing target without `--force`).
 - **The attachment rules delete files.** ``orphan-attachments`` and
   ``unreferenced-attachments`` are ``destructive`` and run only behind the
   runner's ``fix_destructive`` opt-in. Their ``fix()`` takes the ``sources_dir``

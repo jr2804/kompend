@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Final, cast
@@ -60,6 +61,17 @@ class _CacheMatch(StrEnum):
     NOT_A_COPY = "not-a-copy"
     #: The comparison itself failed; nothing is known about the file.
     UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class OrphanDirStats:
+    """One dead-slug attachment directory with its reclaimable bytes."""
+
+    directory: str
+    files: tuple[str, ...]
+    file_count: int
+    size_bytes: int
+    dead_since: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,17 +293,27 @@ class OrphanAttachmentsRule(BaseLintRule):
         )
 
         if orphans:
-            for rel in orphans:
+            stats = _group_orphan_dirs(base_dir, orphans)
+            total_bytes = sum(stat.size_bytes for stat in stats)
+            for stat in stats:
                 results.append(
                     LintResult(
                         rule=self.name,
                         outcome=LintRuleOutcome.FAIL,
                         severity=Severity.WARNING,
                         message=(
-                            f"Orphaned attachment '{rel}' — slug matches no source in sources/ "
-                            "(re-add the source, move the file under the correct slug, or delete it)"
+                            f"Orphaned attachment directory '{stat.directory}' — {stat.file_count} file(s), "
+                            f"{stat.size_bytes} bytes; slug matches no source in sources/ "
+                            "(re-add the source, migrate it, or delete it with --fix-destructive)"
                         ),
-                        details={LintField.ATTACHMENT_FILE: Path(rel)},
+                        details={
+                            LintField.ATTACHMENT_DIR: Path(stat.directory),
+                            LintField.FILE_COUNT: stat.file_count,
+                            LintField.BYTES: stat.size_bytes,
+                            LintField.TOTAL_BYTES: total_bytes,
+                            LintField.DEAD_SINCE: stat.dead_since,
+                            LintField.FILES: list(stat.files),
+                        },
                     )
                 )
             if linked:
@@ -353,30 +375,49 @@ class OrphanAttachmentsRule(BaseLintRule):
             if r.outcome != LintRuleOutcome.FAIL:
                 updated.append(r)
                 continue
-            rel_file = r.details.get(LintField.ATTACHMENT_FILE)
-            if rel_file is None:
-                updated.append(r)
-                continue
-            abs_path = base_dir / rel_file
-            rel_posix = rel_file.as_posix()
-            try:
-                if abs_path.is_file():
-                    abs_path.unlink()
-                manifest.remove(rel_posix)
+            rel_dir = r.details.get(LintField.ATTACHMENT_DIR)
+            if rel_dir is not None:
+                listed = r.details.get(LintField.FILES)
+                if listed:
+                    rel_files = [str(item) for item in listed]
+                else:
+                    abs_dir = base_dir / rel_dir
+                    rel_files = [p.relative_to(base_dir).as_posix() for p in sorted(abs_dir.rglob("*")) if p.is_file()] if abs_dir.is_dir() else []
+            else:
+                rel_file = r.details.get(LintField.ATTACHMENT_FILE)
+                if rel_file is None:
+                    updated.append(r)
+                    continue
+                rel_files = [rel_file.as_posix()]
+            errors: list[str] = []
+            deleted: list[str] = []
+            for rel_posix in rel_files:
+                abs_path = base_dir / rel_posix
+                try:
+                    if abs_path.is_file():
+                        abs_path.unlink()
+                    manifest.remove(rel_posix)
+                    deleted.append(rel_posix)
+                except OSError as exc:
+                    logger.warning("Could not delete orphan attachment %s: %s", abs_path, exc)
+                    errors.append(f"{rel_posix}: {exc}")
+            if errors:
+                r.message = f"Could not delete orphan attachment '{rel_dir.as_posix() if rel_dir is not None else rel_files[0]}': {'; '.join(errors)}"
+                r.details = cast("LintDetails", {**r.details, LintField.ERROR: "; ".join(errors)})
+            else:
                 r.fix_applied = True
-                r.message = f"Deleted orphan attachment '{rel_posix}' (was unrecoverable)"
-                logger.info("%s: deleted orphan attachment: %s", self.name, rel_posix)
-            except OSError as exc:
-                logger.warning("Could not delete orphan attachment %s: %s", abs_path, exc)
-                r.message = f"Could not delete orphan attachment '{rel_posix}': {exc}"
-                r.details = cast("LintDetails", {**r.details, LintField.ERROR: str(exc)})
+                if rel_dir is not None:
+                    directory = rel_dir.as_posix()
+                    r.message = f"Deleted orphan attachment directory '{directory}' ({len(deleted)} file(s))"
+                    logger.info("%s: deleted orphan attachment directory: %s (%d file(s))", self.name, directory, len(deleted))
+                else:
+                    rel_posix = rel_files[0]
+                    r.message = f"Deleted orphan attachment '{rel_posix}' (was unrecoverable)"
+                    logger.info("%s: deleted orphan attachment: %s", self.name, rel_posix)
             updated.append(r)
 
-        # Clean up empty slug directories.
         if vp.attachments_dir.is_dir():
-            for slug_dir in sorted(vp.attachments_dir.iterdir()):
-                if slug_dir.is_dir() and not any(slug_dir.iterdir()):
-                    _remove_empty_dir(slug_dir)
+            _prune_empty_dirs(vp.attachments_dir)
         return updated
 
 
@@ -428,6 +469,21 @@ def unreferenced_attachment_files(base_dir: Path) -> list[str]:
     return stale
 
 
+def orphan_attachment_dir_stats(base_dir: Path, sources_dir: Path) -> list[OrphanDirStats]:
+    """Dead-slug attachment directories with file counts and reclaimable bytes.
+
+    A directory is listed only when every file in it is an orphan no page links
+    to; files kept by a page link are excluded, matching the rule's fix action.
+    An unreadable page leaves the answer unknown, so no directory is listed.
+    """
+    orphans = orphan_attachment_dirs(base_dir, sources_dir)
+    pages = _scan_pages(base_dir)
+    if pages.unreadable:
+        return []
+    referenced = set(pages.referenced)
+    return _group_orphan_dirs(base_dir, [rel for rel in orphans if rel not in referenced])
+
+
 def orphan_attachment_dirs(base_dir: Path, sources_dir: Path) -> list[str]:
     """Attachment files whose directory slug matches no live source.
 
@@ -456,6 +512,39 @@ def orphan_attachment_dirs(base_dir: Path, sources_dir: Path) -> list[str]:
             if f.is_file():
                 orphans.append(f.relative_to(base_dir).as_posix())
     return orphans
+
+
+def _group_orphan_dirs(base_dir: Path, orphans: list[str]) -> list[OrphanDirStats]:
+    """Group vault-relative orphan files by their top-level slug directory."""
+    groups: dict[str, list[str]] = {}
+    for rel in orphans:
+        parts = PurePosixPath(rel).parts
+        directory = f"{parts[0]}/{parts[1]}" if len(parts) >= 2 else rel
+        groups.setdefault(directory, []).append(rel)
+    stats: list[OrphanDirStats] = []
+    for directory in sorted(groups):
+        files = tuple(sorted(groups[directory]))
+        sizes: list[int] = []
+        mtimes: list[float] = []
+        for rel in files:
+            try:
+                info = (base_dir / rel).stat()
+            except OSError as exc:
+                logger.warning("Cannot stat orphan attachment %s: %s", rel, exc)
+                continue
+            sizes.append(info.st_size)
+            mtimes.append(info.st_mtime)
+        dead_since = datetime.fromtimestamp(max(mtimes), UTC).isoformat(timespec="seconds") if mtimes else None
+        stats.append(
+            OrphanDirStats(
+                directory=directory,
+                files=files,
+                file_count=len(files),
+                size_bytes=sum(sizes),
+                dead_since=dead_since,
+            )
+        )
+    return stats
 
 
 def _live_attachment_slugs(base_dir: Path) -> set[str]:

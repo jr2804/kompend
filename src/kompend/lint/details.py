@@ -34,10 +34,16 @@ class LintField(StrEnum):
     :class:`LintDetails` to the same keys, so the two cannot drift.
     """
 
-    # attachments.py — the attachment file a finding is about (vault-relative),
-    # the pages the scan could not read, the files it kept because a page links
-    # them, and the error a failed fix records on the finding.
+    # attachments.py - the attachment file/directory a finding is about
+    # (vault-relative), the files it kept because a page links them, the
+    # reclaimable directory shape, and the error a failed fix records.
     ATTACHMENT_FILE = "attachment_file"
+    ATTACHMENT_DIR = "attachment_dir"
+    FILE_COUNT = "file_count"
+    BYTES = "bytes"
+    TOTAL_BYTES = "total_bytes"
+    DEAD_SINCE = "dead_since"
+    FILES = "files"
     # sources.py — the source file a page claims but the vault does not have.
     # This key names the finding's payload, not ``WikiNode.metadata``: the same
     # words name two different contracts, and this enum owns the payload one.
@@ -123,7 +129,7 @@ class NearDuplicateReferenceDetail(TypedDict, total=False):
 #: memory and a relative POSIX string in the store; :data:`LintDetails` declares
 #: the ``Path``, and ``tests/unit/test_lint_details.py`` pins this set to those
 #: annotations so a new path key cannot be added as a bare string.
-_PATH_KEYS: Final[frozenset[str]] = frozenset({LintField.ATTACHMENT_FILE, LintField.MARKDOWN_FILE, LintField.SOURCE_FILE})
+_PATH_KEYS: Final[frozenset[str]] = frozenset({LintField.ATTACHMENT_FILE, LintField.ATTACHMENT_DIR, LintField.MARKDOWN_FILE, LintField.SOURCE_FILE})
 
 
 class LintDetails(TypedDict, total=False):
@@ -137,6 +143,12 @@ class LintDetails(TypedDict, total=False):
 
     # attachments.py
     attachment_file: Path
+    attachment_dir: Path
+    file_count: int
+    bytes: int
+    total_bytes: int
+    dead_since: str | None
+    files: list[str]
     unreadable_pages: list[str]
     kept_linked: int
     error: str

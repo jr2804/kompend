@@ -8,6 +8,7 @@ Sub-commands
 * ``kompend attachments list``   — list registered attachments.
 * ``kompend attachments verify`` — read-only check (orphan dirs, missing files); no compile needed.
 * ``kompend attachments adopt``  — register orphaned files on disk (compile-hook adoption).
+* ``kompend attachments migrate`` — merge/rename a legacy slug directory and rewrite its references.
 
 ``att`` is a registered alias for ``attachments`` (e.g. ``kompend att add``).
 Cyclopts requires a sub-app's name to equal the command it is registered
@@ -26,9 +27,12 @@ from kompend.cli.args import (
     AttachmentAll,
     AttachmentEmbed,
     AttachmentFile,
+    AttachmentForce,
     AttachmentIngestible,
+    AttachmentLegacySlug,
     AttachmentListAll,
     AttachmentListSource,
+    AttachmentLiveSlug,
     AttachmentPath,
     AttachmentPathOptional,
     AttachmentSource,
@@ -46,6 +50,7 @@ from kompend.core.models.attachments import (
     compute_content_digest,
 )
 from kompend.core.paths import attachment_slug
+from kompend.core.pipeline.attachment_migrate import migrate_attachment_slug
 from kompend.lint.structural import orphan_attachment_dirs
 from kompend.logging import get_console
 
@@ -62,6 +67,7 @@ def build_attachments_app(name: str) -> App:
     group.command(list_attachments, name="list")
     group.command(verify_attachments, name="verify")
     group.command(adopt_attachments, name="adopt")
+    group.command(migrate_attachments, name="migrate")
     return group
 
 
@@ -300,6 +306,31 @@ def adopt_attachments() -> None:
     for att in adopted:
         flag = " [ingestible]" if att.ingestible else ""
         console.print(f"  {att.path}{flag}")
+
+
+def migrate_attachments(
+    legacy_slug: AttachmentLegacySlug,
+    live_slug: AttachmentLiveSlug,
+    *,
+    force: AttachmentForce = False,
+) -> None:
+    """Merge or rename a legacy attachment slug directory and rewrite its links.
+
+    Rewrites bundle references, cached node metadata and manifest rows. Refuses
+    a live or existing target slug unless --force is passed.
+    """
+    vp = vault_paths_from_ctx()
+    console = get_console()
+    try:
+        result = migrate_attachment_slug(vp.base_dir, legacy_slug, live_slug, force=force)
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise SystemExit(1) from exc
+    console.print(f"[green]Migrated attachments/{result.legacy_slug} -> attachments/{result.live_slug}:[/green]")
+    console.print(f"  {len(result.moved_files)} file(s), {result.bytes_moved} bytes moved; {result.duplicate_files} duplicate(s) removed")
+    console.print(
+        f"  rewrote {result.rewritten_bundle_files} bundle file(s), {result.rewritten_nodes} cached node(s), {result.rewritten_manifest_rows} manifest row(s)"
+    )
 
 
 def _set_ingestible(attachment_file: str | None, all_attachments: bool, *, ingestible: bool) -> None:
