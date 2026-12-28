@@ -215,7 +215,8 @@ def _orphan_finding(message: str = _ORPHAN_MSG, *, page_id: str = "") -> LintRes
 
 def test_full_flow_progress_renders_once_per_transition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """knox-6ut8: every bar update is paired with exactly one refresh and the
-    renders follow the step transitions - a long step cannot emit timer frames."""
+    renders follow the step transitions - a long step cannot emit timer frames.
+    """
     _seed_wiki(tmp_path)
     monkeypatch.setattr("kompend.lint.flow._make_lint_agent", lambda cfg: (None, None))
     monkeypatch.setattr(
@@ -266,7 +267,8 @@ def _cfg_stub() -> Any:
 
 def test_quiet_post_compile_lint_output_is_bounded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """knox-6ut8: a QUIET run states the verdict once - M findings do not
-    produce M lines; the summary and the report pointer stay."""
+    produce M lines; the summary and the report pointer stay.
+    """
     wiki = CompiledWiki(
         nodes=[
             WikiNode(
@@ -285,5 +287,6 @@ def test_quiet_post_compile_lint_output_is_bounded(tmp_path: Path, capsys: pytes
     lines = [line for line in out.splitlines() if line.strip()]
     assert "Lint:" in out
     match = re.search(r"(\d+) fail", out)
-    assert match is not None and int(match.group(1)) >= 5
+    assert match is not None
+    assert int(match.group(1)) >= 5
     assert 0 < len(lines) < 20

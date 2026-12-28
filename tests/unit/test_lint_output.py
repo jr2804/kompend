@@ -164,7 +164,8 @@ class TestLintLogArtefact:
 
     def test_payload_json_is_one_line(self, tmp_path: Path) -> None:
         """knox-6ut8: the report lives in lint_runs; the log's JSON copy is
-        compact - an indented copy doubles the file size for no consumer."""
+        compact - an indented copy doubles the file size for no consumer.
+        """
         entry = self._entry(_report(_fail("rumdl", "MD024", "log.md")))
 
         paths = write_lint_log(entry, tmp_path)

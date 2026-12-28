@@ -1898,7 +1898,9 @@ def _log_merge_pass_summary(
     merged_pairs = absorbed + sum(outcome.merged_pairs for outcome in outcomes if outcome.outcome in ("partial", "merged_pairwise"))
     budget_text = f"{merged_pairs} of {budget:.0f}" if budget != math.inf else str(merged_pairs)
     logger.warning(
-        "Concept merge pool budget exhausted: %s pair slots merged; %d cluster(s) refused in full (%d concepts, %d sources stay separate), %d cluster(s) partially merged - pool %d concepts in %d clusters, largest: %s",
+        "Concept merge pool budget exhausted: %s pair slots merged; "
+        "%d cluster(s) refused in full (%d concepts, %d sources stay separate), "
+        "%d cluster(s) partially merged - pool %d concepts in %d clusters, largest: %s",
         budget_text,
         len(refused),
         sum(outcome.size for outcome in refused),

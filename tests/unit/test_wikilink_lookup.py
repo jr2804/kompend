@@ -100,7 +100,8 @@ class TestBrokenWikilinksSeverity:
 def test_warn_band_is_the_shared_write_time_acceptance_band() -> None:
     """Lint's short-form-alias WARNING band IS the shared acceptance band:
     a target the write-time resolver accepts is never re-flagged as a broken
-    wikilink, while lint's detection floor stays lint's own severity policy."""
+    wikilink, while lint's detection floor stays lint's own severity policy.
+    """
     assert _WIKILINK_ALIAS_WARN_THRESHOLD == WIKILINK_ALIAS_ACCEPTANCE
 
 

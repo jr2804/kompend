@@ -412,7 +412,8 @@ class TestRefusalLogging:
 
     def test_refusals_summarize_once_per_pass(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         """knox-dbg7: N refused clusters produce ONE warning - the histogram
-        appears once, not once per cluster."""
+        appears once, not once per cluster.
+        """
         vectors = {
             "A0": [1.0, 0.0],
             "A1": [0.99, 0.01],
@@ -447,7 +448,8 @@ class TestRefusalLogging:
 
     def test_per_cluster_detail_goes_to_debug(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         """knox-dbg7: the refused clusters keep their per-cluster lines - at
-        DEBUG, where they cannot drown the WARNING summary."""
+        DEBUG, where they cannot drown the WARNING summary.
+        """
         vectors = {
             "A0": [1.0, 0.0],
             "A1": [0.99, 0.01],
@@ -481,7 +483,8 @@ class TestRefusalLogging:
 
     def test_the_sweep_path_stays_silent(self, caplog: pytest.LogCaptureFixture) -> None:
         """knox-dbg7: log=False computes the same plan without a single
-        record; log=True still reports one summary."""
+        record; log=True still reports one summary.
+        """
         concepts = [_concept(name, f"s{i}") for i, name in enumerate(("A", "B", "C", "D", "E"))]
         groups = {0: [0, 1, 2], 1: [3, 4]}
 
