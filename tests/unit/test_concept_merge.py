@@ -27,7 +27,14 @@ from typing import Any
 
 import pytest
 
-from kompend.compilation.flows.assembly import ConceptMergeSettings, MergeStrategy, diagnose_concept_merge, merge_concepts_for_budget, merge_similar_concepts
+from kompend.compilation.flows.assembly import (
+    ConceptMergeSettings,
+    MergeStrategy,
+    _plan_merge_groups,
+    diagnose_concept_merge,
+    merge_concepts_for_budget,
+    merge_similar_concepts,
+)
 from kompend.core.cache.store import CacheStore
 from kompend.core.config import BudgetConfig, ConceptMergeProfile, DecisionConfig
 from kompend.llm.decision import ConceptMergeOutcome, DecisionState
@@ -402,6 +409,91 @@ class TestRefusalLogging:
             f"the refusal must carry the cluster-size distribution: {refusals}"
         )
         assert any("pool 9 concepts in 3 clusters" in message for message in refusals)
+
+    def test_refusals_summarize_once_per_pass(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """knox-dbg7: N refused clusters produce ONE warning - the histogram
+        appears once, not once per cluster."""
+        vectors = {
+            "A0": [1.0, 0.0],
+            "A1": [0.99, 0.01],
+            "A2": [0.98, 0.02],
+            "A3": [0.97, 0.03],
+            "B0": [0.0, 1.0],
+            "B1": [0.01, 0.99],
+            "B2": [0.02, 0.98],
+            "C0": [-1.0, 0.0],
+            "C1": [-0.99, 0.01],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s{index}") for index, name in enumerate(vectors)]
+
+        with caplog.at_level(logging.WARNING):
+            merge_similar_concepts(
+                concepts,
+                "fake/model",
+                threshold=0.9,
+                string_threshold=0.7,
+                jaccard_min_token_len=1,
+                max_reduction=0.25,
+            )
+
+        summaries = [r.message for r in caplog.records if r.levelno == logging.WARNING and "pool budget exhausted" in r.message]
+        assert len(summaries) == 1, f"one summary per pass: {summaries}"
+        assert summaries[0].count("largest:") == 1
+        assert "2 cluster(s) refused in full" in summaries[0]
+
+    def test_per_cluster_detail_goes_to_debug(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """knox-dbg7: the refused clusters keep their per-cluster lines - at
+        DEBUG, where they cannot drown the WARNING summary."""
+        vectors = {
+            "A0": [1.0, 0.0],
+            "A1": [0.99, 0.01],
+            "A2": [0.98, 0.02],
+            "A3": [0.97, 0.03],
+            "B0": [0.0, 1.0],
+            "B1": [0.01, 0.99],
+            "B2": [0.02, 0.98],
+            "C0": [-1.0, 0.0],
+            "C1": [-0.99, 0.01],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s{index}") for index, name in enumerate(vectors)]
+
+        with caplog.at_level(logging.DEBUG):
+            merge_similar_concepts(
+                concepts,
+                "fake/model",
+                threshold=0.9,
+                string_threshold=0.7,
+                jaccard_min_token_len=1,
+                max_reduction=0.25,
+            )
+
+        details = [r.message for r in caplog.records if r.levelno == logging.DEBUG and "Concept merge detail" in r.message]
+        assert len(details) == 2, details
+        assert all("guard:" in detail for detail in details)
+
+    def test_the_sweep_path_stays_silent(self, caplog: pytest.LogCaptureFixture) -> None:
+        """knox-dbg7: log=False computes the same plan without a single
+        record; log=True still reports one summary."""
+        concepts = [_concept(name, f"s{i}") for i, name in enumerate(("A", "B", "C", "D", "E"))]
+        groups = {0: [0, 1, 2], 1: [3, 4]}
+
+        with caplog.at_level(logging.DEBUG):
+            _plan_merge_groups(concepts, groups, max_reduction=0.2, log=False)
+        assert caplog.records == []
+
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            _plan_merge_groups(concepts, groups, max_reduction=0.2, log=True)
+        summaries = [r.message for r in caplog.records if "pool budget exhausted" in r.message]
+        assert len(summaries) == 1
 
 
 class TestStringFallback:

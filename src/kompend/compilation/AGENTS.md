@@ -36,6 +36,10 @@ merging and targeted refinement behind an improvement gate (`kompend refine`).
 
 ## Rules
 
+- **Concept merge refusals are one summary per pass** (`flows/assembly.py`):
+  the WARNING states the pool budget and the cluster shape once, per-cluster
+  detail goes to DEBUG, and threshold sweeps (`log=False`) stay silent
+  (knox-dbg7).
 - Import from the package root: `from kompend.compilation import TargetedRefiner`,
   `from kompend.compilation.refinement_probe import RefinementProbeLoop`.
 - `two_phase/` is the package; `TwoPhaseCompiler` is the entry point. Import
