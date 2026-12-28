@@ -1582,8 +1582,9 @@ def _plan_merge_groups(
 
     A cluster that breaks *max_sources* or *max_reduction* is merged pairwise
     (:func:`_top_k_merge`) up to its share of the pool's budget; a cluster the
-    budget cannot cover stays separate and is logged. With *log=False*
-    (threshold sweeps) the same plan is computed silently.
+    budget cannot cover stays separate; refusals are reported as one summary
+    per pass. With *log=False* (threshold sweeps) the same plan is computed
+    silently.
     """
     total = len(concepts)
     budget = max_reduction * total if max_reduction < 1.0 else math.inf
@@ -1628,21 +1629,6 @@ def _plan_merge_groups(
         )
         plan[key] = parts
         merged_pairs = sum(len(part) - 1 for part in parts)
-        if log and merged_pairs:
-            logger.info(
-                "Concept merge limited: %d of %d pairs merged in a cluster of %d concepts",
-                merged_pairs,
-                len(members) - 1,
-                len(members),
-            )
-        if log and merged_pairs < len(members) - 1:
-            _log_refusal(
-                clusters,
-                members,
-                concepts,
-                total,
-                f"{merged_pairs} of {len(members) - 1} pairs merged, the rest stay separate",
-            )
         guard = _guard_reason(members, concepts, budget, max_sources)
         if merged_pairs == len(members) - 1:
             outcome = "merged_pairwise"
@@ -1669,8 +1655,6 @@ def _plan_merge_groups(
             # merge happens anyway, which is the failure the guard exists to
             # prevent.
             plan[key] = [[member] for member in members]
-            if log:
-                _log_refusal(clusters, members, concepts, total, "keeping them separate")
             outcome_by_key[key] = ConceptClusterOutcome(
                 names=_member_names(concepts, members),
                 size=len(members),
@@ -1704,6 +1688,8 @@ def _plan_merge_groups(
             else:
                 result.append(_merged_concept(concepts, part))
     outcomes = [outcome_by_key[key] for key, _members in entries if key in outcome_by_key]
+    if log:
+        _log_merge_pass_summary(outcomes, absorbed, budget, total, clusters, concepts)
     return result, outcomes
 
 
@@ -1890,28 +1876,52 @@ def _merged_concept(concepts: list[dict[str, Any]], members: list[int]) -> dict[
     return merged
 
 
-def _log_refusal(
-    clusters: list[list[int]],
-    members: list[int],
-    concepts: list[dict[str, Any]],
+def _log_merge_pass_summary(
+    outcomes: list[ConceptClusterOutcome],
+    absorbed: int,
+    budget: float,
     pool_size: int,
-    outcome: str,
+    clusters: list[list[int]],
+    concepts: list[dict[str, Any]],
 ) -> None:
-    """Log a refused merge, what was done instead, and the shape around it.
+    """One summary per merge pass - refusals are pool-level events, not spam.
 
-    The cluster sizes are the shape of the redundancy: a refusal that names
-    only the refused cluster leaves the next run without the picture of what
-    the merge wanted to do.
+    The WARNING states the pool budget and the shape of the redundancy once;
+    per-cluster detail goes to DEBUG. The cluster sizes are the shape of the
+    redundancy: a refusal that names only the refused cluster leaves the next
+    run without the picture of what the merge wanted to do.
     """
+    refused = [outcome for outcome in outcomes if outcome.outcome == "refused"]
+    partial = [outcome for outcome in outcomes if outcome.outcome == "partial"]
+    if not refused and not partial:
+        return
+    merged_pairs = absorbed + sum(outcome.merged_pairs for outcome in outcomes if outcome.outcome in ("partial", "merged_pairwise"))
+    budget_text = f"{merged_pairs} of {budget:.0f}" if budget != math.inf else str(merged_pairs)
     logger.warning(
-        "Concept merge refused: merging %d concepts holding %d sources would exceed the budget; %s — pool %d concepts in %d clusters, largest: %s",
-        len(members),
-        len(_group_sources(concepts, members)),
-        outcome,
+        "Concept merge pool budget exhausted: %s pair slots merged; "
+        "%d cluster(s) refused in full (%d concepts, %d sources stay separate), "
+        "%d cluster(s) partially merged - pool %d concepts in %d clusters, largest: %s",
+        budget_text,
+        len(refused),
+        sum(outcome.size for outcome in refused),
+        sum(outcome.sources for outcome in refused),
+        len(partial),
         pool_size,
         len(clusters),
         _cluster_distribution(clusters, concepts, pool_size),
     )
+    for outcome in outcomes:
+        if outcome.outcome in ("refused", "partial"):
+            logger.debug(
+                "Concept merge detail: %s - %s (%d concepts, %d sources, %d/%d pairs merged, guard: %s)",
+                ", ".join(outcome.names),
+                outcome.outcome,
+                outcome.size,
+                outcome.sources,
+                outcome.merged_pairs,
+                outcome.total_pairs,
+                outcome.guard or "none",
+            )
 
 
 def _cluster_distribution(clusters: list[list[int]], concepts: list[dict[str, Any]], pool_size: int) -> str:

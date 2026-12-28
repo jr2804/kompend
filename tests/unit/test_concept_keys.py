@@ -43,6 +43,26 @@ class TestParentheticalAcronymAlias:
 
 
 @pytest.mark.parametrize(
+    ("score", "expected"),
+    [
+        (89.0, "mos-lqo"),
+        (85.0, "mos-lqo"),
+        (80.0, "mos-lqo"),
+        (70.0, "mos-lqo"),
+        (60.0, "mos-lqo"),
+        (50.0, None),
+        (45.0, None),
+    ],
+)
+def test_nearest_alias_acceptance_table(score: float, expected: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resolver accepts at the shared band exactly: at or above it the
+    candidate resolves, below it the target stays unresolved.
+    """
+    monkeypatch.setattr("kompend.core.text.matching.similarity", lambda _a, _b: score)
+    assert nearest_alias("MOS-LQO expansion words", {"mos-lqo": "mos-lqo"}) == expected
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "Data",

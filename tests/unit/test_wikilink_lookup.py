@@ -17,7 +17,9 @@ from __future__ import annotations
 from kompend.compilation.concept_keys import normalize_concept_key
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
+from kompend.core.text.matching import WIKILINK_ALIAS_ACCEPTANCE
 from kompend.lint.structural import BrokenWikilinksRule, Severity, _node_lookup_index
+from kompend.lint.structural.links import _WIKILINK_ALIAS_WARN_THRESHOLD
 
 
 class TestNodeLookupIndex:
@@ -93,6 +95,14 @@ class TestBrokenWikilinksSeverity:
         results = rule.check(wiki)
         # Exact match resolves cleanly (POLQA appears in alias_index).
         assert all(r.outcome.value != "fail" for r in results)
+
+
+def test_warn_band_is_the_shared_write_time_acceptance_band() -> None:
+    """Lint's short-form-alias WARNING band IS the shared acceptance band:
+    a target the write-time resolver accepts is never re-flagged as a broken
+    wikilink, while lint's detection floor stays lint's own severity policy.
+    """
+    assert _WIKILINK_ALIAS_WARN_THRESHOLD == WIKILINK_ALIAS_ACCEPTANCE
 
 
 def _wiki(*nodes: WikiNode) -> CompiledWiki:

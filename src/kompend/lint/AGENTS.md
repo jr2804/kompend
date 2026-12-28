@@ -71,11 +71,21 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
   `_rich_report` scores over `unique` and records `raw_findings` in the
   payload and the log header, so the raw count survives without inflating
   the score.
+- **Lint verifies; the write-time gate fixes.** The vault writer resolves
+  wikilinks (learned alias map first, then the shared acceptance band
+  `core.text.matching.WIKILINK_ALIAS_ACCEPTANCE` - lint's short-form-alias
+  WARNING band IS that band) and normalizes markdown before the write
+  (knox-qfg2), so a freshly compiled bundle carries no resolvable broken
+  wikilinks and no MD009/MD012/MD022/MD047 findings. `broken-wikilinks`
+  fires for targets the writer could not resolve; the detection floor (25)
+  stays lint's own severity policy.
 - **The terminal shows a bounded report; the file shows everything.** A
   lint run over a big vault yields hundreds of findings, so the console prints
   the verdict plus (at most) one line per failing rule and points at
   ``.kompend/lint-log/<stamp>.md``. Never print `report_to_text` from a
   pipeline path: it is for `--verbose-lint` and `kompend lint show`.
+  The progress bar renders on step/rule transitions only (`auto_refresh=False`
+  + `flow._tick`) - never on a timer (knox-6ut8).
 - **Remediation writes pages, rules write JSON.** The remediation step uses
   `RemediationAgent` (free-text page writer); the lint-rule agent's
   `BaseModel | str` output cannot produce a page and fails validation. A single

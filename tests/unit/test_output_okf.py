@@ -17,6 +17,7 @@ from kompend.output.base import BaseOutputWriter
 from kompend.output.markdown import MarkdownWriter as OkfWriter
 from kompend.output.markdown import convert_wikilinks, rewrite_citations_to_footnotes
 from kompend.output.models import OkfSource
+from kompend.output.page import WikilinkResolution, WikilinkResolutionVia, check_reference_integrity
 
 # ── Fixtures ────────────────────────────────────────────────────────────
 
@@ -328,6 +329,76 @@ def test_convert_wikilinks_unknown_alias_still_left_as_wikilink() -> None:
     }
     result = convert_wikilinks("Reference [[Truly Missing XYZ]] here", slug_map)
     assert "[[Truly Missing XYZ]]" in result
+
+
+def test_convert_wikilinks_learned_alias_map_resolves_and_records() -> None:
+    """A target in the learned alias map renders as a link, recorded LEARNED.
+
+    The learned map is consulted before the fuzzy fallback, so a target the
+    generation rule tagged resolves at write time with no lint fix needed.
+    """
+    canonical = "POLQA (Perceptual Objective Listening Quality Analysis)"
+    slug_map = {"polqa": "/concepts/polqa.md", canonical: "/concepts/polqa.md"}
+    resolutions: list[WikilinkResolution] = []
+    result = convert_wikilinks(
+        "See [[P.863]] for the standard.",
+        slug_map,
+        learned_aliases={"P.863": canonical},
+        resolutions=resolutions,
+    )
+    assert "[P.863](/concepts/polqa.md)" in result
+    assert resolutions == [WikilinkResolution(target="P.863", alias=canonical, path="/concepts/polqa.md", via=WikilinkResolutionVia.LEARNED)]
+
+
+def test_convert_wikilinks_learned_alias_display_text_falls_back_to_bare_target() -> None:
+    """The rule records the raw inner text; the bare target is the fallback key."""
+    canonical = "Full-scale database (P.863 evaluation)"
+    slug_map = {"p-863": "/concepts/p-863.md", canonical: "/concepts/p-863.md"}
+    result = convert_wikilinks(
+        "See [[P.863|the database]] here.",
+        slug_map,
+        learned_aliases={"P.863": canonical},
+    )
+    assert "[the database](/concepts/p-863.md)" in result
+
+
+@pytest.mark.parametrize(
+    ("score", "resolved"),
+    [(89.0, True), (85.0, True), (80.0, True), (70.0, True), (60.0, True), (50.0, False), (45.0, False)],
+)
+def test_convert_wikilinks_acceptance_band_table(score: float, resolved: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resolver acts at the shared acceptance band and nothing else moves it."""
+    monkeypatch.setattr("kompend.core.text.matching.similarity", lambda _a, _b: score)
+    slug_map = {"polqa": "/concepts/polqa.md"}
+    resolutions: list[WikilinkResolution] = []
+    result = convert_wikilinks("See [[quality metric polqa]].", slug_map, resolutions=resolutions)
+    if resolved:
+        assert "[quality metric polqa](/concepts/polqa.md)" in result
+        assert [r.via for r in resolutions] == [WikilinkResolutionVia.FUZZY]
+    else:
+        assert "[[quality metric polqa]]" in result
+        assert resolutions == []
+
+
+def test_check_reference_integrity_undefined_footnote() -> None:
+    issues = check_reference_integrity("Body with a [^src1] citation.\n")
+    assert issues == ["footnote [^src1] used without a definition"]
+
+
+def test_check_reference_integrity_defined_footnote_passes() -> None:
+    text = "Body cites [^src1].\n\n[^src1]: ITU-T recommendation.\n"
+    assert check_reference_integrity(text) == []
+
+
+def test_check_reference_integrity_fragment_anchors() -> None:
+    text = '# Heading Here\n\n<a id="custom"></a>\n\n[local](#heading-here) [tag](#custom) [dead](#nope)\n'
+    issues = check_reference_integrity(text)
+    assert issues == ["fragment link #nope has no anchor on this page"]
+
+
+def test_check_reference_integrity_skips_fences_and_cross_pages() -> None:
+    text = "```\n[^fenced] and (#fenced-anchor)\n```\n\n[cross](references.md#ref-anchor)\n"
+    assert check_reference_integrity(text) == []
 
 
 # ── Index conformance (§8) ──────────────────────────────────────────────

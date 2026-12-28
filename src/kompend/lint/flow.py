@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+from rich.progress import BarColumn, Progress, SpinnerColumn, TaskID, TextColumn, TimeElapsedColumn
 
 from kompend.agents.lint import LintRuleAgent
 from kompend.agents.remediate import make_remediation_agent
@@ -118,8 +118,7 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
             name = step.name
             weight = step.weight
             items = step.items
-            if progress is not None and task_id is not None:
-                progress.update(task_id, description=f"lint [{name}]", tok_s=_lint_tok_s(lint_agent))
+            _tick(progress, task_id, description=f"lint [{name}]", tok_s=_lint_tok_s(lint_agent))
             if name == LintStep.CHECK:
                 check_report, _ = _run_pass(wiki, vp, cfg, rules=None, enable_llm=False, lint_agent=None, fix=fix, fix_destructive=fix_destructive)
             elif name == LintStep.FORMAT:
@@ -133,18 +132,12 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
                 merged_results, _ = _merge_results(check_report, semantic_report)
                 actions = _remediate_phase(wiki, vp, cfg, merged_results, fix)
                 step.items = max(len(actions), 1)
-                if progress is not None and task_id is not None:
-                    progress.update(task_id, total=sum(step.weight * step.items for step in steps))
+                _tick(progress, task_id, total=sum(step.weight * step.items for step in steps))
             completed += weight * items
-            if progress is not None and task_id is not None:
-                progress.update(task_id, completed=completed, description=f"lint [{name}] done", tok_s=_lint_tok_s(lint_agent))
+            _tick(progress, task_id, completed=completed, description=f"lint [{name}] done", tok_s=_lint_tok_s(lint_agent))
     finally:
         if progress is not None and task_id is not None:
-            progress.update(
-                task_id,
-                completed=progress.tasks[task_id].total or completed,
-                description="lint complete",
-            )
+            _tick(progress, task_id, completed=progress.tasks[task_id].total or completed, description="lint complete")
             progress.stop()
 
     if fix and check_report and any(r.fix_applied for r in check_report.results):
@@ -251,7 +244,7 @@ def run_runner_with_progress(
     with progress:
 
         def _on_rule(name: str, current: int, total: int) -> None:
-            progress.update(task_id, total=total, completed=current, description=f"lint [{name}]")
+            _tick(progress, task_id, total=total, completed=current, description=f"lint [{name}]")
 
         return runner.run(wiki, on_rule=_on_rule)
 
@@ -433,6 +426,12 @@ def _lint_tok_s(lint_agent: Any) -> float | None:
 
 
 def _build_progress() -> Progress:
+    """Transition-driven progress bar: renders happen on explicit refreshes only.
+
+    ``auto_refresh=False`` stops rich's timer thread, so a long step cannot
+    emit a frame per tick into a captured log; every render is tied to a
+    step/rule transition (``_tick``) (knox-6ut8).
+    """
     return Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -444,7 +443,20 @@ def _build_progress() -> Progress:
         console=get_err_console(),
         transient=False,
         refresh_per_second=2,
+        auto_refresh=False,
     )
+
+
+def _tick(progress: Progress | None, task_id: TaskID | None, **fields: Any) -> None:
+    """One progress render tied to a step/rule transition - never a timer.
+
+    Update and refresh stay paired in one call, so rapid callbacks cannot
+    emit frame spam and no render happens without a transition (knox-6ut8).
+    """
+    if progress is None or task_id is None:
+        return
+    progress.update(task_id, **fields)
+    progress.refresh()
 
 
 def _plan(vp: VaultPaths, cfg: Any, lint_agent: Any) -> list[LintPlanStep]:

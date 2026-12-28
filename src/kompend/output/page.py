@@ -19,11 +19,14 @@ rather than a re-export.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
 from kompend import __version__ as _KOMP_VERSION
-from kompend.compilation.concept_keys import nearest_alias, normalize_concept_key
+from kompend.compilation.concept_keys import nearest_alias_pair, normalize_concept_key
 from kompend.core.models import MetadataField, Reference, WikiNode
 from kompend.core.models.enums import NodeType, OkfField
 from kompend.core.models.metadata import meta_dict, meta_list_dict, meta_str_list, meta_str_list_dict
@@ -41,7 +44,10 @@ __all__ = [
     "GENERATED_BY",
     "KIND_TO_TYPE",
     "OkfPageMixin",
+    "WikilinkResolution",
+    "WikilinkResolutionVia",
     "alias_keys",
+    "check_reference_integrity",
     "convert_wikilinks",
     "format_asset_footnotes",
     "format_source_footnotes",
@@ -54,6 +60,21 @@ __all__ = [
 
 # Regex to find [[wikilinks]] or [[wikilinks|alias]] in body text.
 _WIKILINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]")
+
+# Footnote reference ``[^name]`` not followed by its definition.
+_FOOTNOTE_USE_RE = re.compile(r"\[\^([^\]\s]+)\](?!:)")
+
+# Footnote definition ``[^name]:`` at the start of a line.
+_FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]\s]+)\]:", re.MULTILINE)
+
+# A markdown link target and fragment: ``](target#fragment)``.
+_FRAGMENT_LINK_RE = re.compile(r"\]\(([^)\s]*?)#([^)\s]+)\)")
+
+# ATX heading line.
+_HEADING_LINE_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.MULTILINE)
+
+# Explicit anchor: ``<a id="...">`` or ``<a name="...">``.
+_ANCHOR_TAG_RE = re.compile(r"<a\s+(?:id|name)=[\"']([^\"']+)[\"']", re.IGNORECASE)
 
 # Match in-text asset references: ``¶ <id>``.
 _ASSET_FOOTNOTE_RE = re.compile(r"¶ ([\w-]+)")
@@ -81,6 +102,28 @@ DEFAULT_STATUS: Final[str] = "stable"
 # under one label and read back under another.
 KIND_TO_TYPE: Final[dict[str, str]] = {node_type.value: node_type.okf_type for node_type in NodeType}
 DEFAULT_TYPE: Final[str] = NodeType.CONCEPT.okf_type
+
+
+class WikilinkResolutionVia(StrEnum):
+    """How the write-time resolver turned a wikilink target into a link."""
+
+    LEARNED = "learned"
+    FUZZY = "fuzzy"
+
+
+@dataclass(frozen=True)
+class WikilinkResolution:
+    """One wikilink the write-time resolver turned into a markdown link.
+
+    ``alias`` is the learned-alias key or the matched index key that
+    produced ``path`` - the record of which alias/path was used
+    (knox-qfg2).
+    """
+
+    target: str
+    alias: str
+    path: str
+    via: WikilinkResolutionVia
 
 
 class OkfPageMixin:
@@ -233,7 +276,13 @@ def relativize(bundle_path: str, folder: str) -> str:
     return Path(bundle_path).relative_to(folder, walk_up=True).as_posix()
 
 
-def convert_wikilinks(body: str, slug_targets: dict[str, str]) -> str:
+def convert_wikilinks(
+    body: str,
+    slug_targets: dict[str, str],
+    *,
+    learned_aliases: Mapping[str, str] | None = None,
+    resolutions: list[WikilinkResolution] | None = None,
+) -> str:
     """Convert ``[[wikilinks]]`` to portable bundle-relative markdown links.
 
     ``slug_targets`` maps page slugs/titles to bundle-relative paths
@@ -241,9 +290,12 @@ def convert_wikilinks(body: str, slug_targets: dict[str, str]) -> str:
     alias-aware: short forms like ``[[P.863]]`` resolve to a page whose
     long title contains the alias, mirroring the lint rule's behaviour
     so the rendered output stays consistent with what the wiki considers
-    resolvable. Unknown targets are left as Obsidian-style wikilinks
-    (``[[target]]``) so the user can see broken cross-links in their
-    markdown viewer rather than silently losing them.
+    resolvable. ``learned_aliases`` - the alias map the generation rule
+    run tagged - is consulted BEFORE the fuzzy fallback, and every learned
+    or fuzzy resolution is appended to ``resolutions`` when the caller
+    supplies a list: the record of which alias/path was used (knox-qfg2).
+    Targets nothing resolves stay as Obsidian-style wikilinks
+    (``[[target]]``) for the lint error path.
     """
     # Build a richer lookup index from slug_targets keys. ``slug_targets``
     # is keyed by slug + long title; we need the bare-acronym and
@@ -251,19 +303,36 @@ def convert_wikilinks(body: str, slug_targets: dict[str, str]) -> str:
     alias_index: dict[str, str] = dict(slug_targets)
     alias_index.update(alias_keys(slug_targets.keys(), slug_targets))
 
+    def _record(resolution: WikilinkResolution) -> None:
+        if resolutions is not None:
+            resolutions.append(resolution)
+
     def _replace(match: re.Match[str]) -> str:
         target = match.group(1)
         alias = match.group(2) or target
         # 1. Direct lookup (slug or long title)
         path = alias_index.get(target)
-        # 2. Alias-aware nearest-match (short forms like P.863).
-        # nearest_alias returns the value at the best-scoring key — which
-        # here is the path itself, so we can use it directly.
+        # 2. Learned alias map - what the generation rule run tagged
+        # ``alias_of``: the raw inner text (possibly with its |display
+        # part), then the bare target, consulted BEFORE the fuzzy
+        # fallback (knox-qfg2).
+        if path is None and learned_aliases:
+            inner = target if alias == target else f"{target}|{alias}"
+            canonical = learned_aliases.get(inner) or learned_aliases.get(target)
+            if canonical:
+                path = alias_index.get(canonical)
+                if path is not None:
+                    _record(WikilinkResolution(target=target, alias=canonical, path=path, via=WikilinkResolutionVia.LEARNED))
+        # 3. Alias-aware nearest-match at the shared acceptance band (short
+        # forms like P.863); the matched key is the alias the resolver used.
         if path is None:
-            path = nearest_alias(target, alias_index)
+            pair = nearest_alias_pair(target, alias_index)
+            if pair is not None:
+                path = pair[1]
+                _record(WikilinkResolution(target=target, alias=pair[0], path=path, via=WikilinkResolutionVia.FUZZY))
         if path is not None:
             return f"[{alias}]({path})"
-        # 3. Unknown — leave as Obsidian wikilink so the user sees it.
+        # 4. Unknown — leave as Obsidian wikilink for the lint error path.
         return match.group(0)
 
     return _WIKILINK_RE.sub(_replace, body)
@@ -287,6 +356,55 @@ def alias_keys(titles: Any, paths: dict[str, str]) -> dict[str, str]:
         if before_paren and before_paren != key.lower():
             out.setdefault(before_paren, path)
     return out
+
+
+def check_reference_integrity(text: str) -> list[str]:
+    """Deterministic pre-write checks: footnote integrity + same-page fragments.
+
+    Returns one issue string per problem: a ``[^name]`` reference without a
+    ``[^name]:`` definition in the same document, and a ``(#anchor)`` link
+    whose anchor is neither a heading slug nor an ``<a id>`` on the same
+    page. Fenced code blocks are skipped - LLM pages carry code that would
+    otherwise read as markup. Cross-page fragments (``other.md#anchor``)
+    are not checked here: the target page's content is not part of this
+    document. The caller logs the issues and leaves them for lint
+    (knox-qfg2) - never silent.
+    """
+    scan = _strip_code_fences(text)
+    issues: list[str] = []
+    defined = set(_FOOTNOTE_DEF_RE.findall(scan))
+    for name in sorted(set(_FOOTNOTE_USE_RE.findall(scan)) - defined):
+        issues.append(f"footnote [^{name}] used without a definition")
+    anchors = set(_ANCHOR_TAG_RE.findall(scan))
+    anchors.update(_heading_anchor(heading) for heading in _HEADING_LINE_RE.findall(scan))
+    missing: set[str] = set()
+    for target, anchor in _FRAGMENT_LINK_RE.findall(scan):
+        if target or anchor in anchors:
+            continue  # a cross-page fragment belongs to the target page
+        missing.add(anchor)
+    for anchor in sorted(missing):
+        issues.append(f"fragment link #{anchor} has no anchor on this page")
+    return issues
+
+
+def _strip_code_fences(text: str) -> str:
+    """Drop fenced-code regions so checks never read code as markup."""
+    kept: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _heading_anchor(heading: str) -> str:
+    """The GitHub-style slug a heading anchor resolves to."""
+    slug = re.sub(r"[^\w\s-]", "", heading.lower())
+    return re.sub(r"\s+", "-", slug.strip())
 
 
 def rewrite_citations_to_footnotes(body: str, sources: list[OkfSource]) -> str:

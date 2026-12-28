@@ -35,6 +35,7 @@ from typing import Any, Final
 
 from kompend.core.config._configs import DisplayConfig, OutputConfig
 from kompend.core.models import CompiledWiki, GraphEdge, ImageRef, MetadataField, image_source_key
+from kompend.core.models.metadata import meta_str_dict
 from kompend.core.paths import (
     ATTACHMENTS_DIR_NAME,
     DEFAULT_OUTPUT_DIR_NAME,
@@ -49,8 +50,15 @@ from kompend.logging import get_logger
 from kompend.output.base import BaseOutputWriter
 from kompend.output.frontmatter import OKF_VERSION
 from kompend.output.models import Document
-from kompend.output.page import OkfPageMixin
-from kompend.output.page_paths import ASSET_FOLDER, PageLayoutMixin, bundle_path, page_stem
+from kompend.output.page import (
+    OkfPageMixin,
+    WikilinkResolution,
+    WikilinkResolutionVia,
+    check_reference_integrity,
+    convert_wikilinks,
+    relativize,
+)
+from kompend.output.page_paths import ASSET_FOLDER, PageLayoutMixin, bundle_path, is_asset_stub, node_bundle_path, page_stem
 from kompend.output.reference_links import rewrite_citation_links
 from kompend.output.surfaces import GeneratedSurfaceMixin
 
@@ -106,6 +114,7 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
 
     def write(self, wiki: CompiledWiki, output_dir: Path) -> Path:
         output_dir.mkdir(parents=True, exist_ok=True)
+        self._apply_write_time_gate(wiki)
         docs = self._wiki_to_documents(wiki)
         return self._write_vault(docs, wiki, output_dir)
 
@@ -128,6 +137,7 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         path, come from the same construction point as a full compile pass.
         """
         output_dir.mkdir(parents=True, exist_ok=True)
+        self._apply_write_time_gate(wiki)
         docs = self._wiki_to_documents(wiki)
         ref_store = ReferenceStore(self._references_file) if self._references_file is not None else None
         written = self._write_documents(
@@ -314,6 +324,36 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         self._write_log(output_dir, wiki)
         return output_dir / INDEX_FILE
 
+    def _apply_write_time_gate(self, wiki: CompiledWiki) -> None:
+        """Resolve wikilinks in node content before documents are built.
+
+        The bundle on disk and the wiki cache must agree on what a finished
+        page is: a target the learned alias map or the shared acceptance
+        band resolves becomes a markdown link in the file AND in the content
+        the next lint run reads (knox-qfg2). Targets nothing resolves stay
+        raw for the lint error path. Every learned or fuzzy resolution is
+        recorded and reported once per pass - never silent.
+        """
+        learned = meta_str_dict(wiki.metadata.get(MetadataField.WIKILINK_ALIASES))
+        targets: dict[str, str] = {}
+        for node in wiki.nodes:
+            path = node_bundle_path(node)
+            targets.setdefault(node.id, path)
+            if node.title:
+                targets.setdefault(node.title, path)
+        resolutions: list[WikilinkResolution] = []
+        for node in wiki.nodes:
+            folder = ASSET_FOLDER if is_asset_stub(node) else self._folder_for_kind(node.node_type, str(node.metadata.get(MetadataField.ENTITY_TYPE) or ""))
+            page_targets = {key: relativize(value, folder) for key, value in targets.items()} if folder else targets
+            resolved = convert_wikilinks(node.content or "", page_targets, learned_aliases=learned, resolutions=resolutions)
+            if resolved != node.content:
+                node.content = resolved
+        if resolutions:
+            learned_count = sum(1 for resolution in resolutions if resolution.via == WikilinkResolutionVia.LEARNED)
+            logger.info("Write-time wikilink gate: %d link(s) resolved (%d via learned aliases)", len(resolutions), learned_count)
+            for resolution in resolutions:
+                logger.debug("Wikilink [[%s]] -> %s via %s", resolution.target, resolution.path, resolution.alias)
+
     def _write_documents(
         self,
         docs: list[Document],
@@ -342,6 +382,7 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
         nodes_by_id = {node.id: node for node in wiki.nodes}
         citations_recorded = 0
         written: list[Path] = []
+        integrity_issues: list[tuple[str, list[str]]] = []
         for doc in docs:
             folder = self._folder_for_doc(doc)
             target_dir = output_dir / folder if folder else output_dir
@@ -365,8 +406,21 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
 
             related = [] if doc.asset_page else related_edges.get(doc.page_slug, [])
             rendered = self._render_document(doc, body, related, wiki, slug_targets)
+            issues = check_reference_integrity(rendered)
+            if issues:
+                integrity_issues.append((doc.page_slug, issues))
             target.write_text(rendered, encoding="utf-8")
             written.append(target)
+
+        if integrity_issues:
+            pages = ", ".join(slug for slug, _ in integrity_issues)
+            logger.warning(
+                "Write-time reference integrity: %d page(s) carry footnote/fragment issues left for lint: %s",
+                len(integrity_issues),
+                pages,
+            )
+            for slug, issues in integrity_issues:
+                logger.debug("Reference integrity %s: %s", slug, "; ".join(issues))
 
         if ref_store is not None and citations_recorded:
             # One write for the whole pass: the markers are query and

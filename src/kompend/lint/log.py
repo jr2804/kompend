@@ -69,7 +69,9 @@ def write_lint_log(entry: LintEntry, base_dir: Path) -> LintLogPaths:
         header.append(f"- Model: {model}")
     paths.markdown.write_text("\n".join(header) + "\n\n" + report_to_text(report) + "\n", encoding="utf-8")
     payload = entry.model_dump(mode="json", by_alias=True)
-    paths.payload.write_text(json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    # One-line JSON: the report is already stored in lint_runs; an indented
+    # copy doubles the lint-log file size for no consumer (knox-6ut8).
+    paths.payload.write_text(json.dumps(payload, indent=None, ensure_ascii=False, default=str), encoding="utf-8")
     return paths
 
 
