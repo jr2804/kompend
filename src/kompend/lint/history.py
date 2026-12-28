@@ -220,6 +220,7 @@ def report_from_dict(report_dict: Mapping[str, JSONValue] | LintReportPayload) -
         passes=payload.passes,
         skips=payload.skips,
         health_score=payload.health_score,
+        raw_findings=payload.raw_findings,
     )
 
 

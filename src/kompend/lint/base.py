@@ -73,6 +73,11 @@ class LintReport:
     narrower copy crashes in ``runner.report_to_payload``. Summary fields default to
     0/0.0; callers that can compute them (runner, flow) fill them in.
 
+    ``raw_findings`` is the pre-merge total: the summary counts and
+    ``health_score`` always describe ``results`` (the unique findings), while
+    ``raw_findings`` keeps the count the run actually saw. 0 means unrecorded
+    (a report built directly, or a history row older than the field).
+
     ``results`` holds :class:`LintResult` — the same finding type the rules
     return. History entries are parsed back into ``LintResult`` by
     :func:`kompend.lint.history.report_from_dict`; there is no second, narrower
@@ -85,6 +90,7 @@ class LintReport:
     passes: int = 0
     skips: int = 0
     health_score: float = 0.0
+    raw_findings: int = 0
 
 
 @dataclass

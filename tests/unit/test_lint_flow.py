@@ -10,17 +10,73 @@ seed a wiki snapshot through the real writer and assert the store path is used.
 from __future__ import annotations
 
 import types
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from kompend.core.cache.wiki import write_wiki_cache
+from kompend.core.config._configs import LlmDataFormat
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
 from kompend.core.paths import VaultPaths
-from kompend.lint.flow import LintPlanStep, LintStep, run_full_lint_flow
+from kompend.lint.base import LintReport, LintResult, LintRuleOutcome, Severity
+from kompend.lint.details import LintField
+from kompend.lint.flow import LintPlanStep, LintStep, _merge_results, run_full_lint_flow
 from kompend.lint.gap_analysis import load_degree_map
+from kompend.lint.llm_rules import LLM_RULE_BY_NAME
 from kompend.lint.runner import LintReportPayload
+from kompend.lint.structural import STRUCTURAL_RULES, DuplicateReferencesRule, RumdlRule
+
+_ORPHAN_MSG = "attachment foo.pdf belongs to no live source"
+
+
+class TestMergeResults:
+    """knox-a8lo's second line of defence: the merge drops exact duplicates."""
+
+    def test_exact_duplicates_merge_and_the_first_occurrence_wins(self) -> None:
+        first = _orphan_finding()
+        duplicate = _orphan_finding()
+        other = _orphan_finding("bar.pdf belongs to no live source")
+        unique, raw = _merge_results(LintReport(results=[first, other]), LintReport(results=[duplicate]))
+        assert raw == 3
+        assert unique == [first, other]
+        assert unique[0] is first
+
+    def test_details_key_order_does_not_split_a_duplicate(self) -> None:
+        a = LintResult(
+            rule="broken-wikilinks",
+            outcome=LintRuleOutcome.FAIL,
+            severity=Severity.ERROR,
+            message="m",
+            page_id="n1",
+            details={LintField.TARGET: "x", LintField.ALIAS_OF: "y"},
+        )
+        b = LintResult(
+            rule="broken-wikilinks",
+            outcome=LintRuleOutcome.FAIL,
+            severity=Severity.ERROR,
+            message="m",
+            page_id="n1",
+            details={LintField.ALIAS_OF: "y", LintField.TARGET: "x"},
+        )
+        unique, raw = _merge_results(LintReport(results=[a]), LintReport(results=[b]))
+        assert raw == 2
+        assert unique == [a]
+
+    def test_a_difference_anywhere_keeps_both(self) -> None:
+        variants = [
+            _orphan_finding(),
+            _orphan_finding(page_id="n2"),
+            LintResult(rule="orphan-attachments", outcome=LintRuleOutcome.FAIL, severity=Severity.ERROR, message=_ORPHAN_MSG),
+        ]
+        unique, raw = _merge_results(LintReport(results=variants), None)
+        assert raw == 3
+        assert unique == variants
+
+    def test_absent_passes_merge_to_nothing(self) -> None:
+        assert _merge_results(None, None) == ([], 0)
 
 
 def test_load_degree_map_reads_store_snapshot(tmp_path: Path) -> None:
@@ -74,6 +130,52 @@ def test_no_fix_formats_check_only(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert calls == [{"flavor": "gfm", "rumdl_config": None, "extra_files": None, "check_only": True}]
 
 
+def test_run_full_lint_flow_raises_without_wiki(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        run_full_lint_flow(VaultPaths(tmp_path), types.SimpleNamespace(raw={}), show_progress=False, json_output=True)
+
+
+def test_full_flow_runs_each_structural_rule_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """knox-a8lo: the SEMANTIC pass re-ran every structural rule.
+
+    ``_resolve_rules`` extended STRUCTURAL_RULES before appending the LLM
+    rules, so a ``rules=None, enable_llm=True`` pass repeated the deterministic
+    one: every finding twice (807 duplicates on one vault), the structural work
+    twice, and the health score computed over the inflated count. With the passes
+    scoped, each structural rule's ``check()`` runs exactly once even though the
+    plan carries a SEMANTIC step.
+    """
+    _seed_wiki(tmp_path)
+    monkeypatch.setattr("kompend.lint.flow._make_lint_agent", lambda cfg: (None, None))
+    monkeypatch.setattr(
+        "kompend.lint.flow._plan",
+        lambda *args, **kwargs: [
+            LintPlanStep(name=LintStep.CHECK, weight=1, items=2),
+            LintPlanStep(name=LintStep.SEMANTIC, weight=100, items=2),
+        ],
+    )
+    counts: dict[str, int] = {}
+
+    def make_spy(rule_cls: type, orig: Callable[..., list[LintResult]]) -> Callable[..., list[LintResult]]:
+        def spy(self: Any, wiki: CompiledWiki, *, sources_dir: str | None = None) -> list[LintResult]:
+            counts[rule_cls.__name__] = counts.get(rule_cls.__name__, 0) + 1
+            return orig(self, wiki, sources_dir=sources_dir)
+
+        return spy
+
+    for cls in {type(rule) for rule in STRUCTURAL_RULES} | {RumdlRule, DuplicateReferencesRule}:
+        monkeypatch.setattr(cls, "check", make_spy(cls, cls.check))
+
+    payload = run_full_lint_flow(VaultPaths(tmp_path), _cfg_stub(), fix=False, show_progress=False, json_output=True)
+
+    assert counts, "no structural rule ran"
+    assert set(counts.values()) == {1}, counts
+    # The semantic pass ran (the LLM rules reported their no-agent SKIP) ...
+    assert any(r.rule in LLM_RULE_BY_NAME for r in payload.results)
+    # ... and with the passes scoped, nothing had to be merged away.
+    assert payload.raw_findings == len(payload.results)
+
+
 def _seed_wiki(base_dir: Path) -> None:
     wiki = CompiledWiki(
         nodes=[
@@ -86,6 +188,24 @@ def _seed_wiki(base_dir: Path) -> None:
     write_wiki_cache(wiki, base_dir)
 
 
-def test_run_full_lint_flow_raises_without_wiki(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        run_full_lint_flow(VaultPaths(tmp_path), types.SimpleNamespace(raw={}), show_progress=False, json_output=True)
+def _cfg_stub() -> Any:
+    """The config surface the flow reads on a CHECK+SEMANTIC-only plan."""
+    return types.SimpleNamespace(
+        raw={},
+        kompend=types.SimpleNamespace(
+            lint=types.SimpleNamespace(fuzzy_threshold=0.8, llm_timeout=300.0, model=None),
+            compile=types.SimpleNamespace(
+                output=types.SimpleNamespace(rumdl_config=None),
+                llm=types.SimpleNamespace(
+                    data_format=LlmDataFormat.JSON,
+                    batch_failure_threshold_ratio=0.5,
+                    batch_failure_threshold_min=3,
+                    default_model=None,
+                ),
+            ),
+        ),
+    )
+
+
+def _orphan_finding(message: str = _ORPHAN_MSG, *, page_id: str = "") -> LintResult:
+    return LintResult(rule="orphan-attachments", outcome=LintRuleOutcome.FAIL, severity=Severity.WARNING, message=message, page_id=page_id)

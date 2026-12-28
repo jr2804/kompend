@@ -8,6 +8,7 @@ override, then compile.llm.default_model).
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from enum import StrEnum
@@ -25,6 +26,7 @@ from kompend.core.config.rumdl import resolve_rumdl_config
 from kompend.core.models import CompiledWiki, MetadataField, load_cached_wiki
 from kompend.core.paths import INDEX_FILE, LINT_HISTORY_FILE, OVERVIEW_MD, VaultPaths
 from kompend.lint.base import LintReport, LintResult
+from kompend.lint.details import details_for_storage
 from kompend.lint.gap_analysis import analyze_gaps, load_degree_map
 from kompend.lint.history import LintLlmMeta, LintRunOptions, entry_from_report, save_lint_entry
 from kompend.lint.log import render_report, write_lint_log
@@ -124,10 +126,10 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
             elif name == LintStep.SEMANTIC:
                 semantic_report, _ = _run_pass(wiki, vp, cfg, rules=None, enable_llm=True, lint_agent=lint_agent, fix=False)
             elif name == LintStep.GAPS:
-                merged_results = _merge_results(check_report, semantic_report)
+                merged_results, _ = _merge_results(check_report, semantic_report)
                 analyze_gaps(LintReport(results=merged_results), load_degree_map(vp.base_dir), cfg.kompend.display)
             elif name == LintStep.REMEDIATE:
-                merged_results = _merge_results(check_report, semantic_report)
+                merged_results, _ = _merge_results(check_report, semantic_report)
                 actions = _remediate_phase(wiki, vp, cfg, merged_results, fix)
                 step.items = max(len(actions), 1)
                 if progress is not None and task_id is not None:
@@ -147,8 +149,8 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
     if fix and check_report and any(r.fix_applied for r in check_report.results):
         persist_lint_fixes(wiki, vp)
 
-    merged_results = _merge_results(check_report, semantic_report)
-    merged_report = _rich_report(merged_results)
+    merged_results, raw_total = _merge_results(check_report, semantic_report)
+    merged_report = _rich_report(merged_results, raw_total)
 
     llm_meta: LintLlmMeta | None = None
     if lint_agent is not None:
@@ -249,21 +251,57 @@ def run_runner_with_progress(
 def _merge_results(
     check_report: LintReport | None,
     semantic_report: LintReport | None,
-) -> list[LintResult]:
-    return (check_report.results if check_report else []) + (semantic_report.results if semantic_report else [])
+) -> tuple[list[LintResult], int]:
+    """Merge both passes' results into ``(unique, raw_total)``.
+
+    Pass scoping keeps the two passes disjoint, and this merge is the
+    defensive second line: a finding that is exactly equal in rule, outcome,
+    severity, message, page id and canonicalized details is kept once, first
+    occurrence winning. Only exact equality merges - two findings that merely
+    look alike are both kept. ``raw_total`` is the pre-merge count, so the
+    report can say how much was merged away.
+    """
+    raw = (check_report.results if check_report else []) + (semantic_report.results if semantic_report else [])
+    seen: set[str] = set()
+    unique: list[LintResult] = []
+    for result in raw:
+        key = json.dumps(
+            [
+                result.rule,
+                result.outcome.value,
+                result.severity.value,
+                result.message,
+                result.page_id,
+                details_for_storage(result.details),
+            ],
+            sort_keys=True,
+            default=str,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(result)
+    return unique, len(raw)
 
 
-def _rich_report(results: list[LintResult]) -> LintReport:
+def _rich_report(results: list[LintResult], raw_findings: int | None = None) -> LintReport:
     """Populate summary fields from a flat result list.
 
     Delegates to :func:`kompend.lint.runner._build_report` so ``lint all`` and
     ``lint check`` score the same results the same way: recomputing the score as
     a plain pass ratio lets a rule that produced no result at all raise it.
 
+    *results* is the unique finding set and the score is computed over it;
+    *raw_findings* is the pre-merge count, recorded so the report can say how
+    many exact duplicates the merge dropped (``None`` keeps the default).
+
     Returns:
         The aggregated report over every merged result.
     """
-    return _build_report(results)
+    report = _build_report(results)
+    if raw_findings is not None:
+        report.raw_findings = raw_findings
+    return report
 
 
 def _format_output_phase(vp: VaultPaths, cfg: Any, *, fix: bool = True) -> None:

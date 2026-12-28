@@ -61,6 +61,9 @@ def write_lint_log(entry: LintEntry, base_dir: Path) -> LintLogPaths:
         f"- Run: {entry.timestamp} ({options.context})",
         f"- Duration: {duration:.1f}s over {page_count} page(s)",
     ]
+    duplicates = report.raw_findings - len(report.results)
+    if report.raw_findings and duplicates > 0:
+        header.append(f"- Findings: {len(report.results)} unique of {report.raw_findings} raw ({duplicates} duplicate(s) merged)")
     model = entry.llm.model if entry.llm is not None else None
     if model:
         header.append(f"- Model: {model}")

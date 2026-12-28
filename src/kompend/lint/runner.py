@@ -37,13 +37,18 @@ class LintResultPayload(BaseModel):
 
 
 class LintReportPayload(BaseModel):
-    """Wire shape of :func:`report_to_payload` — the report half of a history entry."""
+    """Wire shape of :func:`report_to_payload` - the report half of a history entry.
+
+    ``raw_findings`` defaults to 0: a history row written before the field
+    existed parses as "raw count unrecorded", never as a fabricated number.
+    """
 
     health_score: float
     total_checks: int
     failures: int
     passes: int
     skips: int
+    raw_findings: int = 0
     results: list[LintResultPayload]
 
 
@@ -55,7 +60,10 @@ class LintRunner:
     rules:
         Explicit list of rule names to run. ``None`` means all structural.
     enable_llm:
-        Also run the LLM-powered rules (requires an LLM client).
+        Run the LLM-powered rules (requires an LLM client). With no explicit
+        ``rules`` this runs ONLY the LLM rules - a semantic pass whose job is
+        not to repeat the deterministic one; with explicit ``rules`` the LLM
+        rules are appended to them.
     llm_client:
         An :class:`LLMClient` instance for LLM-powered rules.
     fix:
@@ -203,17 +211,24 @@ class LintRunner:
                         rules.append(rule)
                     else:
                         logger.warning("Unknown lint rule: %s", name)
+            if self.enable_llm:
+                existing_names = {r.name for r in rules}
+                for name, cls in LLM_RULE_BY_NAME.items():
+                    if name not in existing_names:
+                        rules.append(cls(**llm_options))
+        elif self.enable_llm:
+            # A semantic pass with no explicit rules runs ONLY the LLM rules.
+            # The structural rules already ran in the deterministic pass: the
+            # old shape extended STRUCTURAL_RULES first and appended the LLM
+            # rules, so every structural rule ran twice and every finding was
+            # reported twice (knox-a8lo).
+            for cls in LLM_RULE_BY_NAME.values():
+                rules.append(cls(**llm_options))
         else:
             rules.extend(STRUCTURAL_RULES)
-            # Non-singletons — instantiate with config values
+            # Non-singletons - instantiate with config values
             rules.append(self._references_rule())
             rules.append(RumdlRule(rumdl_config=self.rumdl_config))
-
-        if self.enable_llm:
-            existing_names = {r.name for r in rules}
-            for name, cls in LLM_RULE_BY_NAME.items():
-                if name not in existing_names:
-                    rules.append(cls(**llm_options))
 
         return rules
 
@@ -308,6 +323,7 @@ def _build_report(results: list[LintResult]) -> LintReport:
         passes=passes,
         skips=skips,
         health_score=round(health_score, 1),
+        raw_findings=len(results),
     )
 
 
@@ -324,6 +340,7 @@ def report_to_payload(report: LintReport) -> LintReportPayload:
         failures=report.failures,
         passes=report.passes,
         skips=report.skips,
+        raw_findings=report.raw_findings,
         results=[
             LintResultPayload(
                 rule=r.rule,

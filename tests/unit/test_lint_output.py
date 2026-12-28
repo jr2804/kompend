@@ -9,6 +9,7 @@ import pytest
 from kompend.cli.settings import resolve_lint_output
 from kompend.core.config._configs import LintConfig, LintOutput
 from kompend.lint.base import LintResult, LintRuleOutcome, Severity
+from kompend.lint.flow import _merge_results, _rich_report
 from kompend.lint.history import LintEntry, LintRunOptions, entry_from_report
 from kompend.lint.log import (
     LINT_LOG_DIR,
@@ -18,7 +19,7 @@ from kompend.lint.log import (
     render_report,
     write_lint_log,
 )
-from kompend.lint.runner import LintReport, report_to_compact, report_to_summary
+from kompend.lint.runner import LintReport, LintReportPayload, report_to_compact, report_to_summary
 
 
 class TestCompactReport:
@@ -110,6 +111,38 @@ class TestLintLogArtefact:
         body = paths.markdown.read_text(encoding="utf-8")
         assert "- Duration: 1.5s over 2 page(s)" in body
         assert "12 page(s)" not in body
+
+    def test_header_shows_unique_and_raw_counts_for_double_reported_orphans(self, tmp_path: Path) -> None:
+        """knox-a8lo fixture: both passes reported the same orphan finding.
+
+        The header says what the report holds (1 unique) and what the run saw
+        (2 raw), so the merged duplicates stay visible instead of silently
+        inflating the counts - and the raw count survives into the payload.
+        """
+        msg = "attachments/foo/foo.pdf belongs to no live source"
+        unique, raw = _merge_results(
+            LintReport(results=[_fail("orphan-attachments", msg, "p863/index.md")]),
+            LintReport(results=[_fail("orphan-attachments", msg, "p863/index.md")]),
+        )
+        entry = self._entry(_rich_report(unique, raw))
+
+        paths = write_lint_log(entry, tmp_path)
+
+        body = paths.markdown.read_text(encoding="utf-8")
+        assert "- Findings: 1 unique of 2 raw (1 duplicate(s) merged)" in body
+        payload = read_lint_log(paths.payload)
+        assert isinstance(payload, dict)
+        wire = LintReportPayload.model_validate(payload["report"])
+        assert wire.raw_findings == 2
+        assert len(wire.results) == 1
+
+    def test_header_omits_the_findings_line_when_nothing_merged(self, tmp_path: Path) -> None:
+        """A clean run (raw == unique) adds no duplicate line to the header."""
+        entry = self._entry(_report(_fail("rumdl", "MD024", "log.md")))
+
+        paths = write_lint_log(entry, tmp_path)
+
+        assert "- Findings:" not in paths.markdown.read_text(encoding="utf-8")
 
     def test_latest_returns_the_newest_report(self, tmp_path: Path) -> None:
         first = self._entry(_report(_fail("a", "one")))
