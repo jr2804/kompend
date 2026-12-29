@@ -65,12 +65,14 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
   structural rules ran in the deterministic pass and must not run again - the
   old shape re-ran them, duplicating every finding and doubling wall time
   (knox-a8lo). Explicit `rules=[...]` is never reshaped.
-- **The score counts unique findings.** `flow._merge_results` returns
+- **The score counts unique, open findings.** `flow._merge_results` returns
   `(unique, raw_total)`, keeping the first of each exactly-equal finding
   (rule, outcome, severity, message, page_id, canonicalized details JSON).
   `_rich_report` scores over `unique` and records `raw_findings` in the
   payload and the log header, so the raw count survives without inflating
-  the score.
+  the score. A FAIL result with `fix_applied` is resolved: it counts in
+  `fixed`, not in `failures`, and costs no health penalty
+  (`total_checks == failures + fixed + passes + skips`).
 - **Lint verifies; the write-time gate fixes.** The vault writer resolves
   wikilinks (learned alias map first, then the shared acceptance band
   `core.text.matching.WIKILINK_ALIAS_ACCEPTANCE` - lint's short-form-alias

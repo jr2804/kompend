@@ -46,6 +46,7 @@ class LintReportPayload(BaseModel):
     health_score: float
     total_checks: int
     failures: int
+    fixed: int = 0
     passes: int
     skips: int
     raw_findings: int = 0
@@ -276,19 +277,22 @@ def _merge_fixed_results(
 def _build_report(results: list[LintResult]) -> LintReport:
     """Compute aggregate stats from a flat list of results.
 
-    Health score is severity-weighted:
+    A FAIL result with ``fix_applied`` is resolved: it counts in ``fixed``,
+    not in ``failures``, and costs no health penalty. Open failures are
+    severity-weighted:
       - ERROR failures cost 3 penalty points
       - WARNING failures cost 2 penalty points
       - INFO failures cost 1 penalty point
-      - PASS or SKIP results cost nothing
+      - PASS, SKIP and fixed results cost nothing
 
     ``health_score = 100 * max(0, 1 - penalty / max_possible)``
     where ``max_possible = total_checks * 3`` (worst case: all errors).
     """
-    failures = sum(1 for r in results if r.outcome == LintRuleOutcome.FAIL)
+    fixed = sum(1 for r in results if r.outcome == LintRuleOutcome.FAIL and r.fix_applied)
+    failures = sum(1 for r in results if r.outcome == LintRuleOutcome.FAIL and not r.fix_applied)
     passes = sum(1 for r in results if r.outcome == LintRuleOutcome.PASS)
     skips = sum(1 for r in results if r.outcome == LintRuleOutcome.SKIP)
-    total = failures + passes + skips
+    total = failures + fixed + passes + skips
 
     # Empty result set → zero score (nothing to measure)
     if total == 0:
@@ -296,15 +300,16 @@ def _build_report(results: list[LintResult]) -> LintReport:
             results=results,
             total_checks=0,
             failures=0,
+            fixed=0,
             passes=0,
             skips=0,
             health_score=0.0,
         )
 
-    # Weighted penalty: ERROR=3, WARNING=2, INFO=1
+    # Weighted penalty over open failures only: ERROR=3, WARNING=2, INFO=1.
     penalty = 0
     for r in results:
-        if r.outcome != LintRuleOutcome.FAIL:
+        if r.outcome != LintRuleOutcome.FAIL or r.fix_applied:
             continue
         if r.severity == Severity.ERROR:
             penalty += 3
@@ -320,6 +325,7 @@ def _build_report(results: list[LintResult]) -> LintReport:
         results=results,
         total_checks=total,
         failures=failures,
+        fixed=fixed,
         passes=passes,
         skips=skips,
         health_score=round(health_score, 1),
@@ -338,6 +344,7 @@ def report_to_payload(report: LintReport) -> LintReportPayload:
         health_score=report.health_score,
         total_checks=report.total_checks,
         failures=report.failures,
+        fixed=report.fixed,
         passes=report.passes,
         skips=report.skips,
         raw_findings=report.raw_findings,
@@ -378,14 +385,18 @@ def report_to_compact(report: LintReport, *, max_rules: int = 6, max_examples: i
 
 def report_to_summary(report: LintReport) -> str:
     """Compact one-line summary for pipeline/CLI status output."""
-    return f"Lint: {report.health_score:.0f}% health ({report.passes} pass / {report.failures} fail / {report.skips} skip)"
+    return f"Lint: {report.health_score:.0f}% health ({report.passes} pass / {report.failures} fail / {report.fixed} fixed / {report.skips} skip)"
 
 
 def _group_failures(report: LintReport) -> list[tuple[str, Severity, list[LintResult]]]:
-    """Failures grouped by rule, first-seen order preserved."""
+    """Open failures grouped by rule, first-seen order preserved.
+
+    Fixed findings are resolved, so they are not grouped - the compact report
+    shows what is left to do, not what the run already repaired.
+    """
     grouped: dict[str, list[LintResult]] = {}
     for result in report.results:
-        if result.outcome == LintRuleOutcome.FAIL:
+        if result.outcome == LintRuleOutcome.FAIL and not result.fix_applied:
             grouped.setdefault(result.rule, []).append(result)
     return [(rule, results[0].severity, results) for rule, results in grouped.items()]
 
@@ -393,8 +404,8 @@ def _group_failures(report: LintReport) -> list[tuple[str, Severity, list[LintRe
 def report_to_text(report: LintReport) -> str:
     """Format a lint report as a human-readable table."""
     lines: list[str] = []
-    lines.append(f"Lint Report — Health Score: {report.health_score:.0f}%")
-    lines.append(f"  Checks: {report.total_checks}  |  Pass: {report.passes}  |  Fail: {report.failures}  |  Skip: {report.skips}")
+    lines.append(f"Lint Report - Health Score: {report.health_score:.0f}%")
+    lines.append(f"  Checks: {report.total_checks}  |  Pass: {report.passes}  |  Fixed: {report.fixed}  |  Fail: {report.failures}  |  Skip: {report.skips}")
     lines.append("")
 
     failures = [r for r in report.results if r.outcome == LintRuleOutcome.FAIL]

@@ -644,10 +644,12 @@ class TestLintRunnerFixResults:
         wiki = _make_wiki([_make_node()])
         report = LintRunner(rules=["mixed-outcome"], fix=True).run(wiki)
         assert report.passes == 1
-        assert report.failures == 1
+        # A FAIL with fix_applied is resolved: counted in `fixed`, not `failures`.
+        assert report.failures == 0
+        assert report.fixed == 1
         assert report.total_checks == 2
-        # The counts must add up — the health score is computed over them.
-        assert report.passes + report.skips + report.failures == report.total_checks
+        # The counts must add up - the health score is computed over them.
+        assert report.passes + report.skips + report.failures + report.fixed == report.total_checks
 
     def test_the_fixed_finding_is_reported_as_fixed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setitem(RULE_BY_NAME, "mixed-outcome", _MixedOutcomeRule)
@@ -765,8 +767,9 @@ class TestEntryFromReport:
                 )
             ],
             total_checks=1,
-            failures=1,
-            health_score=0.0,
+            failures=0,
+            fixed=1,
+            health_score=100.0,
             raw_findings=2,
         )
 
@@ -774,11 +777,13 @@ class TestEntryFromReport:
         assert data.results[0].outcome == "fail"
         assert data.results[0].severity == "error"
         assert data.results[0].fix_applied is True
+        assert data.fixed == 1
         assert data.raw_findings == 2
 
         restored = report_from_dict(data)
         assert restored.total_checks == 1
-        assert restored.failures == 1
+        assert restored.failures == 0
+        assert restored.fixed == 1
         assert restored.raw_findings == 2
         assert restored.results[0] == report.results[0]
 
@@ -787,6 +792,12 @@ class TestEntryFromReport:
         legacy = report_to_payload(LintReport(results=[])).model_dump(mode="json")
         del legacy["raw_findings"]
         assert report_from_dict(legacy).raw_findings == 0
+
+    def test_fixed_reads_as_zero_for_a_row_that_lacks_it(self) -> None:
+        """A lint_runs row written before fixed existed must parse."""
+        legacy = report_to_payload(LintReport(results=[])).model_dump(mode="json")
+        del legacy["fixed"]
+        assert report_from_dict(legacy).fixed == 0
 
 
 # ── _build_report ────────────────────────────────────────────────────────
@@ -816,6 +827,31 @@ class TestBuildReport:
         report = _build_report(results)
         assert report.health_score == 66.7
         assert report.failures == 1
+
+    def test_fixed_finding_counts_as_resolved_not_failed(self) -> None:
+        """A fixed FAIL costs no penalty and is not counted in failures."""
+        results = [
+            LintResult(rule="a", outcome=LintRuleOutcome.PASS),
+            LintResult(rule="b", outcome=LintRuleOutcome.FAIL, severity=Severity.ERROR, fix_applied=True),
+        ]
+        report = _build_report(results)
+        assert report.failures == 0
+        assert report.fixed == 1
+        assert report.passes == 1
+        assert report.total_checks == 2
+        assert report.health_score == 100.0
+
+    def test_open_and_fixed_failures_split(self) -> None:
+        results = [
+            LintResult(rule="a", outcome=LintRuleOutcome.FAIL, severity=Severity.WARNING),
+            LintResult(rule="b", outcome=LintRuleOutcome.FAIL, severity=Severity.WARNING, fix_applied=True),
+        ]
+        report = _build_report(results)
+        assert report.failures == 1
+        assert report.fixed == 1
+        assert report.total_checks == 2
+        # Only the open WARNING costs 2 of max_possible 6 -> 66.7.
+        assert report.health_score == 66.7
 
     def test_empty_results(self) -> None:
         report = _build_report([])
@@ -1067,6 +1103,7 @@ class TestEdgeCases:
         report = runner.run(_make_wiki([alpha, beta]))
         assert report.total_checks == 13
         assert report.failures == 5
+        assert report.fixed == 0
         assert report.passes == 5
         assert report.skips == 3
         assert report.health_score == 71.8

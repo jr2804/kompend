@@ -215,7 +215,7 @@ def lint_all(
         get_console().print(
             f"Lint complete: health {merged_payload.health_score:.1f}% "
             f"({merged_payload.passes} pass / {merged_payload.failures} fail / "
-            f"{merged_payload.skips} skip)"
+            f"{merged_payload.fixed} fixed / {merged_payload.skips} skip)"
         )
         log_stage(
             vp,

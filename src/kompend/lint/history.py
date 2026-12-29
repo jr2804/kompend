@@ -217,6 +217,7 @@ def report_from_dict(report_dict: Mapping[str, JSONValue] | LintReportPayload) -
         ],
         total_checks=payload.total_checks,
         failures=payload.failures,
+        fixed=payload.fixed,
         passes=payload.passes,
         skips=payload.skips,
         health_score=payload.health_score,
@@ -359,9 +360,10 @@ def history_to_text(
         fails = report.failures
         passes = report.passes
         skips = report.skips
+        fixed = report.fixed
         llm = entry.llm
         model_tag = f"  [{llm.model}]" if llm else ""
-        lines.append(f"  {entry.timestamp}  score={score:.0f}%  {passes} pass / {fails} fail / {skips} skip{model_tag}")
+        lines.append(f"  {entry.timestamp}  score={score:.0f}%  {passes} pass / {fails} fail / {fixed} fixed / {skips} skip{model_tag}")
 
     if show_trend and len(entries) >= 2:
         scores = [entry.report.health_score for entry in entries]

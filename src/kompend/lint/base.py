@@ -78,15 +78,20 @@ class LintReport:
     ``raw_findings`` keeps the count the run actually saw. 0 means unrecorded
     (a report built directly, or a history row older than the field).
 
-    ``results`` holds :class:`LintResult` — the same finding type the rules
+    ``results`` holds :class:`LintResult` - the same finding type the rules
     return. History entries are parsed back into ``LintResult`` by
     :func:`kompend.lint.history.report_from_dict`; there is no second, narrower
     result type, so a reader never has to guess which of the two it holds.
+
+    ``failures`` counts the open failures; a FAIL result with ``fix_applied``
+    is resolved - counted in ``fixed`` and costing no health penalty.
+    ``total_checks == failures + fixed + passes + skips``.
     """
 
     results: list[LintResult]
     total_checks: int = 0
     failures: int = 0
+    fixed: int = 0
     passes: int = 0
     skips: int = 0
     health_score: float = 0.0
