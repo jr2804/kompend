@@ -68,6 +68,7 @@ from kompend.core.text.density import conservative_tokens
 from kompend.core.utils.exceptions import LLMContextOverflowError
 from kompend.llm.context_window import answer_reserve_tokens
 from kompend.llm.request_budget import usable_window_tokens
+from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
 
 #: Sliding-window defaults (zero-cost, no LLM call).
@@ -169,6 +170,8 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
     fallback_step_fraction: float = _FALLBACK_STEP_FRACTION
     protected_tools: frozenset[str] = frozenset()
     tokenizer: Callable[[str], int] = field(default_factory=lambda: conservative_tokens)
+    #: Token account the fired-fold counter rides; ``None`` only counts logs.
+    usage_tracker: UsageTracker | None = None
     threshold: CompactionThreshold | None = field(default=None, kw_only=True)
 
     _base_threshold_tokens: int | None = field(default=None, init=False, repr=False, compare=False)
@@ -222,12 +225,21 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
             seen=self._still_over_seen,
         )
 
-        folded = estimate_token_count(outcome.messages, self.tokenizer) < before_tokens
+        after_tokens = estimate_token_count(outcome.messages, self.tokenizer)
+        if self.usage_tracker is not None:
+            self.usage_tracker.record_compaction()
+        logger.info(
+            "Context compaction fired (%s): %d -> %d token(s).",
+            request.reason,
+            before_tokens,
+            after_tokens,
+        )
+        folded = after_tokens < before_tokens
         if not used_fallback and (folded or result is not None):
             self._consecutive_fallbacks = 0
             if self.threshold is not None and self._base_threshold_tokens is not None:
                 self.threshold.tokens = self._base_threshold_tokens
-        self._baseline_tokens = estimate_token_count(outcome.messages, self.tokenizer)
+        self._baseline_tokens = after_tokens
         return replace(result, messages=outcome.messages, kept_from=None)
 
     def _window(self, request: CompactionRequest) -> int:
@@ -414,6 +426,7 @@ def build_fallback_compaction(
     instructions: str | None = None,
     tokenizer: Callable[[str], int] | None = None,
     protected_tools: frozenset[str] = frozenset(),
+    usage_tracker: UsageTracker | None = None,
 ) -> GrowthGatedCompaction[AgentDepsT]:
     """Build the tiered stack (clear, deduplicate, optional relevance, summarize) with sliding fallback."""
     count = tokenizer or conservative_tokens
@@ -461,6 +474,7 @@ def build_fallback_compaction(
         fallback_step_fraction=fallback_step_fraction if fallback_step_fraction is not None else _FALLBACK_STEP_FRACTION,
         protected_tools=protected_tools,
         tokenizer=count,
+        usage_tracker=usage_tracker,
     )
 
 
@@ -473,6 +487,7 @@ def build_sliding_compaction(
     min_growth_tokens: int | None = None,
     tokenizer: Callable[[str], int] | None = None,
     protected_tools: frozenset[str] = frozenset(),
+    usage_tracker: UsageTracker | None = None,
 ) -> GrowthGatedCompaction[AgentDepsT]:
     """Build the zero-cost ``sliding`` preset as a native ``compact_history`` capability."""
     count = tokenizer or conservative_tokens
@@ -493,6 +508,7 @@ def build_sliding_compaction(
         trigger_tokens=trigger_tokens,
         protected_tools=protected_tools,
         tokenizer=count,
+        usage_tracker=usage_tracker,
     )
 
 

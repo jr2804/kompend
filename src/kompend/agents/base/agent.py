@@ -138,6 +138,10 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
     retries: int | AgentRetries = UNSET_RETRIES
     skills: dict[str, str] = field(default_factory=dict)
     usage_tracker: UsageTracker | None = None
+    #: When set, :attr:`stage` reports this key instead of the class-derived
+    #: name: segment-scoped generation attribution and spec-named tiers
+    #: (the source-search judge) record under it.
+    stage_override: str | None = None
     fallback_models: list[str] | None = None
     #: Reasoning effort from ``compile.llm.reasoning_effort``; ``None`` leaves
     #: the provider's default in place (same as ``ReasoningEffort.DEFAULT``).
@@ -242,11 +246,14 @@ class KompendAgentBase[ResultT, DepsT: AgentDeps](ABC):
 
     @property
     def stage(self) -> str:
-        """Pipeline stage label recorded in the LLM debug dump.
+        """Pipeline stage label recorded in the LLM usage account.
 
         Derived from the agent class name (e.g. ``ExtractionAgent`` ->
-        ``extraction``), so no per-subclass attribute is needed.
+        ``extraction``), so no per-subclass attribute is needed; a set
+        ``stage_override`` wins instead.
         """
+        if self.stage_override:
+            return self.stage_override
         return self.__class__.__name__.removesuffix("Agent").lower()
 
     def render_user_prompt(self, deps: DepsT) -> str:

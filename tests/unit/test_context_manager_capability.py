@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass as _dc
 from typing import Any, cast
 from unittest.mock import MagicMock
@@ -62,6 +63,7 @@ from kompend.core.text.density import conservative_tokens
 from kompend.core.utils.exceptions import LLMContextOverflowError
 from kompend.llm.context_window import answer_reserve_tokens
 from kompend.llm.request_budget import context_safety_tokens, usable_window_tokens
+from kompend.llm.usage import UsageTracker
 
 
 class TestUsableWindowBudget:
@@ -318,6 +320,36 @@ class TestGrowthGate:
         first = processed[0].parts[0]
         assert isinstance(first, UserPromptPart)
         assert is_pinned(first)
+
+
+class TestCompactionCounter:
+    """A fired fold counts once; a gated skip counts nothing."""
+
+    async def test_a_fired_fold_counts_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        tracker = UsageTracker()
+        inner = _FoldingStub()
+        gate = GrowthGatedCompaction(strategy=inner, min_growth_tokens=1_000, trigger_tokens=50_000, usage_tracker=tracker)
+        with caplog.at_level(logging.INFO, logger="kompend.agents.context_manager"):
+            result = await gate.compact_history(_ctx(), _request(_short_history()))
+        assert result is not None
+        assert tracker.compactions == 1
+        assert "Context compaction fired" in caplog.text
+
+    async def test_a_gated_skip_counts_nothing(self) -> None:
+        tracker = UsageTracker()
+        inner = _FoldingStub()
+        gate = GrowthGatedCompaction(strategy=inner, min_growth_tokens=1_000, trigger_tokens=50_000, usage_tracker=tracker)
+        await gate.compact_history(_ctx(), _request(_short_history()))
+        await gate.compact_history(_ctx(), _request(_short_history()))
+        assert inner.calls == 1
+        assert tracker.compactions == 1
+
+    def test_the_builders_forward_the_tracker(self) -> None:
+        tracker = UsageTracker()
+        sliding = build_sliding_compaction(context_window=50_000, compress_threshold=0.9, keep_messages=10, usage_tracker=tracker)
+        assert sliding.usage_tracker is tracker
+        fallback = build_fallback_compaction(context_window=50_000, compress_threshold=0.9, keep_messages=10, usage_tracker=tracker)
+        assert fallback.usage_tracker is tracker
 
 
 @_dc

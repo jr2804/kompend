@@ -41,6 +41,9 @@ class UsageTracker:
     per_model: dict[str, dict[str, int]] = field(default_factory=dict)
     #: Per-stage token/time totals keyed by agent stage name.
     per_stage: dict[str, dict[str, float]] = field(default_factory=dict)
+    #: Compaction events the run folded - fired by the compaction capability
+    #: when a fold actually ran; zero for a run that never compacts.
+    compactions: int = 0
     # Latest context-window utilization reported by ContextManagerCapability.
     context_tokens: int = 0
     context_budget: int = 0
@@ -150,6 +153,16 @@ class UsageTracker:
         self.context_tokens = current
         self.context_budget = max_tokens
 
+    def record_compaction(self) -> None:
+        """Count one compaction event (thread-safe).
+
+        Fired by the compaction capability when a fold actually ran; the
+        counter stays zero for a run that never compacts, and the snapshot
+        carries it into ``WikiField.LLM_USAGE`` metadata.
+        """
+        with self._lock:
+            self.compactions += 1
+
     @property
     def avg_ttft(self) -> float:
         """Average time-to-first-token across all recorded calls."""
@@ -237,6 +250,7 @@ class UsageTracker:
             recent_tok_s=round(self.recent_rate(), 2),
             per_model={model: dict(counts) for model, counts in self.per_model.items()},
             per_stage={stage: dict(counts) for stage, counts in self.per_stage.items()},
+            compactions=self.compactions,
             context_tokens=self.context_tokens,
             context_budget=self.context_budget,
         )
@@ -255,6 +269,7 @@ class UsageSnapshot(BaseModel):
     per_stage: dict[str, dict[str, float]] = Field(default_factory=dict)
     context_tokens: int
     context_budget: int
+    compactions: int = 0
 
 
 def tokens_per_second(tokens: int, elapsed_s: float) -> float:

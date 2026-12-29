@@ -121,6 +121,7 @@ def resolve_context_capability(
             min_growth_tokens=compaction.min_growth_tokens,
             tokenizer=tokenizer,
             protected_tools=agent.protected_tool_results,
+            usage_tracker=agent.usage_tracker,
         )
     else:
         compaction_cap = build_fallback_compaction(
@@ -135,6 +136,7 @@ def resolve_context_capability(
             instructions=get_template_loader().render(_DOCTRINE_TEMPLATE),
             tokenizer=tokenizer,
             protected_tools=agent.protected_tool_results,
+            usage_tracker=agent.usage_tracker,
         )
     return compaction_cap
 

@@ -60,6 +60,16 @@ protocols requiring `max_tokens` (Anthropic) use pydantic-ai's native profile
 default. `answer_reserve` (quarter window, 512..8192) sizes the prompt;
 values only split work into fitting requests (`window-fit` doctor check).
 
+## Usage accounting - `kompend.llm.usage`
+
+`UsageTracker` is the single token account: provider-reported usage per call
+(never estimates), per-model and per-stage totals - stage keys name the agent
+(`agenticgeneration`, `extraction`, `source_search_judge`) or a segment-scoped
+`agenticgeneration:<seg>` - throughput samples, and the compaction counter
+(`compactions`, fired per fold by the compaction stack). `to_snapshot()` is the
+wire shape of `WikiField.LLM_USAGE` metadata; counters stay zero when nothing
+fired.
+
 ## Reasoning levels
 
 `compile.llm.reasoning_effort` maps to native `thinking` (`none` -> `False`,

@@ -263,6 +263,20 @@ class TestProviderMaxConnections:
         assert errors == []
 
 
+class TestCompactionCounter:
+    """The compaction counter rides the tracker into the wiki snapshot."""
+
+    def test_defaults_to_zero(self) -> None:
+        assert UsageTracker().to_snapshot().compactions == 0
+
+    def test_counts_fired_events(self) -> None:
+        tracker = UsageTracker()
+        tracker.record_compaction()
+        tracker.record_compaction()
+        assert tracker.compactions == 2
+        assert tracker.to_snapshot().compactions == 2
+
+
 @pytest.fixture(autouse=True)
 def _reset_providers() -> Iterator[None]:
     set_provider_configs({})
