@@ -501,6 +501,28 @@ class TestResolveConfig:
         with pytest.raises(ValidationError):
             BudgetConfig(generation_research_share=1.5)
 
+    def test_progress_snapshot_cadence_is_configurable(self, tmp_path: Any, monkeypatch: Any) -> None:
+        """Progress snapshot cadence comes from the budget config, not literals."""
+        monkeypatch.chdir(tmp_path)
+        assert resolve_config().get("compile.budget.progress_snapshot_units") == 5
+        assert resolve_config().get("compile.budget.progress_snapshot_minutes") == 5
+
+        monkeypatch.setenv("KOMP_BUDGET_PROGRESS_SNAPSHOT_UNITS", "2")
+        monkeypatch.setenv("KOMP_BUDGET_PROGRESS_SNAPSHOT_MINUTES", "0")
+        assert resolve_config().get("compile.budget.progress_snapshot_units") == 2
+        assert resolve_config().get("compile.budget.progress_snapshot_minutes") == 0
+
+        monkeypatch.delenv("KOMP_BUDGET_PROGRESS_SNAPSHOT_UNITS", raising=False)
+        monkeypatch.delenv("KOMP_BUDGET_PROGRESS_SNAPSHOT_MINUTES", raising=False)
+        (tmp_path / "kompend.toml").write_text("[compile.budget]\nprogress_snapshot_units = 0\nprogress_snapshot_minutes = 7\n")
+        assert resolve_config().get("compile.budget.progress_snapshot_units") == 0
+        assert resolve_config().get("compile.budget.progress_snapshot_minutes") == 7
+
+        with pytest.raises(ValidationError):
+            BudgetConfig(progress_snapshot_units=-1)
+        with pytest.raises(ValidationError):
+            BudgetConfig(progress_snapshot_minutes=-1)
+
     def test_deprecated_embed_attachments_migrates(self, tmp_path: Any, monkeypatch: Any) -> None:
         """Old search.embed_attachments migrates to attachments.embed with deprecation provenance."""
         config_file = tmp_path / "kompend.toml"
