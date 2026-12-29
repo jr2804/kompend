@@ -62,6 +62,10 @@ ENV_MAP: dict[str, str] = _build_env_map()
 REMOVED_KEYS: dict[str, list[str]] = {  # nocheck: str-registry — frozen list of historic config keys, gone from the schema
     "compile.budget": [
         "concepts_per_batch",
+        # The pool-wide merge budget was replaced by local caps
+        # (max_sources, max_cluster_size, collapse_share) and a threshold
+        # stability check; an old vault carrying it is stripped with a warning.
+        "concept_merge_max_reduction",
         # The plain per-call summary path is gone: one session covers a
         # tree, so only the payload window shapes the calls.
         "summary_max_content_chars",

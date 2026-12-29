@@ -25,12 +25,14 @@ class ConceptMergeProfile(_KompendBaseModel):
 
     threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     string_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
-    max_reduction: float | None = Field(default=None, gt=0.0, le=1.0)
     max_sources: int | None = Field(default=None, ge=0)
+    max_cluster_size: int | None = Field(default=None, ge=0)
     similarity_margin: float | None = Field(default=None, gt=0.0, le=1.0)
     name_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     name_min_similarity: float | None = Field(default=None, ge=0.0, le=1.0)
     dominant_share: float | None = Field(default=None, gt=0.0, le=1.0)
+    collapse_share: float | None = Field(default=None, gt=0.0, le=1.0)
+    stability_delta: float | None = Field(default=None, ge=0.0, le=0.2)
     borderline_band: float | None = Field(default=None, ge=0.0, le=0.5)
     decision_max_pairs: int | None = Field(default=None, ge=0)
 
@@ -113,15 +115,25 @@ class BudgetConfig(_KompendBaseModel):
     capture_source_char_max: int = Field(default=4000, validation_alias=EnvVar.BUDGET_CAPTURE_SOURCE_CHAR_MAX)
     concept_merge_threshold: float = Field(default=0.82, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_THRESHOLD)
     concept_string_merge_threshold: float = Field(default=0.70, validation_alias=EnvVar.BUDGET_CONCEPT_STRING_MERGE_THRESHOLD)
-    #: Largest fraction of the concept pool one merge may absorb. A merge
-    #: that would remove more than this is refused: same-domain text sits above
-    #: the threshold for clearly distinct concepts, so a transitive chain can
-    #: swallow most of the corpus in one go. ``1.0`` disables the guard.
-    concept_merge_max_reduction: float = Field(default=0.5, gt=0.0, le=1.0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_MAX_REDUCTION)
     #: Largest number of sources one merged concept may hold. A cluster that
-    #: spans more sources than this is refused - one corpus absorbed 98
-    #: sources under one canonical name. ``0`` disables the guard.
+    #: spans more sources than this is merged pairwise instead - one corpus
+    #: absorbed 98 sources under one canonical name. ``0`` disables the guard.
     concept_merge_max_sources: int = Field(default=24, ge=0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_MAX_SOURCES)
+    #: Largest number of concepts one merged concept may hold. A cluster
+    #: larger than this is merged pairwise instead, the pairwise merge staying
+    #: within this cap. ``0`` disables the guard.
+    concept_merge_max_cluster_size: int = Field(default=24, ge=0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_MAX_CLUSTER_SIZE)
+    #: Largest share of all potential reductions (the sum of ``|cluster| - 1``
+    #: over every multi-member cluster) the three largest clusters may hold
+    #: before the clustering is treated as a collapse: the embedding merge is
+    #: skipped and the deterministic string/alias merge takes over. ``1.0``
+    #: disables the guard.
+    concept_merge_collapse_share: float = Field(default=0.5, gt=0.0, le=1.0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_COLLAPSE_SHARE)
+    #: Relative threshold delta for the stability check: the score matrix is
+    #: re-clustered at ``threshold * (1 - delta)`` and ``threshold * (1 + delta)``;
+    #: a reduction that changes by more than a factor of two either way falls
+    #: back to the deterministic string/alias merge. ``0`` disables the check.
+    concept_merge_stability_delta: float = Field(default=0.02, ge=0.0, le=0.2, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_STABILITY_DELTA)
     #: Relative margin for a merge inside an oversized cluster. A pair is
     #: merged only when its similarity is at least this fraction of the
     #: cluster's own best pair — a margin relative to the cluster, never an

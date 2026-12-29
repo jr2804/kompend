@@ -438,12 +438,21 @@ capture_source_char_max = 4000
 # The merge score is name_weight * name_similarity + (1 - name_weight) * full_similarity.
 concept_merge_threshold = 0.82       # combined similarity above which concepts cluster
 concept_string_merge_threshold = 0.70  # string/alias fallback when no embeddings
-# Guard: the largest fraction of the concept pool one merge may absorb. A merge
-# that would remove more than this is refused and logged, not applied — a
-# collapse of that size means the threshold is matching a domain, not a concept.
-concept_merge_max_reduction = 0.5
-# Guard: the largest number of sources one merged concept may hold. 0 disables it.
+# Guard: the largest number of sources one merged concept may hold. A cluster
+# spanning more sources is merged pairwise instead. 0 disables it.
 concept_merge_max_sources = 24
+# Guard: the largest number of concepts one merged concept may hold. A cluster
+# larger than this is merged pairwise instead. 0 disables it.
+concept_merge_max_cluster_size = 24
+# Collapse guard: if the three largest clusters hold more than this share of
+# all potential reductions (sum of |cluster|-1 over every multi-member
+# cluster), the threshold is matching a domain and the embedding merge falls
+# back to the deterministic string/alias merge. 1.0 disables it.
+concept_merge_collapse_share = 0.5
+# Stability guard: re-cluster at threshold * (1 +/- delta); a reduction that
+# more than halves or more than doubles falls back to the deterministic
+# string/alias merge. 0 disables the check.
+concept_merge_stability_delta = 0.02
 # Relative margin for a merge inside an oversized cluster: a pair is merged
 # only when its similarity is at least this fraction of the cluster's own best
 # pair. A margin relative to the cluster — not an absolute similarity value.

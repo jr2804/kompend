@@ -11,7 +11,7 @@ import json
 import math
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -55,6 +55,7 @@ class MergeStrategy(StrEnum):
     EMBEDDING = "embedding"
     STRING = "string"
     DOMINANT_FALLBACK = "dominant_fallback"
+    GUARD_FALLBACK = "guard_fallback"
 
 
 def merge_concepts_for_budget(
@@ -81,12 +82,14 @@ def merge_concepts_for_budget(
         threshold=settings.threshold,
         string_threshold=settings.string_threshold,
         jaccard_min_token_len=budget.jaccard_min_token_len,
-        max_reduction=settings.max_reduction,
         max_sources=settings.max_sources,
+        max_cluster_size=settings.max_cluster_size,
         similarity_margin=settings.similarity_margin,
         name_weight=settings.name_weight,
         name_min_similarity=settings.name_min_similarity,
         dominant_share=settings.dominant_share,
+        collapse_share=settings.collapse_share,
+        stability_delta=settings.stability_delta,
         borderline_band=settings.borderline_band,
         decision_max_pairs=settings.decision_max_pairs,
         decision=decision,
@@ -104,12 +107,14 @@ def merge_similar_concepts(
     threshold: float,
     string_threshold: float,
     jaccard_min_token_len: int,
-    max_reduction: float = 1.0,
     max_sources: int = 0,
+    max_cluster_size: int = 0,
     similarity_margin: float = 1.0,
     name_weight: float = 0.5,
     name_min_similarity: float = 0.5,
     dominant_share: float = 0.5,
+    collapse_share: float = 1.0,
+    stability_delta: float = 0.0,
     borderline_band: float = 0.03,
     decision_max_pairs: int = 32,
     decision: DecisionConfig | None = None,
@@ -120,7 +125,7 @@ def merge_similar_concepts(
 ) -> list[dict[str, Any]]:
     """Merge concept pages whose names are close and whose definitions agree.
 
-    The merge is deterministic and bounded on four axes:
+    The merge is deterministic and bounded on five axes:
 
     * **Name gate and weighted signal.** The merge score is
       ``name_weight * name_similarity + (1 - name_weight) * full_similarity``,
@@ -139,18 +144,18 @@ def merge_similar_concepts(
       members clears the active threshold - not centroid attachment and not
       transitive closure. A chain of near pairs that are not near each other
       cannot absorb the pool.
-    * **Dominant-cluster fallback.** When one embedding cluster would hold more
-      than *dominant_share* of the pool, the embedding merge is skipped and the
-      deterministic string/alias merge runs instead instead of applying an
-      arbitrary partial top-k. The warning records the measured share.
-
-    Two guards bound the merge amount, both disabled by default
-    (``max_reduction=1.0``, ``max_sources=0``): *max_reduction* is the largest
-    fraction of the pool one merge may remove and *max_sources* the largest
-    number of sources one merged concept may hold. A cluster too large for
-    those guards is merged pairwise (:func:`_top_k_merge`) with pairs ranked
-    within *similarity_margin* of that cluster's own best pair, as far as the
-    pool's remaining budget allows; the rest stays separate and is logged.
+    * **Local caps and guard fallback.** *max_sources* and *max_cluster_size*
+      (both disabled at ``0``) bound one merged concept; a cluster over
+      either cap is merged pairwise (:func:`_top_k_merge`) with pairs ranked
+      within *similarity_margin* of the cluster's own best pair and a cap
+      derived only from the caps. A dominant cluster (*dominant_share*), a
+      collapse across the largest clusters (*collapse_share*) or a threshold
+      on a stability cliff (*stability_delta*) skips the embedding merge and
+      falls back to the deterministic string/alias merge.
+    * **Stability.** When *stability_delta* > 0 the borderline-adjusted matrix
+      is re-clustered at ``threshold * (1 - delta)`` and
+      ``threshold * (1 + delta)``; a reduction that changes by more than a
+      factor of two either way falls back to the string/alias merge.
 
     When embeddings are unavailable (``embedding_model == "hash"`` or provider
     creation/embedding fails), the deterministic string/alias merge runs at
@@ -164,12 +169,14 @@ def merge_similar_concepts(
     settings = ConceptMergeSettings(
         threshold=threshold,
         string_threshold=string_threshold,
-        max_reduction=max_reduction,
         max_sources=max_sources,
+        max_cluster_size=max_cluster_size,
         similarity_margin=similarity_margin,
         name_weight=name_weight,
         name_min_similarity=name_min_similarity,
         dominant_share=dominant_share,
+        collapse_share=collapse_share,
+        stability_delta=stability_delta,
         borderline_band=borderline_band,
         decision_max_pairs=decision_max_pairs,
     )
@@ -211,10 +218,12 @@ def diagnose_concepts_for_budget(
         name_weight=settings.name_weight,
         name_min_similarity=settings.name_min_similarity,
         dominant_share=settings.dominant_share,
+        collapse_share=settings.collapse_share,
+        stability_delta=settings.stability_delta,
         borderline_band=settings.borderline_band,
         decision_max_pairs=settings.decision_max_pairs,
-        max_reduction=settings.max_reduction,
         max_sources=settings.max_sources,
+        max_cluster_size=settings.max_cluster_size,
         similarity_margin=settings.similarity_margin,
         decision=decision,
         fallback_models=fallback_models,
@@ -235,10 +244,12 @@ def diagnose_concept_merge(
     name_weight: float = 0.5,
     name_min_similarity: float = 0.5,
     dominant_share: float = 0.5,
+    collapse_share: float = 1.0,
+    stability_delta: float = 0.0,
     borderline_band: float = 0.03,
     decision_max_pairs: int = 32,
-    max_reduction: float = 1.0,
     max_sources: int = 0,
+    max_cluster_size: int = 0,
     similarity_margin: float = 1.0,
     decision: DecisionConfig | None = None,
     fallback_models: Sequence[str] | None = None,
@@ -259,12 +270,14 @@ def diagnose_concept_merge(
     settings = ConceptMergeSettings(
         threshold=threshold,
         string_threshold=string_threshold,
-        max_reduction=max_reduction,
         max_sources=max_sources,
+        max_cluster_size=max_cluster_size,
         similarity_margin=similarity_margin,
         name_weight=name_weight,
         name_min_similarity=name_min_similarity,
         dominant_share=dominant_share,
+        collapse_share=collapse_share,
+        stability_delta=stability_delta,
         borderline_band=borderline_band,
         decision_max_pairs=decision_max_pairs,
     )
@@ -310,6 +323,10 @@ _DEFAULT_SWEEP_DELTAS: Final[tuple[float, ...]] = (-0.06, -0.03, 0.0, 0.03, 0.06
 #: the majority - the fallback targets corpus-level collapse, not a pair.
 _DOMINANT_MIN_POOL: Final[int] = 8
 
+#: Number of largest clusters whose potential reductions the collapse guard
+#: compares against the pool's total potential reduction.
+_COLLAPSE_TOP_CLUSTERS: Final[int] = 3
+
 
 @dataclass(frozen=True)
 class ConceptMergeSettings:
@@ -321,12 +338,14 @@ class ConceptMergeSettings:
 
     threshold: float
     string_threshold: float
-    max_reduction: float = 1.0
     max_sources: int = 0
+    max_cluster_size: int = 0
     similarity_margin: float = 1.0
     name_weight: float = 0.5
     name_min_similarity: float = 0.5
     dominant_share: float = 0.5
+    collapse_share: float = 1.0
+    stability_delta: float = 0.0
     borderline_band: float = 0.03
     decision_max_pairs: int = 32
 
@@ -337,12 +356,14 @@ class ConceptMergeSettings:
         return cls(
             threshold=_first_set(profile.threshold, budget.concept_merge_threshold),
             string_threshold=_first_set(profile.string_threshold, budget.concept_string_merge_threshold),
-            max_reduction=_first_set(profile.max_reduction, budget.concept_merge_max_reduction),
             max_sources=_first_set(profile.max_sources, budget.concept_merge_max_sources),
+            max_cluster_size=_first_set(profile.max_cluster_size, budget.concept_merge_max_cluster_size),
             similarity_margin=_first_set(profile.similarity_margin, budget.concept_merge_similarity_margin),
             name_weight=_first_set(profile.name_weight, budget.concept_merge_name_weight),
             name_min_similarity=_first_set(profile.name_min_similarity, budget.concept_merge_name_min_similarity),
             dominant_share=_first_set(profile.dominant_share, budget.concept_merge_dominant_share),
+            collapse_share=_first_set(profile.collapse_share, budget.concept_merge_collapse_share),
+            stability_delta=_first_set(profile.stability_delta, budget.concept_merge_stability_delta),
             borderline_band=_first_set(profile.borderline_band, budget.concept_merge_borderline_band),
             decision_max_pairs=_first_set(profile.decision_max_pairs, budget.concept_merge_decision_max_pairs),
         )
@@ -448,6 +469,7 @@ class ConceptMergeDiagnostics:
     decisions: tuple[ConceptDecisionRecord, ...] = ()
     review_queue: tuple[ConceptDecisionRecord, ...] = ()
     clusters: tuple[ConceptClusterOutcome, ...] = ()
+    fallback_reason: str = ""
     dominant: bool = False
     largest_cluster: int = 0
     largest_cluster_share: float = 0.0
@@ -497,6 +519,7 @@ class _MergePlan:
     outcomes: list[ConceptClusterOutcome]
     decisions: list[ConceptDecisionRecord]
     review_queue: list[ConceptDecisionRecord]
+    fallback_reason: str = ""
 
 
 class _ThreadLocalConceptMergeAgents:
@@ -660,6 +683,7 @@ def _execute_concept_merge(
         decisions=tuple(plan.decisions),
         review_queue=tuple(plan.review_queue),
         clusters=tuple(plan.outcomes),
+        fallback_reason=plan.fallback_reason,
         dominant=dominant and embedding_available,
         largest_cluster=largest,
         largest_cluster_share=largest_share,
@@ -1060,7 +1084,7 @@ def _run_merge_plan(
     ignore_model: bool,
     ensure_string_merge: Callable[[], tuple[list[list[float]], dict[int, list[int]]]],
 ) -> _MergePlan:
-    """Pick the strategy (embedding, string, dominant fallback) and apply it."""
+    """Pick the strategy (embedding, string, dominant or guard fallback) and apply it."""
     pool_size = len(ordered)
     if embedding_available and dominant:
         logger.warning(
@@ -1075,8 +1099,8 @@ def _run_merge_plan(
         result, outcomes = _plan_merge_groups(
             ordered,
             fallback_clusters,
-            max_reduction=settings.max_reduction,
             max_sources=settings.max_sources,
+            max_cluster_size=settings.max_cluster_size,
             similarity_margin=settings.similarity_margin,
             pair_similarity=_matrix_group_similarity(fallback_matrix),
         )
@@ -1087,7 +1111,7 @@ def _run_merge_plan(
                 len(result),
                 settings.string_threshold,
             )
-        return _MergePlan(MergeStrategy.DOMINANT_FALLBACK, result, outcomes, [], [])
+        return _MergePlan(MergeStrategy.DOMINANT_FALLBACK, result, outcomes, [], [], "dominant")
 
     strategy = MergeStrategy.EMBEDDING if embedding_available else MergeStrategy.STRING
     adjusted = scores
@@ -1108,11 +1132,67 @@ def _run_merge_plan(
         )
         if any(record.accepted for record in decisions):
             clusters = _similarity_clusters(pool_size, adjusted, settings.threshold)
+    fallback_reason = ""
+    if strategy is MergeStrategy.EMBEDDING:
+        reduction_total = _potential_reduction(clusters)
+        reductions = sorted((len(members) - 1 for members in clusters.values() if len(members) > 1), reverse=True)
+        top_three = sum(reductions[:_COLLAPSE_TOP_CLUSTERS])
+        top_share = top_three / reduction_total if reduction_total > 0 else 0.0
+        if settings.collapse_share < 1.0 and reduction_total > 0 and top_share > settings.collapse_share:
+            logger.warning(
+                "Concept merge: three largest clusters hold %d of %d potential reductions (%.0f%% > %.0f%%) - "
+                "the similarity threshold is matching a domain rather than a concept; skipping embedding merge "
+                "and falling back to string/alias merge (raise concept_merge_threshold for this embedding model "
+                "or configure a concept_merge_profiles entry)",
+                top_three,
+                reduction_total,
+                100.0 * top_share,
+                100.0 * settings.collapse_share,
+            )
+            fallback_reason = "collapse_share"
+        elif settings.stability_delta > 0.0:
+            delta = settings.stability_delta
+            low_threshold = round(max(0.0, min(1.0, settings.threshold * (1.0 - delta))), 4)
+            high_threshold = round(max(0.0, min(1.0, settings.threshold * (1.0 + delta))), 4)
+            removed_low = _potential_reduction(_similarity_clusters(pool_size, adjusted, low_threshold))
+            removed_high = _potential_reduction(_similarity_clusters(pool_size, adjusted, high_threshold))
+            if removed_high < 0.5 * reduction_total or removed_low > 2.0 * reduction_total:
+                logger.warning(
+                    "Concept merge: threshold %.2f sits on a stability cliff (potential reductions: %d at %.4f, "
+                    "%d at %.2f, %d at %.4f) - skipping embedding merge and falling back to string/alias merge",
+                    settings.threshold,
+                    removed_low,
+                    low_threshold,
+                    reduction_total,
+                    settings.threshold,
+                    removed_high,
+                    high_threshold,
+                )
+                fallback_reason = "stability"
+    if fallback_reason:
+        fallback_matrix, fallback_clusters = ensure_string_merge()
+        result, outcomes = _plan_merge_groups(
+            ordered,
+            fallback_clusters,
+            max_sources=settings.max_sources,
+            max_cluster_size=settings.max_cluster_size,
+            similarity_margin=settings.similarity_margin,
+            pair_similarity=_matrix_group_similarity(fallback_matrix),
+        )
+        if len(result) < pool_size:
+            logger.info(
+                "String fallback merge: %d → %d concepts (string_threshold=%.2f, %s triggered)",
+                pool_size,
+                len(result),
+                settings.string_threshold,
+                fallback_reason,
+            )
+        return _MergePlan(MergeStrategy.GUARD_FALLBACK, result, outcomes, [], [], fallback_reason)
     result, outcomes = _plan_merge_groups(
         ordered,
         clusters,
-        max_reduction=settings.max_reduction,
         max_sources=settings.max_sources,
+        max_cluster_size=settings.max_cluster_size,
         similarity_margin=settings.similarity_margin,
         pair_similarity=_matrix_group_similarity(adjusted),
     )
@@ -1422,8 +1502,8 @@ def _threshold_sensitivity(
                     fallback_result, fallback_outcomes = _plan_merge_groups(
                         ordered,
                         string_clusters,
-                        max_reduction=settings.max_reduction,
                         max_sources=settings.max_sources,
+                        max_cluster_size=settings.max_cluster_size,
                         similarity_margin=settings.similarity_margin,
                         pair_similarity=_matrix_group_similarity(string_matrix),
                         log=False,
@@ -1448,8 +1528,8 @@ def _threshold_sensitivity(
             plan_result, plan_outcomes = _plan_merge_groups(
                 ordered,
                 clusters,
-                max_reduction=settings.max_reduction,
                 max_sources=settings.max_sources,
+                max_cluster_size=settings.max_cluster_size,
                 similarity_margin=settings.similarity_margin,
                 pair_similarity=_matrix_group_similarity(embedding_scores),
                 log=False,
@@ -1477,8 +1557,8 @@ def _threshold_sensitivity(
             plan_result, plan_outcomes = _plan_merge_groups(
                 ordered,
                 clusters,
-                max_reduction=settings.max_reduction,
                 max_sources=settings.max_sources,
+                max_cluster_size=settings.max_cluster_size,
                 similarity_margin=settings.similarity_margin,
                 pair_similarity=_matrix_group_similarity(string_matrix),
                 log=False,
@@ -1503,6 +1583,11 @@ def _threshold_sensitivity(
 def _is_dominant(largest: int, pool_size: int, dominant_share: float) -> bool:
     """Whether *largest* is a mis-calibrated majority cluster."""
     return pool_size >= _DOMINANT_MIN_POOL and largest > dominant_share * pool_size
+
+
+def _potential_reduction(clusters: dict[int, list[int]]) -> int:
+    """Sum of (cluster size - 1) over every multi-member cluster."""
+    return sum(len(members) - 1 for members in clusters.values() if len(members) > 1)
 
 
 def _similarity_clusters(n: int, scores: list[list[float]], threshold: float) -> dict[int, list[int]]:
@@ -1551,19 +1636,21 @@ def _merge_groups(
     concepts: list[dict[str, Any]],
     groups: dict[int, list[int]],
     *,
-    max_reduction: float = 1.0,
     max_sources: int = 0,
+    max_cluster_size: int = 0,
     similarity_margin: float = 1.0,
     pair_similarity: Callable[[list[int], list[int]], float] | None = None,
+    vetoed: Collection[int] = (),
 ) -> list[dict[str, Any]]:
     """Merge concept groups and return only the concepts (compat wrapper)."""
     result, _ = _plan_merge_groups(
         concepts,
         groups,
-        max_reduction=max_reduction,
         max_sources=max_sources,
+        max_cluster_size=max_cluster_size,
         similarity_margin=similarity_margin,
         pair_similarity=pair_similarity,
+        vetoed=vetoed,
     )
     return result
 
@@ -1572,64 +1659,70 @@ def _plan_merge_groups(
     concepts: list[dict[str, Any]],
     groups: dict[int, list[int]],
     *,
-    max_reduction: float = 1.0,
     max_sources: int = 0,
+    max_cluster_size: int = 0,
     similarity_margin: float = 1.0,
     pair_similarity: Callable[[list[int], list[int]], float] | None = None,
     log: bool = True,
+    vetoed: Collection[int] = (),
 ) -> tuple[list[dict[str, Any]], list[ConceptClusterOutcome]]:
-    """Apply the guards to clusters; returns merged concepts and per-cluster outcomes.
+    """Apply the local caps to clusters; returns merged concepts and per-cluster outcomes.
 
-    A cluster that breaks *max_sources* or *max_reduction* is merged pairwise
-    (:func:`_top_k_merge`) up to its share of the pool's budget; a cluster the
-    budget cannot cover stays separate; refusals are reported as one summary
-    per pass. With *log=False* (threshold sweeps) the same plan is computed
-    silently.
+    A cluster that breaks *max_sources* or *max_cluster_size* is merged
+    pairwise (_top_k_merge) with a cap derived only from the caps; a cluster
+    the caps cannot merge at all stays separate. Keys in *vetoed* keep their
+    members separate with guard "decision_model". Limited outcomes are
+    reported as one summary per pass. With *log=False* (threshold sweeps) the
+    same plan is computed silently.
     """
     total = len(concepts)
-    budget = max_reduction * total if max_reduction < 1.0 else math.inf
+    vetoed_keys = set(vetoed)
     entries = [(key, members) for key, members in groups.items() if len(members) > 1]
     clusters = [members for _, members in entries]
-
-    whole: list[tuple[int, list[int]]] = []
-    oversized: list[tuple[int, list[int]]] = []
-    for key, members in entries:
-        if _breaks_guard(members, concepts, budget, max_sources):
-            oversized.append((key, members))
-        else:
-            whole.append((key, members))
-    whole_keys = {key for key, _members in whole}
-
-    # The biggest absorber goes first, and a cluster that does not fit what
-    # is left of the pool-wide budget is refused instead of merged.
-    absorbed = 0
-    refused: set[int] = set()
-    for key, members in sorted(whole, key=lambda entry: len(entry[1]), reverse=True):
-        if absorbed + len(members) - 1 > budget:
-            refused.add(key)
-            continue
-        absorbed += len(members) - 1
-
-    # What is left of the budget is shared by the oversized clusters by size.
-    remaining = max(0.0, budget - absorbed)
-    demand = sum(len(members) - 1 for _, members in oversized)
 
     plan: dict[int, list[list[int]]] = {key: [members] for key, members in entries}
     outcome_by_key: dict[int, ConceptClusterOutcome] = {}
 
-    for key, members in oversized:
-        cap = _cluster_cap(members, concepts, remaining, demand, max_sources)
+    for key, members in entries:
+        sources = len(_group_sources(concepts, members))
+        if key in vetoed_keys:
+            plan[key] = [[member] for member in members]
+            outcome_by_key[key] = ConceptClusterOutcome(
+                names=_member_names(concepts, members),
+                size=len(members),
+                sources=sources,
+                outcome="refused",
+                merged_pairs=0,
+                total_pairs=len(members) - 1,
+                guard="decision_model",
+                merged_groups=(),
+            )
+            continue
+        guard = _guard_reason(members, concepts, max_sources, max_cluster_size)
+        if not guard:
+            outcome_by_key[key] = ConceptClusterOutcome(
+                names=_member_names(concepts, members),
+                size=len(members),
+                sources=sources,
+                outcome="merged_whole",
+                merged_pairs=len(members) - 1,
+                total_pairs=len(members) - 1,
+                guard="",
+                merged_groups=(_member_names(concepts, members),),
+            )
+            continue
+        cap = _cluster_cap(members, concepts, max_sources, max_cluster_size)
         parts = _top_k_merge(
             concepts,
             members,
             cap,
             max_sources=max_sources,
+            max_cluster_size=max_cluster_size,
             similarity_margin=similarity_margin,
             pair_similarity=pair_similarity,
         )
         plan[key] = parts
         merged_pairs = sum(len(part) - 1 for part in parts)
-        guard = _guard_reason(members, concepts, budget, max_sources)
         if merged_pairs == len(members) - 1:
             outcome = "merged_pairwise"
         elif merged_pairs > 0:
@@ -1639,43 +1732,13 @@ def _plan_merge_groups(
         outcome_by_key[key] = ConceptClusterOutcome(
             names=_member_names(concepts, members),
             size=len(members),
-            sources=len(_group_sources(concepts, members)),
+            sources=sources,
             outcome=outcome,
             merged_pairs=merged_pairs,
             total_pairs=len(members) - 1,
             guard=guard,
             merged_groups=tuple(_member_names(concepts, part) for part in parts if len(part) > 1),
         )
-
-    for key, members in entries:
-        if key in refused:
-            # A refused cluster keeps its members separate. The plan still
-            # held the whole cluster, so it has to be replaced by the
-            # singletons - otherwise the refusal is only a log line and the
-            # merge happens anyway, which is the failure the guard exists to
-            # prevent.
-            plan[key] = [[member] for member in members]
-            outcome_by_key[key] = ConceptClusterOutcome(
-                names=_member_names(concepts, members),
-                size=len(members),
-                sources=len(_group_sources(concepts, members)),
-                outcome="refused",
-                merged_pairs=0,
-                total_pairs=len(members) - 1,
-                guard="max_reduction",
-                merged_groups=(),
-            )
-        elif key in whole_keys:
-            outcome_by_key[key] = ConceptClusterOutcome(
-                names=_member_names(concepts, members),
-                size=len(members),
-                sources=len(_group_sources(concepts, members)),
-                outcome="merged_whole",
-                merged_pairs=len(members) - 1,
-                total_pairs=len(members) - 1,
-                guard="",
-                merged_groups=(_member_names(concepts, members),),
-            )
 
     result: list[dict[str, Any]] = []
     for leader, members in groups.items():
@@ -1689,7 +1752,7 @@ def _plan_merge_groups(
                 result.append(_merged_concept(concepts, part))
     outcomes = [outcome_by_key[key] for key, _members in entries if key in outcome_by_key]
     if log:
-        _log_merge_pass_summary(outcomes, absorbed, budget, total, clusters, concepts)
+        _log_merge_pass_summary(outcomes, total, clusters, concepts)
     return result, outcomes
 
 
@@ -1698,52 +1761,42 @@ def _member_names(concepts: list[dict[str, Any]], members: list[int]) -> tuple[s
     return tuple(str(concepts[member].get("name", "")) for member in members)
 
 
-def _breaks_guard(
-    members: list[int],
-    concepts: list[dict[str, Any]],
-    budget: float,
-    max_sources: int,
-) -> bool:
-    """Whether one cluster is too large to merge in a single piece."""
-    return bool(_guard_reason(members, concepts, budget, max_sources))
-
-
 def _guard_reason(
     members: list[int],
     concepts: list[dict[str, Any]],
-    budget: float,
     max_sources: int,
+    max_cluster_size: int,
 ) -> str:
-    """Which guard refused a wholesale merge, or empty when none did."""
+    """Which local cap refused a wholesale merge, or empty when none did."""
     if max_sources > 0 and len(_group_sources(concepts, members)) > max_sources:
         return "max_sources"
-    if len(members) - 1 > budget:
-        return "max_reduction"
+    if max_cluster_size > 0 and len(members) > max_cluster_size:
+        return "max_cluster_size"
     return ""
 
 
 def _cluster_cap(
     members: list[int],
     concepts: list[dict[str, Any]],
-    remaining: float,
-    demand: int,
     max_sources: int,
+    max_cluster_size: int,
 ) -> int:
     """How many pairs one oversized cluster may merge.
 
-    The pool's own budget bounds the merge: the cluster's share of what is
-    left of it, by size — nothing absolute decides the count. The source
-    cap bounds it a second time: a merged concept may hold at most
-    *max_sources* sources, so a cluster holding S sources cannot collapse
-    below ceil(S / max_sources) concepts.
+    The cap is derived only from the local caps: a merged concept holds at
+    most *max_sources* sources and at most *max_cluster_size* concepts, so a
+    cluster holding S sources cannot collapse below ceil(S / max_sources)
+    concepts and a cluster of m members cannot collapse below
+    ceil(m / max_cluster_size) concepts. A disabled cap (0) is ignored; when
+    both are disabled the cluster may collapse to one concept.
     """
     share = len(members) - 1
-    if demand <= 0:
-        return 0
-    cap = share if math.isinf(remaining) else int(remaining * share / demand)
+    cap = share
     if max_sources > 0:
         sources = len(_group_sources(concepts, members))
         cap = min(cap, len(members) - math.ceil(sources / max_sources))
+    if max_cluster_size > 0:
+        cap = min(cap, len(members) - math.ceil(len(members) / max_cluster_size))
     return max(0, min(cap, share))
 
 
@@ -1753,6 +1806,7 @@ def _top_k_merge(
     cap: int,
     *,
     max_sources: int,
+    max_cluster_size: int,
     similarity_margin: float,
     pair_similarity: Callable[[list[int], list[int]], float] | None,
 ) -> list[list[int]]:
@@ -1768,9 +1822,8 @@ def _top_k_merge(
 
     The rounds are bounded by the cluster's own size (a group at most
     doubles per round, so ceil(log2(m)) rounds suffice) and stop as soon as
-    a round merges fewer than its corpus-relative share of the budget
-    (ceil(cap / rounds)) — a round that no longer pays for itself ends the
-    collapse.
+    a round merges fewer than its share of the cap (ceil(cap / rounds)) —
+    a round that no longer pays for itself ends the collapse.
     """
     groups = [[member] for member in members]
     if cap <= 0 or pair_similarity is None:
@@ -1778,7 +1831,7 @@ def _top_k_merge(
 
     rounds = max(1, math.ceil(math.log2(len(members))))
     min_merges = math.ceil(cap / rounds)
-    budget = cap
+    remaining_pairs = cap
     floor: float | None = None
     for _ in range(rounds):
         pairs = [(pair_similarity(groups[i], groups[j]), i, j) for i in range(len(groups)) for j in range(i + 1, len(groups))]
@@ -1792,11 +1845,11 @@ def _top_k_merge(
         for score, left, right in pairs:
             if score < floor:
                 break
-            if merged >= budget:
+            if merged >= remaining_pairs:
                 break
             if left in partner or right in partner:
                 continue
-            if not _may_merge(concepts, groups[left], groups[right], max_sources):
+            if not _may_merge(concepts, groups[left], groups[right], max_sources, max_cluster_size):
                 continue
             partner[left] = right
             partner[right] = left
@@ -1804,8 +1857,8 @@ def _top_k_merge(
         if merged == 0:
             break
         groups = _apply_pairs(groups, partner)
-        budget -= merged
-        if merged < min_merges or budget <= 0:
+        remaining_pairs -= merged
+        if merged < min_merges or remaining_pairs <= 0:
             break
     return groups
 
@@ -1832,12 +1885,14 @@ def _may_merge(
     left: list[int],
     right: list[int],
     max_sources: int,
+    max_cluster_size: int = 0,
 ) -> bool:
-    """Whether the merged concept may hold its sources without breaking the cap."""
-    if max_sources <= 0:
-        return True
-    sources = set(_group_sources(concepts, left)) | set(_group_sources(concepts, right))
-    return len(sources) <= max_sources
+    """Whether the merged concept may hold its sources and members within the caps."""
+    if max_sources > 0:
+        sources = set(_group_sources(concepts, left)) | set(_group_sources(concepts, right))
+        if len(sources) > max_sources:
+            return False
+    return not (max_cluster_size > 0 and len(left) + len(right) > max_cluster_size)
 
 
 def _merged_concept(concepts: list[dict[str, Any]], members: list[int]) -> dict[str, Any]:
@@ -1878,40 +1933,36 @@ def _merged_concept(concepts: list[dict[str, Any]], members: list[int]) -> dict[
 
 def _log_merge_pass_summary(
     outcomes: list[ConceptClusterOutcome],
-    absorbed: int,
-    budget: float,
     pool_size: int,
     clusters: list[list[int]],
     concepts: list[dict[str, Any]],
 ) -> None:
-    """One summary per merge pass - refusals are pool-level events, not spam.
+    """One summary per merge pass when the local caps limit the merge.
 
-    The WARNING states the pool budget and the shape of the redundancy once;
-    per-cluster detail goes to DEBUG. The cluster sizes are the shape of the
-    redundancy: a refusal that names only the refused cluster leaves the next
-    run without the picture of what the merge wanted to do.
+    The WARNING states what the guards did and the shape of the redundancy
+    once; per-cluster detail goes to DEBUG. Fully merged pairwise clusters
+    need no warning - they appear at DEBUG only. The cluster sizes are the
+    shape of the redundancy: a summary that names only the refused cluster
+    leaves the next run without the picture of what the merge wanted to do.
     """
     refused = [outcome for outcome in outcomes if outcome.outcome == "refused"]
     partial = [outcome for outcome in outcomes if outcome.outcome == "partial"]
-    if not refused and not partial:
-        return
-    merged_pairs = absorbed + sum(outcome.merged_pairs for outcome in outcomes if outcome.outcome in ("partial", "merged_pairwise"))
-    budget_text = f"{merged_pairs} of {budget:.0f}" if budget != math.inf else str(merged_pairs)
-    logger.warning(
-        "Concept merge pool budget exhausted: %s pair slots merged; "
-        "%d cluster(s) refused in full (%d concepts, %d sources stay separate), "
-        "%d cluster(s) partially merged - pool %d concepts in %d clusters, largest: %s",
-        budget_text,
-        len(refused),
-        sum(outcome.size for outcome in refused),
-        sum(outcome.sources for outcome in refused),
-        len(partial),
-        pool_size,
-        len(clusters),
-        _cluster_distribution(clusters, concepts, pool_size),
-    )
+    if refused or partial:
+        logger.warning(
+            "Concept merge guard limited the merge: %d cluster(s) partially merged (%d of %d pairs), "
+            "%d refused (%d concepts, %d sources stay separate) - pool %d concepts in %d clusters, largest: %s",
+            len(partial),
+            sum(outcome.merged_pairs for outcome in partial),
+            sum(outcome.total_pairs for outcome in partial),
+            len(refused),
+            sum(outcome.size for outcome in refused),
+            sum(outcome.sources for outcome in refused),
+            pool_size,
+            len(clusters),
+            _cluster_distribution(clusters, concepts, pool_size),
+        )
     for outcome in outcomes:
-        if outcome.outcome in ("refused", "partial"):
+        if outcome.outcome in ("refused", "partial", "merged_pairwise"):
             logger.debug(
                 "Concept merge detail: %s - %s (%d concepts, %d sources, %d/%d pairs merged, guard: %s)",
                 ", ".join(outcome.names),
