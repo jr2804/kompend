@@ -231,8 +231,19 @@ class _SnapshotAgent:
     def factory(self, **_kwargs: object) -> MagicMock:
         agent = MagicMock()
         agent.result_type = GenerationOutput
-        agent.run.side_effect = self._run
+        agent.run_with_messages.side_effect = self._run_paired
         return agent
+
+    def _run_paired(
+        self,
+        deps: ToolGenerationDeps,
+        *,
+        run_id: str | None = None,
+        conversation_id: str | None = None,
+        **_kwargs: object,
+    ) -> tuple[GenerationOutput, list[Any]]:
+        """The pass loop unpacks ``(output, messages)``; the fake keeps one empty conversation."""
+        return self._run(deps, run_id=run_id, conversation_id=conversation_id), []
 
     def _run(
         self,
