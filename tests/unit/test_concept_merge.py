@@ -30,6 +30,8 @@ import pytest
 from kompend.compilation.flows.assembly import (
     ConceptMergeSettings,
     MergeStrategy,
+    _cluster_cap,
+    _may_merge,
     _plan_merge_groups,
     diagnose_concept_merge,
     merge_concepts_for_budget,
@@ -207,7 +209,6 @@ class TestDominantClusterWarning:
                 threshold=0.9,
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
-                max_reduction=0.5,
             )
 
         assert "largest cluster holds 10 of 10 concepts (100%)" in caplog.text
@@ -241,16 +242,15 @@ class TestDominantClusterWarning:
         assert "largest cluster holds" not in caplog.text
 
 
-class TestReductionGuard:
-    """A merge that would swallow the pool is refused, not applied."""
+class TestLocalGuardDefaults:
+    """The direct merge API keeps the local guards off by default."""
 
     def test_a_dominant_cluster_skips_embedding_merge_instead_of_partial_top_k(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         """Ten concepts in one embedding cluster: skip the embedding merge.
 
-        The old guard merged an arbitrary top-k share of a mis-calibrated
-        pool. Now the dominant cluster is detected before merging, the
-        embedding merge is skipped and the deterministic string/alias merge
-        runs instead: with distinct names nothing collapses.
+        The dominant cluster is detected before merging, the embedding merge
+        is skipped and the deterministic string/alias merge runs instead:
+        with distinct names nothing collapses.
         """
         vectors = {f"C{i}": [1.0, 0.0] for i in range(10)}
         monkeypatch.setattr(
@@ -266,15 +266,14 @@ class TestReductionGuard:
                 threshold=0.9,
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
-                max_reduction=0.5,
             )
 
         assert len(merged) == 10, "a dominant embedding cluster must not collapse by top-k"
         assert all(len(concept["sources"]) == 1 for concept in merged)
         assert any("skipping embedding merge" in record.message for record in caplog.records)
 
-    def test_a_merge_within_budget_still_applies(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """One pair merged out of four is a 25% reduction — inside the budget."""
+    def test_a_local_cap_disabled_by_default_merges_the_pair(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One pair merges when the local caps are at their disabled defaults."""
         vectors = {
             "A": [1.0, 0.0],
             "B": [0.99, 0.01],
@@ -298,19 +297,17 @@ class TestReductionGuard:
             threshold=0.9,
             string_threshold=0.7,
             jaccard_min_token_len=1,
-            max_reduction=0.5,
         )
 
-        # A and B merge (cos=1.0); C and D do not (cos=0.01). One concept
-        # removed out of four is a 25% reduction — inside the 50% budget.
+        # A and B merge; C and D do not.
         assert len(merged) == 3
         merged_names = {c["name"] for c in merged}
         assert "C" in merged_names
         assert "D" in merged_names
         assert any(len(c["sources"]) == 2 for c in merged)
 
-    def test_the_guard_is_off_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Without the guard the merge applies — the default is permissive."""
+    def test_local_caps_are_off_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Without local caps the merge applies — the direct defaults are permissive."""
         vectors = {f"C{i}": [1.0, 0.0] for i in range(5)}
         monkeypatch.setattr(
             "kompend.compilation.flows.assembly.make_provider",
@@ -367,14 +364,14 @@ class TestSourceGuard:
 
 
 class TestRefusalLogging:
-    """A refusal logs the shape of the redundancy, not only the verdict."""
+    """A limited merge logs the shape of the redundancy, not only the verdict."""
 
     def test_a_refusal_logs_the_cluster_size_distribution(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-        """The refusal names the largest clusters and the sources they hold.
+        """The summary names the largest clusters and the sources they hold.
 
-        The verdict alone ("230 concepts / 5 sources") says nothing about
-        what the merge wanted to do; the distribution shows the next run the
-        shape of the redundancy around it.
+        The verdict alone ("9 concepts / 9 sources") says nothing about what
+        the merge wanted to do; the distribution shows the next run the shape
+        of the redundancy around it.
         """
         vectors = {
             "A0": [1.0, 0.0],
@@ -400,20 +397,18 @@ class TestRefusalLogging:
                 threshold=0.9,
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
-                max_reduction=0.25,
+                max_sources=1,
             )
 
-        refusals = [record.message for record in caplog.records if "refused" in record.message]
-        assert refusals, "the guard must log the refusal"
-        assert any("4 concepts/4 sources" in message and "3 concepts/3 sources" in message for message in refusals), (
-            f"the refusal must carry the cluster-size distribution: {refusals}"
+        summaries = [record.message for record in caplog.records if "Concept merge guard limited the merge" in record.message]
+        assert summaries, "the guard must log the limited merge"
+        assert any("4 concepts/4 sources" in message and "3 concepts/3 sources" in message for message in summaries), (
+            f"the summary must carry the cluster-size distribution: {summaries}"
         )
-        assert any("pool 9 concepts in 3 clusters" in message for message in refusals)
+        assert any("pool 9 concepts in 3 clusters" in message for message in summaries)
 
     def test_refusals_summarize_once_per_pass(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-        """knox-dbg7: N refused clusters produce ONE warning - the histogram
-        appears once, not once per cluster.
-        """
+        """N refused clusters produce ONE warning - the histogram appears once."""
         vectors = {
             "A0": [1.0, 0.0],
             "A1": [0.99, 0.01],
@@ -438,18 +433,16 @@ class TestRefusalLogging:
                 threshold=0.9,
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
-                max_reduction=0.25,
+                max_sources=1,
             )
 
-        summaries = [r.message for r in caplog.records if r.levelno == logging.WARNING and "pool budget exhausted" in r.message]
+        summaries = [r.message for r in caplog.records if r.levelno == logging.WARNING and "Concept merge guard limited the merge" in r.message]
         assert len(summaries) == 1, f"one summary per pass: {summaries}"
         assert summaries[0].count("largest:") == 1
-        assert "2 cluster(s) refused in full" in summaries[0]
+        assert "3 refused (9 concepts, 9 sources stay separate)" in summaries[0]
 
     def test_per_cluster_detail_goes_to_debug(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-        """knox-dbg7: the refused clusters keep their per-cluster lines - at
-        DEBUG, where they cannot drown the WARNING summary.
-        """
+        """The limited clusters keep their per-cluster lines at DEBUG."""
         vectors = {
             "A0": [1.0, 0.0],
             "A1": [0.99, 0.01],
@@ -474,28 +467,26 @@ class TestRefusalLogging:
                 threshold=0.9,
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
-                max_reduction=0.25,
+                max_sources=1,
             )
 
         details = [r.message for r in caplog.records if r.levelno == logging.DEBUG and "Concept merge detail" in r.message]
-        assert len(details) == 2, details
-        assert all("guard:" in detail for detail in details)
+        assert len(details) == 3, details
+        assert all("guard: max_sources" in detail for detail in details)
 
     def test_the_sweep_path_stays_silent(self, caplog: pytest.LogCaptureFixture) -> None:
-        """knox-dbg7: log=False computes the same plan without a single
-        record; log=True still reports one summary.
-        """
+        """log=False computes the same plan without a single record; log=True reports one summary."""
         concepts = [_concept(name, f"s{i}") for i, name in enumerate(("A", "B", "C", "D", "E"))]
         groups = {0: [0, 1, 2], 1: [3, 4]}
 
         with caplog.at_level(logging.DEBUG):
-            _plan_merge_groups(concepts, groups, max_reduction=0.2, log=False)
+            _plan_merge_groups(concepts, groups, max_sources=1, log=False)
         assert caplog.records == []
 
         caplog.clear()
         with caplog.at_level(logging.DEBUG):
-            _plan_merge_groups(concepts, groups, max_reduction=0.2, log=True)
-        summaries = [r.message for r in caplog.records if "pool budget exhausted" in r.message]
+            _plan_merge_groups(concepts, groups, max_sources=1, log=True)
+        summaries = [r.message for r in caplog.records if "Concept merge guard limited the merge" in r.message]
         assert len(summaries) == 1
 
 
@@ -550,11 +541,10 @@ class TestOversizedCluster:
 
         The corpus is several revisions of the same documentation, so the
         extraction finds every topic three times and the cluster holds
-        twelve of the twenty concepts. Merging it whole would swallow the
-        pool, so the guard refuses — but the refusal must not leave twelve
-        near-duplicates behind: the top-K merge takes the revisions of each
-        topic, the four topics stay four concepts, and the pool shrinks to a
-        corpus-relative count.
+        twelve of the twenty-four concepts. Merging it whole would exceed
+        the source cap, so the cluster takes the pairwise top-K path: the
+        top-K merge takes the revisions of each topic, the four topics stay
+        four concepts, and the pool shrinks to a corpus-relative count.
         """
         vectors = _revisions_and_fillers()
         monkeypatch.setattr(
@@ -570,7 +560,6 @@ class TestOversizedCluster:
                 threshold=0.82,
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
-                max_reduction=0.5,
                 max_sources=3,
                 similarity_margin=0.95,
             )
@@ -586,22 +575,27 @@ class TestOversizedCluster:
         for topic in topics:
             assert len(topic["sources"]) == 3, "the three revisions of a topic merge"
             assert len({source.split("-", 1)[1].split(" r")[0] for source in topic["sources"]}) == 1, "a merged concept holds one topic only"
-        assert any("refused" in record.message for record in caplog.records)
+        assert any("Concept merge guard limited the merge" in record.message for record in caplog.records)
+        assert any("partially merged (8 of 11 pairs)" in record.message for record in caplog.records)
 
 
 class TestTwoWholeClusters:
-    """Two clusters, one refused: the refusal has to hold."""
+    """Two clusters under a local cluster-size cap."""
 
-    def test_a_refused_cluster_keeps_its_members_separate(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-        """A cluster the budget cannot cover is refused, not merged anyway.
+    def test_a_cluster_over_max_cluster_size_merges_within_the_cap(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """A cluster over max_cluster_size merges pairwise within the cap.
 
-        Two clusters of four concepts each in a pool of ten: the budget
-        (max_reduction 0.5) is five concepts, so the first cluster's three
-        absorptions fit and the second's three do not. The second is
-        refused - and a refusal that only logs, while the code merges the
-        cluster anyway, is the failure the guard exists to prevent.
+        Two clusters of four identical concepts each with max_cluster_size=2:
+        each cluster's cap is 4 - ceil(4/2) = 2 pairs, so each cluster ends as
+        two concepts holding two concepts/sources each, never one whole
+        cluster.
         """
-        vectors = _two_clusters()
+        vectors = {
+            **{f"one {index}": [1.0, 0.0, 0.0] for index in range(4)},
+            **{f"two {index}": [0.0, 1.0, 0.0] for index in range(4)},
+            "lone a": [0.0, 0.0, 1.0],
+            "lone b": [-1.0, 0.0, 0.0],
+        }
         monkeypatch.setattr(
             "kompend.compilation.flows.assembly.make_provider",
             lambda _model: _FakeProvider(vectors),
@@ -615,14 +609,16 @@ class TestTwoWholeClusters:
                 threshold=0.9,
                 string_threshold=0.7,
                 jaccard_min_token_len=1,
-                max_reduction=0.5,
+                max_cluster_size=2,
             )
 
-        # The pool lost at most the budget's five concepts; a refused
-        # cluster that was merged anyway would take nine.
-        assert len(merged) >= 5, "the refused cluster must not be merged"
-        assert len(merged) <= 8, f"the merge exceeded its budget: {len(merged)} of {len(concepts)} left"
-        assert any("refused" in record.message for record in caplog.records)
+        assert len(merged) == 6, "each cluster becomes two concepts plus two singletons"
+        assert all(len(concept["sources"]) <= 2 for concept in merged)
+        collapsed = [concept for concept in merged if len(concept["sources"]) == 2]
+        assert len(collapsed) == 4
+        assert not any(len(concept["sources"]) > 2 for concept in merged)
+        assert any("Concept merge guard limited the merge" in record.message for record in caplog.records)
+        assert any("partially merged (4 of 6 pairs)" in record.message for record in caplog.records)
 
     def test_two_clusters_both_merge_without_a_key_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A second multi-member cluster is merged, not a lookup failure.
@@ -645,7 +641,6 @@ class TestTwoWholeClusters:
             threshold=0.9,
             string_threshold=0.7,
             jaccard_min_token_len=1,
-            max_reduction=1.0,
         )
 
         # Both clusters collapsed: eight concepts became two, and the two
@@ -874,6 +869,7 @@ class TestDominantClusterFallback:
         )
 
         assert report.strategy is MergeStrategy.DOMINANT_FALLBACK
+        assert report.fallback_reason == "dominant"
         assert report.dominant is True
         assert report.largest_cluster == 10
         assert report.largest_cluster_share == 1.0
@@ -917,18 +913,33 @@ class TestModelProfileCalibration:
 
         budget = BudgetConfig(
             concept_merge_threshold=0.9,
-            concept_merge_profiles={"embeddinggemma-2:440m": ConceptMergeProfile(threshold=0.6, name_weight=0.7, max_sources=3)},
+            concept_merge_profiles={
+                "embeddinggemma-2:440m": ConceptMergeProfile(
+                    threshold=0.6,
+                    name_weight=0.7,
+                    max_sources=3,
+                    max_cluster_size=8,
+                    collapse_share=0.7,
+                    stability_delta=0.05,
+                ),
+            },
         )
 
         matched = ConceptMergeSettings.from_budget(budget, "ollama/embeddinggemma-2:440m")
         assert matched.threshold == 0.6
         assert matched.name_weight == 0.7
         assert matched.max_sources == 3
+        assert matched.max_cluster_size == 8
+        assert matched.collapse_share == 0.7
+        assert matched.stability_delta == 0.05
         assert matched.string_threshold == budget.concept_string_merge_threshold
 
         fallback = ConceptMergeSettings.from_budget(budget, "ollama/other-model")
         assert fallback.threshold == 0.9
         assert fallback.max_sources == budget.concept_merge_max_sources
+        assert fallback.max_cluster_size == budget.concept_merge_max_cluster_size
+        assert fallback.collapse_share == budget.concept_merge_collapse_share
+        assert fallback.stability_delta == budget.concept_merge_stability_delta
 
     def test_profile_threshold_changes_the_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
 
@@ -947,6 +958,10 @@ class TestModelProfileCalibration:
         relaxed = BudgetConfig(
             concept_merge_threshold=0.9,
             concept_merge_borderline_band=0.0,
+            # A two-concept pool puts 100% of its potential reduction in one
+            # cluster, which the default collapse guard would treat as a
+            # collapse; this test isolates the profile's threshold override.
+            concept_merge_collapse_share=1.0,
             concept_merge_profiles={"fake/model": ConceptMergeProfile(threshold=0.5)},
         )
 
@@ -1243,7 +1258,6 @@ class TestDiagnosticsReport:
             "fake/model",
             threshold=0.82,
             string_threshold=0.7,
-            max_reduction=0.5,
             max_sources=3,
             similarity_margin=0.95,
             sweep=[0.82],
@@ -1287,6 +1301,205 @@ class TestDiagnosticsReport:
         expected = _report(concepts)
         for order in permutations(concepts):
             assert _report(list(order)) == expected
+
+
+class TestLocalCapMath:
+    """The cluster cap and pair admissibility follow the local caps only."""
+
+    def test_cluster_cap_takes_the_smaller_enabled_local_cap(self) -> None:
+        concepts = [_concept(f"C{i}", f"s{i}") for i in range(12)]
+        members = list(range(12))
+
+        # 12 sources at max_sources=3 => 12 - ceil(12/3) = 8.
+        assert _cluster_cap(members, concepts, max_sources=3, max_cluster_size=0) == 8
+        # 12 members at max_cluster_size=4 => 12 - ceil(12/4) = 9.
+        assert _cluster_cap(members, concepts, max_sources=0, max_cluster_size=4) == 9
+        assert _cluster_cap(members, concepts, max_sources=3, max_cluster_size=4) == 8
+        # Both caps disabled: the cluster may collapse to one concept.
+        assert _cluster_cap(members, concepts, max_sources=0, max_cluster_size=0) == 11
+
+    def test_may_merge_enforces_both_caps(self) -> None:
+        concepts = [_concept("A", "s1"), _concept("B", "s2"), _concept("C", "s1")]
+
+        assert _may_merge(concepts, [0], [1], max_sources=1, max_cluster_size=0) is False
+        assert _may_merge(concepts, [0], [2], max_sources=1, max_cluster_size=0) is True
+        assert _may_merge(concepts, [0, 2], [1], max_sources=0, max_cluster_size=2) is False
+        assert _may_merge(concepts, [0, 2], [1], max_sources=3, max_cluster_size=3) is True
+
+    def test_max_cluster_size_triggers_pairwise_merge_with_its_guard(self) -> None:
+        concepts = [_concept(f"c{i}", f"s{i}") for i in range(4)]
+
+        result, outcomes = _plan_merge_groups(
+            concepts,
+            {0: [0, 1, 2, 3]},
+            max_cluster_size=2,
+            pair_similarity=lambda _left, _right: 1.0,
+            log=False,
+        )
+
+        assert len(result) == 2
+        assert all(len(concept["sources"]) == 2 for concept in result)
+        assert len(outcomes) == 1
+        assert outcomes[0].guard == "max_cluster_size"
+        assert outcomes[0].outcome == "partial"
+        assert outcomes[0].merged_pairs == 2
+        assert outcomes[0].total_pairs == 3
+
+    def test_a_cluster_within_max_cluster_size_merges_whole(self) -> None:
+        concepts = [_concept(f"c{i}", f"s{i}") for i in range(3)]
+
+        result, outcomes = _plan_merge_groups(concepts, {0: [0, 1, 2]}, max_cluster_size=3, log=False)
+
+        assert len(result) == 1
+        assert outcomes[0].outcome == "merged_whole"
+        assert outcomes[0].guard == ""
+
+
+class TestVetoedClusters:
+    """A vetoed cluster keeps its members separate with the decision-model guard."""
+
+    def test_vetoed_cluster_stays_separate_with_decision_model_guard(self, caplog: pytest.LogCaptureFixture) -> None:
+        concepts = [_concept(f"c{i}", f"s{i}") for i in range(3)]
+
+        with caplog.at_level(logging.WARNING):
+            result, outcomes = _plan_merge_groups(concepts, {0: [0, 1, 2]}, vetoed=[0], log=True)
+
+        assert len(result) == 3
+        assert outcomes[0].outcome == "refused"
+        assert outcomes[0].guard == "decision_model"
+        assert outcomes[0].merged_pairs == 0
+        assert outcomes[0].merged_groups == ()
+        assert any("1 refused" in record.message for record in caplog.records)
+
+    def test_unvetoed_cluster_still_merges_whole(self) -> None:
+        concepts = [_concept(f"c{i}", f"s{i}") for i in range(5)]
+
+        result, outcomes = _plan_merge_groups(concepts, {0: [0, 1, 2], 1: [3, 4]}, vetoed=[1], log=False)
+
+        assert len(result) == 3
+        assert outcomes[0].outcome == "merged_whole"
+        assert outcomes[1].outcome == "refused"
+        assert outcomes[1].guard == "decision_model"
+
+
+class TestCollapseShareGuard:
+    """A clustering dominated by its largest clusters falls back to string merge."""
+
+    def test_largest_clusters_over_share_fall_back_to_string_merge(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        vectors = {
+            **{name: [1.0, 0.0, 0.0] for name in ("Alpha One", "Alpha Two", "Alpha Three", "Alpha Four")},
+            **{name: [0.0, 1.0, 0.0] for name in ("Beta One", "Beta Two", "Beta Three")},
+            "Gamma": [0.0, 0.0, 1.0],
+            "Delta": [-1.0, 0.0, 0.0],
+        }
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s-{name}") for name in vectors]
+
+        with caplog.at_level(logging.WARNING):
+            report = diagnose_concept_merge(
+                concepts,
+                "fake/model",
+                threshold=0.9,
+                string_threshold=0.99,
+                borderline_band=0.0,
+                stability_delta=0.0,
+                collapse_share=0.5,
+                sweep=[0.9],
+            )
+
+        assert report.strategy is MergeStrategy.GUARD_FALLBACK
+        assert report.fallback_reason == "collapse_share"
+        assert report.removed == 0
+        assert "three largest clusters hold 5 of 5 potential reductions (100% > 50%)" in caplog.text
+        assert [entry.threshold for entry in report.threshold_sensitivity] == [0.9]
+
+    def test_spread_clusters_pass_the_collapse_share_guard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        words = ("Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Kappa")
+        vectors: dict[str, list[float]] = {}
+        for index, word in enumerate(words):
+            basis = [0.0] * len(words)
+            basis[index] = 1.0
+            for side in ("One", "Two"):
+                vectors[f"Topic {word} {side}"] = basis
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s-{name}") for name in vectors]
+
+        report = diagnose_concept_merge(
+            concepts,
+            "fake/model",
+            threshold=0.9,
+            string_threshold=0.99,
+            borderline_band=0.0,
+            stability_delta=0.0,
+            collapse_share=0.5,
+            sweep=[0.9],
+        )
+
+        assert report.strategy is MergeStrategy.EMBEDDING
+        assert report.fallback_reason == ""
+        assert report.removed == 10
+
+
+class TestStabilityGuard:
+    """A threshold sitting on a clustering cliff falls back to string merge."""
+
+    def test_a_threshold_on_a_cliff_falls_back_to_string_merge(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING):
+            report = self._report(monkeypatch, self._vectors(cliff=True), delta=0.05)
+
+        assert report.strategy is MergeStrategy.GUARD_FALLBACK
+        assert report.fallback_reason == "stability"
+        assert report.removed == 0
+        assert "stability cliff" in caplog.text
+        assert [entry.threshold for entry in report.threshold_sensitivity] == [0.8]
+
+    def test_a_flat_threshold_passes_the_stability_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        report = self._report(monkeypatch, self._vectors(cliff=False), delta=0.05)
+
+        assert report.strategy is MergeStrategy.EMBEDDING
+        assert report.fallback_reason == ""
+        assert report.removed == 1
+
+    def test_zero_delta_disables_the_stability_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        report = self._report(monkeypatch, self._vectors(cliff=True), delta=0.0)
+
+        assert report.strategy is MergeStrategy.EMBEDDING
+        assert report.fallback_reason == ""
+        assert report.removed == 1
+
+    def _vectors(self, *, cliff: bool) -> dict[str, list[float]]:
+        beta = [0.82, math.sqrt(1.0 - 0.82**2), 0.0] if cliff else [1.0, 0.0, 0.0]
+        return {
+            "Alpha": [1.0, 0.0, 0.0],
+            "Beta": beta,
+            "Gamma": [0.0, 0.0, 1.0],
+            "Delta": [-1.0, 0.0, 0.0],
+        }
+
+    def _report(self, monkeypatch: pytest.MonkeyPatch, vectors: dict[str, list[float]], *, delta: float) -> Any:
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+        concepts = [_concept(name, f"s-{name}") for name in vectors]
+        return diagnose_concept_merge(
+            concepts,
+            "fake/model",
+            threshold=0.8,
+            string_threshold=0.99,
+            name_weight=0.0,
+            name_min_similarity=0.0,
+            borderline_band=0.0,
+            collapse_share=1.0,
+            stability_delta=delta,
+            sweep=[0.8],
+        )
 
 
 def _two_clusters() -> dict[str, list[float]]:

@@ -895,6 +895,30 @@ class TestRemovedConfigKeys:
         assert not hasattr(model.compile.budget, "min_concept_sources")
         assert not hasattr(model.compile.budget, "max_concept_pages")
 
+    def test_removed_max_reduction_key_is_stripped_with_a_warning(self, tmp_path: Any, monkeypatch: Any, caplog: pytest.LogCaptureFixture) -> None:
+        """knox-8vyb: the pool-wide merge budget is gone; an old vault still loads."""
+        config_file = tmp_path / "kompend.toml"
+        config_file.write_text(
+            "[compile.budget]\nconcept_merge_max_reduction = 0.3\nconcept_merge_threshold = 0.9\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
+        with caplog.at_level("WARNING"):
+            cfg = resolve_config()
+            model = cfg.kompend
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("compile.budget.concept_merge_max_reduction" in message for message in messages)
+        assert not hasattr(model.compile.budget, "concept_merge_max_reduction")
+        assert "concept_merge_max_reduction" in REMOVED_KEYS["compile.budget"]
+        assert model.compile.budget.concept_merge_threshold == 0.9
+        assert model.compile.budget.concept_merge_max_cluster_size == 24
+        assert model.compile.budget.concept_merge_collapse_share == 0.5
+        assert model.compile.budget.concept_merge_stability_delta == 0.02
+        report = check_config_file(config_file)
+        assert any("compile.budget.concept_merge_max_reduction" in entry.key for entry in report.entries)
+
     def test_removed_compiler_and_wicer_keys_are_stripped_with_a_warning(self, tmp_path: Any, monkeypatch: Any, caplog: pytest.LogCaptureFixture) -> None:
         """knox-m83i.4: compiler selection and the whole-corpus WiCER budgets are
         gone - old vault configs carrying them are stripped with a warning.
@@ -1419,12 +1443,36 @@ class TestConceptMergeConfig:
         monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_DOMINANT_SHARE", "0.4")
         monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_BORDERLINE_BAND", "0.05")
         monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_DECISION_MAX_PAIRS", "12")
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_MAX_CLUSTER_SIZE", "8")
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_COLLAPSE_SHARE", "0.6")
+        monkeypatch.setenv("KOMP_BUDGET_CONCEPT_MERGE_STABILITY_DELTA", "0.05")
         result = read_env_vars()["compile"]["budget"]
         assert result["concept_merge_name_weight"] == 0.6
         assert result["concept_merge_name_min_similarity"] == 0.65
         assert result["concept_merge_dominant_share"] == 0.4
         assert result["concept_merge_borderline_band"] == 0.05
         assert result["concept_merge_decision_max_pairs"] == 12
+        assert result["concept_merge_max_cluster_size"] == 8
+        assert result["concept_merge_collapse_share"] == 0.6
+        assert result["concept_merge_stability_delta"] == 0.05
+
+    def test_local_cap_defaults_and_bounds(self) -> None:
+        budget = BudgetConfig()
+        assert budget.concept_merge_max_sources == 24
+        assert budget.concept_merge_max_cluster_size == 24
+        assert budget.concept_merge_collapse_share == 0.5
+        assert budget.concept_merge_stability_delta == 0.02
+        assert "concept_merge_max_reduction" not in type(budget).model_fields
+        with pytest.raises(ValidationError):
+            BudgetConfig(concept_merge_collapse_share=0.0)
+        with pytest.raises(ValidationError):
+            BudgetConfig(concept_merge_collapse_share=1.1)
+        with pytest.raises(ValidationError):
+            BudgetConfig(concept_merge_stability_delta=-0.01)
+        with pytest.raises(ValidationError):
+            BudgetConfig(concept_merge_stability_delta=0.25)
+        with pytest.raises(ValidationError):
+            BudgetConfig(concept_merge_max_cluster_size=-1)
 
     def test_profile_resolves_from_project_toml(self, monkeypatch: Any, tmp_path: Path) -> None:
         (tmp_path / "kompend.toml").write_text(
