@@ -7,10 +7,14 @@ from pydantic_ai.exceptions import ModelQuotaExceededError
 
 from kompend.agents import decision as decision_module
 from kompend.agents.decision import (
+    ConceptClusterAgent,
+    ConceptClusterDeps,
+    ConceptClusterEntry,
     ConceptMergeAgent,
     ConceptMergeDeps,
     DecisionAgent,
     DecisionDeps,
+    decide_concept_cluster,
     decide_concept_merge,
     decide_error_action,
     decide_unit_adaptation,
@@ -20,6 +24,7 @@ from kompend.compilation.adaptation import AdaptationSignal
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.utils.exceptions import LLMTransientError
 from kompend.llm.decision import (
+    ConceptClusterDecision,
     ConceptMergeDecision,
     ConceptMergeOutcome,
     DecisionState,
@@ -161,6 +166,43 @@ class TestDecideUnitAdaptation:
             context_budget=None,
             last_error="boom",
         )
+
+
+class TestDecideConceptCluster:
+    def test_verdict_maps_one_page_to_same_concept_and_passes_full_entries(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[ConceptClusterDeps] = []
+
+        def _run(self: ConceptClusterAgent, deps: ConceptClusterDeps) -> ConceptClusterDecision:
+            seen.append(deps)
+            return ConceptClusterDecision(one_page=True)
+
+        monkeypatch.setattr(ConceptClusterAgent, "run", _run)
+        config = DecisionConfig(enabled=True, model="typesafe/jev-latest")
+        entries = (
+            ConceptClusterEntry(name="MOS", definition="mean opinion score"),
+            ConceptClusterEntry(name="MOS-LQO", definition="objective MOS"),
+        )
+        outcome = decide_concept_cluster(config, entries=entries)
+        assert outcome == ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+        assert seen[0].entries == entries
+
+    def test_disabled_returns_not_configured_without_building_an_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _fail(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("no agent may be built when the sidecar is disabled")
+
+        monkeypatch.setattr(decision_module, "ConceptClusterAgent", _fail)
+        outcome = decide_concept_cluster(DecisionConfig(), entries=(ConceptClusterEntry(name="A"),))
+        assert outcome == ConceptMergeOutcome(state=DecisionState.NOT_CONFIGURED)
+
+    def test_agent_failure_is_unavailable_and_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(self: ConceptClusterAgent, deps: ConceptClusterDeps) -> ConceptClusterDecision:
+            raise RuntimeError("sidecar down")
+
+        monkeypatch.setattr(ConceptClusterAgent, "run", _boom)
+        config = DecisionConfig(enabled=True, model="typesafe/jev-latest")
+        outcome = decide_concept_cluster(config, entries=(ConceptClusterEntry(name="A"),))
+        assert outcome == ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
+        assert outcome.same_concept is None
 
 
 class TestDecideConceptMerge:

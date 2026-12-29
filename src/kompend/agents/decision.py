@@ -27,6 +27,7 @@ from kompend.core.config._configs import DecisionConfig
 from kompend.core.utils.exceptions import LLMTransientError
 from kompend.llm.decision import (
     CitationPresenceVerdict,
+    ConceptClusterDecision,
     ConceptMergeDecision,
     ConceptMergeOutcome,
     DecisionState,
@@ -527,7 +528,7 @@ class ConceptClusterDeps:
 
 SPEC_CONCEPT_CLUSTER: Final[AgentSpec] = AgentSpec(
     name="concept_cluster",
-    result_type=ConceptMergeDecision,
+    result_type=ConceptClusterDecision,
     deps_type=ConceptClusterDeps,
     template_name="concept_cluster.md.j2",
     system_template_name="concept_cluster_system.md.j2",
@@ -536,8 +537,8 @@ SPEC_CONCEPT_CLUSTER: Final[AgentSpec] = AgentSpec(
 )
 
 
-class ConceptClusterAgent(KompendAgentBase[ConceptMergeDecision, ConceptClusterDeps]):
-    """Decision model that says whether a cluster's entries name one concept."""
+class ConceptClusterAgent(KompendAgentBase[ConceptClusterDecision, ConceptClusterDeps]):
+    """Decision model that says whether a cluster's entries belong on one coarse page."""
 
     spec: ClassVar[AgentSpec | None] = SPEC_CONCEPT_CLUSTER
     temperature: float | None = 0.0
@@ -545,7 +546,7 @@ class ConceptClusterAgent(KompendAgentBase[ConceptMergeDecision, ConceptClusterD
 
 #: Builds (or reuses) the cluster-review agent for one model string, mirroring
 #: :data:`ConceptMergeAgentFactory` for cluster verdicts.
-type ConceptClusterAgentFactory = Callable[[str], KompendAgentBase[ConceptMergeDecision, ConceptClusterDeps]]
+type ConceptClusterAgentFactory = Callable[[str], KompendAgentBase[ConceptClusterDecision, ConceptClusterDeps]]
 
 
 @dataclass
@@ -633,16 +634,18 @@ def decide_concept_cluster(
     fallback_models: Sequence[str] | None = None,
     agent_factory: ConceptClusterAgentFactory | None = None,
 ) -> ConceptMergeOutcome:
-    """Ask the decision model whether a cluster's entries name one concept.
+    """Ask the decision model whether a cluster's entries belong on one coarse page.
 
     The cluster analogue of :func:`decide_concept_merge`: the entries already
     cleared the corpus's embedding similarity threshold, and this verdict
-    decides whether they collapse onto one page. Returns a
-    :class:`ConceptMergeOutcome` with the same three states - ``ANSWERED``
-    carries the verdict, ``NOT_CONFIGURED`` means the sidecar is off,
-    ``UNAVAILABLE`` means a configured model did not answer (the caller keeps
-    the members separate - fail closed). A quota-dead primary fails over to
-    the configured fallback chain before the call is declared unavailable.
+    decides whether they collapse onto one page under the coarse-category
+    policy (a topic family / umbrella concept, not only exact synonyms).
+    Returns a :class:`ConceptMergeOutcome` with the same three states -
+    ``ANSWERED`` carries the verdict (``one_page`` as ``same_concept``),
+    ``NOT_CONFIGURED`` means the sidecar is off, ``UNAVAILABLE`` means a
+    configured model did not answer (the caller keeps the members separate -
+    fail closed). A quota-dead primary fails over to the configured fallback
+    chain before the call is declared unavailable.
     """
     model_string = decision_model_string(config)
     if model_string is None or config is None:
@@ -667,7 +670,7 @@ def decide_concept_cluster(
             return ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
         if position > 0:
             logger.info("Decision model failed over to '%s'", candidate)
-        return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=bool(decision.same_concept))
+        return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=bool(decision.one_page))
     logger.warning("Decision model unavailable (%s) - keeping the cluster's members separate", last_exc)
     return ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
 

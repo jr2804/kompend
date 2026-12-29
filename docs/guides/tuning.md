@@ -174,10 +174,11 @@ where page counts come from - not from the generation loop.
   band never cost a model call. Rejected and unjudged pairs are the report's
   `review_queue`. Clusters of at least `concept_merge_review_min_size`
   concepts are judged the same way - whether their entries, each with its
-  full definition, name one concept. An accepted cluster merges (the local
-  caps may still split it); a rejected or unavailable cluster keeps its
-  members separate (fail closed). `concept_merge_review_clusters = false`
-  never judges clusters.
+  full definition, belong on one coarse page (topic family / umbrella concept;
+  fewer, coarser categories are preferred, false only for clearly different
+  topics). An accepted cluster merges (the local caps may still split it); a
+  rejected or unavailable cluster keeps its members separate (fail closed).
+  `concept_merge_review_clusters = false` never judges clusters.
 
 ### Calibrating the merge threshold
 

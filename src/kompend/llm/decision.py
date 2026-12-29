@@ -155,6 +155,26 @@ class ConceptMergeDecision(BaseModel):
     )
 
 
+class ConceptClusterDecision(BaseModel):
+    """A decision model's verdict on a cluster of similar concept entries.
+
+    One boolean, like every judge verdict: the grammar carries one narrow
+    answer per request. ``one_page`` is true when the cluster's entries should
+    share one coarse page as one topic family - the concept merge prefers
+    fewer, coarser categories over many near-duplicate pages.
+    """
+
+    one_page: bool = Field(
+        description=(
+            "True when these entries should share one page as one coarse topic family: alternative "
+            "names, acronyms and expansions, synonyms, renames, or closely related variants and "
+            "aspects of the same concept. Prefer grouping closely related entries - fewer, coarser "
+            "categories are preferred over many near-duplicate pages. False only when the entries "
+            "belong to clearly different topics."
+        )
+    )
+
+
 class RefinementGateDecision(BaseModel):
     """A decision model's verdict on a borderline refinement candidate.
 
@@ -250,6 +270,7 @@ class CitationPresenceVerdict(BaseModel):
 DECISION_RESULT_TYPES: Final[tuple[tuple[str, type[BaseModel]], ...]] = (
     ("error-triage", ErrorDecision),
     ("concept-merge-verdict", ConceptMergeDecision),
+    ("concept-cluster-verdict", ConceptClusterDecision),
     ("refinement-gate-verdict", RefinementGateDecision),
     ("query-intent", QueryIntentDecision),
     ("figure-relevance", FigureRelevanceDecision),

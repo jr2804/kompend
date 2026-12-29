@@ -23,10 +23,12 @@ import json
 import logging
 import math
 from itertools import permutations
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from kompend.compilation.flows import assembly as assembly_module
 from kompend.compilation.flows.assembly import (
     ConceptMergeSettings,
     MergeStrategy,
@@ -1202,6 +1204,13 @@ class TestDecisionAdjudication:
 
 class TestConceptClusterReview:
     """Large clusters are judged by the decision model before they merge (A1)."""
+
+    def test_prompt_identity_includes_the_typed_question(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The schema description is the decision model's question; reword it and cached verdicts miss."""
+        before = assembly_module.concept_cluster_prompt_identity()
+        fake = SimpleNamespace(model_fields={"one_page": SimpleNamespace(description="a different question")})
+        monkeypatch.setattr(assembly_module, "ConceptClusterDecision", fake)
+        assert assembly_module.concept_cluster_prompt_identity() != before
 
     def test_review_accepts_clusters_and_records_verdicts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._patch_vectors(monkeypatch)

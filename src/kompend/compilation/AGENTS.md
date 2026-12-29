@@ -201,11 +201,13 @@ merging and targeted refinement behind an improvement gate (`kompend refine`).
   Clusters of at least `concept_merge_review_min_size` concepts (largest
   first, up to `concept_merge_review_max_clusters`) are reviewed the same way
   by `decide_concept_cluster` - whether their entries, each with name, type
-  and FULL definition, name one concept; an accepted cluster merges under the
-  local caps, a rejected or unavailable one keeps its members separate (guard
-  `decision_model`), and `concept_merge_review_clusters = false` never
-  judges. The review runs only on the embedding path, after the pair
-  adjudication and after the collapse/stability checks.
+  and FULL definition, belong on one coarse page (topic family / umbrella
+  concept; the coarse-category policy, not exact synonyms only); an accepted
+  cluster merges under the local caps, a rejected or unavailable one keeps its
+  members separate (guard `decision_model`), and
+  `concept_merge_review_clusters = false` never judges. The review runs only
+  on the embedding path, after the pair adjudication and after the
+  collapse/stability checks.
 - **Every request is sized by the shared planner**
   (`kompend.llm.request_budget.RequestBudget`, through
   `kompend.agents.context.ContextGovernor` when the stage declares a

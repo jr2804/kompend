@@ -35,7 +35,7 @@ from kompend.core.models.enums import EdgeType, MetadataField
 from kompend.core.models.structured import StructuredEquation, structured_to_text
 from kompend.core.templates import get_template_loader
 from kompend.core.text.matching import cosine, similarity
-from kompend.llm.decision import ConceptMergeOutcome, DecisionState
+from kompend.llm.decision import ConceptClusterDecision, ConceptMergeOutcome, DecisionState
 from kompend.logging import get_logger
 from kompend.rag.embedding_pydantic import make_provider
 
@@ -1562,14 +1562,16 @@ def _review_clusters(
     cache_identity: Mapping[str, str] | None,
     ignore_model: bool,
 ) -> tuple[set[int], tuple[ConceptClusterDecisionRecord, ...]]:
-    """Ask the decision model whether each large cluster names one concept.
+    """Ask the decision model whether each large cluster belongs on one coarse page.
 
     The A1 judge layer of the merge: clusters with at least
     ``settings.review_min_size`` members, largest first (up to
-    ``settings.review_max_clusters``), are judged before the plan. An accepted
-    cluster is planned as usual - the local caps may still split it; a
-    rejected or unavailable cluster keeps its members separate (fail closed).
-    Verdicts are cached in the decision layer, accepted and rejected alike.
+    ``settings.review_max_clusters``), are judged before the plan. The
+    question carries the coarse-category policy - one topic family / umbrella
+    concept sharing a page, not merely exact synonyms. An accepted cluster is
+    planned as usual - the local caps may still split it; a rejected or
+    unavailable cluster keeps its members separate (fail closed). Verdicts are
+    cached in the decision layer, accepted and rejected alike.
     """
     if decision is None or not settings.review_clusters or settings.review_max_clusters <= 0 or decision.resolved_model() is None:
         return set(), ()
@@ -1689,7 +1691,12 @@ def concept_cluster_cache_identity(decision: DecisionConfig | None, *, ignore_mo
 
 
 def concept_cluster_prompt_identity() -> str:
-    """A hash of the cluster-review templates (part of the cache key)."""
+    """A hash of the cluster-review templates and the typed question (cache key).
+
+    The schema field description IS the question a decision model answers, so
+    a reworded question invalidates the cached verdicts exactly like a changed
+    template does.
+    """
     loader = get_template_loader()
     parts: list[str] = []
     for template in _CONCEPT_CLUSTER_TEMPLATES:
@@ -1697,6 +1704,8 @@ def concept_cluster_prompt_identity() -> str:
             parts.append(loader.get_text(template))
         except FileNotFoundError:
             parts.append(template)
+    question = ConceptClusterDecision.model_fields["one_page"].description or ""
+    parts.append("question:one_page:" + question)
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
