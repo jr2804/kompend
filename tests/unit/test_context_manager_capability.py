@@ -344,6 +344,15 @@ class TestCompactionCounter:
         assert inner.calls == 1
         assert tracker.compactions == 1
 
+    async def test_a_non_reducing_result_counts_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
+        tracker = UsageTracker()
+        gate = GrowthGatedCompaction(strategy=_NonReducingStub(), min_growth_tokens=1_000, trigger_tokens=50_000, usage_tracker=tracker)
+        with caplog.at_level(logging.INFO, logger="kompend.agents.context_manager"):
+            result = await gate.compact_history(_ctx(), _request(_short_history()))
+        assert result is not None
+        assert tracker.compactions == 0
+        assert "Context compaction fired" not in caplog.text
+
     def test_the_builders_forward_the_tracker(self) -> None:
         tracker = UsageTracker()
         sliding = build_sliding_compaction(context_window=50_000, compress_threshold=0.9, keep_messages=10, usage_tracker=tracker)
@@ -363,6 +372,17 @@ class _FoldingStub(AbstractCapability[object]):
             raise self.raises
         part = CompactionPart(content="folded history summary", kind="summary")
         messages = [ModelRequest(parts=[part]), *request.messages[-1:]]
+        return CompactionResult(messages=messages, part=part, handler="stub")
+
+
+@_dc
+class _NonReducingStub(AbstractCapability[object]):
+    """A strategy result whose history is not smaller than the input."""
+
+    async def compact_history(self, ctx: RunContext[object], request: CompactionRequest) -> Any:
+        del ctx
+        part = CompactionPart(content="history summary kept without shrinking", kind="summary")
+        messages = [ModelRequest(parts=[part]), *request.messages]
         return CompactionResult(messages=messages, part=part, handler="stub")
 
 

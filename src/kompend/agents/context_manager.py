@@ -226,15 +226,16 @@ class GrowthGatedCompaction(AbstractCapability[AgentDepsT]):
         )
 
         after_tokens = estimate_token_count(outcome.messages, self.tokenizer)
-        if self.usage_tracker is not None:
-            self.usage_tracker.record_compaction()
-        logger.info(
-            "Context compaction fired (%s): %d -> %d token(s).",
-            request.reason,
-            before_tokens,
-            after_tokens,
-        )
         folded = after_tokens < before_tokens
+        if folded:
+            if self.usage_tracker is not None:
+                self.usage_tracker.record_compaction()
+            logger.info(
+                "Context compaction fired (%s): %d -> %d token(s).",
+                request.reason,
+                before_tokens,
+                after_tokens,
+            )
         if not used_fallback and (folded or result is not None):
             self._consecutive_fallbacks = 0
             if self.threshold is not None and self._base_threshold_tokens is not None:

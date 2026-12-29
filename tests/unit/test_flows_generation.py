@@ -79,11 +79,26 @@ class TestAgenticPassLoop:
 
     def test_the_pass_line_reports_attribution(self, caplog: pytest.LogCaptureFixture) -> None:
         """One INFO per pass: usage deltas, pages, turns and the research share."""
+
+        class _StageAwareAgent(MagicMock):
+            @property
+            def stage(self) -> str:
+                return str(self.stage_override)
+
         compiler = _compiler()
-        agent = MagicMock()
+        agent = _StageAwareAgent()
         agent.request_budget_for.return_value = 63
 
         def _run(*args: object, **kwargs: object) -> tuple[GenerationOutput, list[ModelMessage]]:
+            del args, kwargs
+            for prompt, completion, cache in ((100, 10, 40), (50, 5, 10)):
+                compiler._usage_tracker.record(
+                    prompt_tokens=prompt,
+                    completion_tokens=completion,
+                    model="test/model",
+                    stage=agent.stage,
+                    cache_read_tokens=cache,
+                )
             return _page_output(), [ModelResponse(parts=[TextPart(content="working")])]
 
         agent.run_with_messages.side_effect = _run
@@ -96,10 +111,33 @@ class TestAgenticPassLoop:
 
         text = caplog.text
         assert "TwoPhase: agentic pass" in text
-        assert "pages_added=1" in text
+        assert "calls=2 prompt=150 completion=15 cache_read=50" in text
+        assert "pages_added=1 pages_per_call=0.50" in text
         assert "turns=1" in text
         assert "research=0/44" in text
         assert agent.stage_override.startswith("agenticgeneration:"), "usage records under the segment-scoped key"
+
+    def test_the_pass_line_counts_a_saved_page_once(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A page both saved via save_page and returned in the final result is counted once."""
+        compiler = _compiler()
+        agent = MagicMock()
+        agent.request_budget_for.return_value = 63
+        page = GenerationPage(title="Listening Effort", content="The effort to understand speech.", provenance=["sources/src.pdf"])
+
+        def _run(deps: Any, **kwargs: object) -> tuple[GenerationOutput, list[ModelMessage]]:
+            del kwargs
+            deps.saved_pages.append(page)
+            return GenerationOutput(pages=[page]), []
+
+        agent.run_with_messages.side_effect = _run
+        with (
+            patch.object(compiler, "extract", return_value=_extraction_set()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+            caplog.at_level(logging.INFO, logger="kompend.compilation.flows.generation.flow"),
+        ):
+            compiler.compile(_chunks())
+
+        assert "pages_added=1 " in caplog.text
 
     def test_a_failed_pass_line_marks_turns_unknown(self, caplog: pytest.LogCaptureFixture) -> None:
         """A pass that raised has no conversation to count: the line says so."""

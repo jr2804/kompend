@@ -9,33 +9,29 @@ LLM layer: model construction, context-window discovery, format utilities
 (JSON/TOON/ISON), and usage tracking. Business modules build models via
 `build_model()` - never construct pydantic-ai models or import LLM SDKs directly.
 
-LLM settings follow the config precedence `CLI > project > user global > env >
-system > defaults`: a value in the user's global config outranks a `KOMP_*`
-environment variable, and the environment is only the fallback when neither
-config file sets the key.
+LLM settings follow `CLI > project > user global > env > system > defaults`:
+user global config outranks `KOMP_*` env vars; env is only the fallback.
 
 ## Model construction - `kompend.llm.models`
 
 `build_model(model_string)` is the single entry point to native pydantic-ai
-`Model` instances. Strings are pydantic-ai `<prefix>:<model>` or legacy
-`<provider>/<model>` (one normalizer splits by first separator). Built-in
-providers resolve via `infer_model` (ollama, openai, anthropic, google,
-groq, mistral, cohere, bedrock, deepseek, openrouter, decisions, ...), with
-`[providers.<name>]` overrides forwarded to the native provider constructor
-(`[providers.google] api_key` works without `GOOGLE_API_KEY`).
+`Model` instances (`<prefix>:<model>` or legacy `<provider>/<model>`; one
+normalizer splits by the first separator). Built-ins resolve via `infer_model`
+(ollama, openai, anthropic, google, groq, mistral, cohere, bedrock, deepseek,
+openrouter, decisions, ...); `[providers.<name>]` overrides go to the native
+provider constructor (`[providers.google] api_key` needs no env var).
 
 Custom endpoints are `[providers.<name>]` blocks with `base_url`, built by
-`kompend.llm.providers.build_endpoint_provider` on native classes:
-`OpenAICompatibleProvider` for `openai-chat`/`openai-responses` (never
-`OpenAIProvider`), `AnthropicProvider`, `GoogleProvider`, `SystemOneProvider`,
-`TypeSafeProvider`. One block spans endpoints under one key via per-model
-overrides (`models."<model>"`: `base_url`, `api_key`, `api_type`,
-`context_window`, `profile`) - no `<provider>-<subprovider>` aliases.
-`api_type` is a model-class prefix (`openai-chat`, `openai-responses`,
-`anthropic`, `google`, `system-one`, `typesafe`, `openai-decisions`,
-`google-decisions`). `${VAR}` resolves in every protocol; unknown strings
-raise `ValueError`. Provider configs arrive via a `ContextVar` from
-`resolve_config` - no global registry, no `os.environ` mutation.
+`kompend.llm.providers.build_endpoint_provider` on native classes
+(`OpenAICompatibleProvider` for openai-chat/responses - never `OpenAIProvider` -
+`AnthropicProvider`, `GoogleProvider`, `SystemOneProvider`, `TypeSafeProvider`).
+Per-model overrides (`models."<model>"`: `base_url`, `api_key`, `api_type`,
+`context_window`, `profile`) span one key across endpoints - no
+`<provider>-<subprovider>` aliases; `api_type` is a model-class prefix
+(openai-chat/responses, anthropic, google, system-one, typesafe, openai-decisions,
+google-decisions); `${VAR}` resolves in every protocol, unknown strings raise
+`ValueError`; configs arrive via `ContextVar` from `resolve_config` (no global
+registry, no `os.environ` mutation).
 
 ## Model string parsing - `kompend.llm.model_id`
 
@@ -62,13 +58,7 @@ values only split work into fitting requests (`window-fit` doctor check).
 
 ## Usage accounting - `kompend.llm.usage`
 
-`UsageTracker` is the single token account: provider-reported usage per call
-(never estimates), per-model and per-stage totals - stage keys name the agent
-(`agenticgeneration`, `extraction`, `source_search_judge`) or a segment-scoped
-`agenticgeneration:<seg>` - throughput samples, and the compaction counter
-(`compactions`, fired per fold by the compaction stack). `to_snapshot()` is the
-wire shape of `WikiField.LLM_USAGE` metadata; counters stay zero when nothing
-fired.
+`UsageTracker` is the single token account: provider-reported per-call usage (never estimates), per-model/per-stage totals (stage keys: agent name, `source_search_judge`, segment-scoped `agenticgeneration:<seg>`), throughput, and `compactions` (folds that reduced history); `to_snapshot()` is the `WikiField.LLM_USAGE` shape; counters stay zero when nothing fired.
 
 ## Reasoning levels
 

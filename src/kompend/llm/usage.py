@@ -156,7 +156,8 @@ class UsageTracker:
     def record_compaction(self) -> None:
         """Count one compaction event (thread-safe).
 
-        Fired by the compaction capability when a fold actually ran; the
+        Fired by the compaction capability when a fold actually reduced the
+        history (a strategy result that did not shrink it counts nothing); the
         counter stays zero for a run that never compacts, and the snapshot
         carries it into ``WikiField.LLM_USAGE`` metadata.
         """
