@@ -36,10 +36,10 @@ merging and targeted refinement behind an improvement gate (`kompend refine`).
 
 ## Rules
 
-- **Concept merge refusals are one summary per pass** (`flows/assembly.py`):
-  the WARNING states the pool budget and the cluster shape once, per-cluster
-  detail goes to DEBUG, and threshold sweeps (`log=False`) stay silent
-  (knox-dbg7).
+- **Concept merge guard limits are one summary per pass** (`flows/assembly.py`):
+  when any cluster is partial or refused the WARNING states the counts and the
+  cluster shape once; per-cluster detail, including fully merged pairwise
+  clusters, goes to DEBUG, and threshold sweeps (`log=False`) stay silent.
 - Import from the package root: `from kompend.compilation import TargetedRefiner`,
   `from kompend.compilation.refinement_probe import RefinementProbeLoop`.
 - `two_phase/` is the package; `TwoPhaseCompiler` is the entry point. Import
@@ -165,12 +165,18 @@ merging and targeted refinement behind an improvement gate (`kompend refine`).
   mis-calibrated domain cluster: the embedding merge is skipped and the
   deterministic string/alias merge runs instead, never a partial top-k
   collapse; the warning names the measured share and `concept_merge_threshold`.
-  `concept_merge_max_reduction` caps the fraction of the pool one merge may
-  remove and `concept_merge_max_sources` caps how many sources one merged
-  concept may hold; a cluster that breaks either is merged pairwise
-  (`_top_k_merge`) within `concept_merge_similarity_margin` of its own best
-  pair and the pool's remaining budget, and what the budget cannot cover stays
-  separate and is logged. `diagnose_concept_merge` /
+  `concept_merge_max_sources` bounds the distinct sources one merged concept
+  may hold and `concept_merge_max_cluster_size` bounds its concept count; a
+  cluster over either cap merges pairwise (`_top_k_merge`) within
+  `concept_merge_similarity_margin` of its own best pair with a cap derived
+  only from those two local caps. A clustering whose three largest clusters
+  hold more than `concept_merge_collapse_share` of potential reductions, or a
+  threshold on a stability cliff under `concept_merge_stability_delta`, skips
+  the embedding merge for the deterministic string/alias merge
+  (`MergeStrategy.GUARD_FALLBACK`, `fallback_reason`). Guard-limited passes
+  log one summary with the cluster-size distribution; fully merged pairwise
+  clusters stay at DEBUG; a `vetoed` cluster key stays separate with guard
+  `decision_model`. `diagnose_concept_merge` /
   `diagnose_concepts_for_budget` return the dry-run report (nearest-neighbor
   distribution, candidate pairs, guard/top-k outcomes, threshold sweep);
   `concept_merge_profiles` calibrates per embedding model. When

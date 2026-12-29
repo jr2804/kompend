@@ -24,7 +24,7 @@ reachability before you spend hours.
 | `request_budget ... re-queued as 2 sub-units` | passes are researching instead of writing | `compile.budget.generation_research_share`, then model tool discipline |
 | `Compaction escalation: dropped ... [compaction]` | a history above the usable window lost a turn | `compile.llm.context_window` (too small for the segments) |
 | `Source search judge on '…': 0 of N candidates relevant` | previews rejected; ranking falls through to lexical | nothing — by design; watch for it becoming the majority |
-| `Concept merge refused` | a cluster broke the merge budget | `compile.budget.concept_merge_threshold`, not the budget |
+| `Concept merge guard limited the merge` | a cluster exceeded a local cap | `compile.budget.concept_merge_threshold`, `concept_merge_max_cluster_size`, `concept_merge_max_sources` |
 | `repaired … via salvage_json` repeatedly | the model struggles with structured output | model choice, then `compile.llm.delta_retry_enabled` |
 
 A useful sanity check after any change: compare *pages per model request*
@@ -104,8 +104,10 @@ where page counts come from - not from the generation loop.
 | `compile.budget.concept_merge_string_threshold` | `0.7` | string/alias fallback when no embedding model is configured | leave unless you run without embeddings |
 | `compile.budget.concept_merge_name_weight` | `0.5` | weight of name similarity vs name+definition similarity | raise when a shared domain template inflates definitions |
 | `compile.budget.concept_merge_name_min_similarity` | `0.5` | minimum name similarity before embeddings may merge a pair | raise to stop same-domain neighbours merging |
-| `compile.budget.concept_merge_max_reduction` | `0.5` | largest fraction of the pool one merge may remove | **keep `0.5`**; see below |
 | `compile.budget.concept_merge_max_sources` | `24` | largest number of sources one merged concept may hold | lower for multi-document corpora to stop domain-level merges |
+| `compile.budget.concept_merge_max_cluster_size` | `24` | largest number of concepts one merged concept may hold | lower to cap page size from merging; `0` disables it |
+| `compile.budget.concept_merge_collapse_share` | `0.5` | share of potential reductions the three largest clusters may hold before the string/alias fallback runs | leave; `1.0` disables it |
+| `compile.budget.concept_merge_stability_delta` | `0.02` | relative delta for the cliff check at `threshold * (1 ± delta)` | leave; `0` disables it |
 | `compile.budget.concept_merge_similarity_margin` | `0.95` | inside an oversized cluster, only pairs at least this fraction of the cluster's best pair merge | leave; it is relative, so it needs no calibration |
 | `compile.budget.concept_merge_dominant_share` | `0.5` | largest pool share one embedding cluster may hold before the embedding merge is skipped | lower only if a smaller majority should also fall back; `1.0` disables it |
 | `compile.budget.concept_merge_borderline_band` | `0.03` | band below the threshold where the optional decision model may adjudicate | set `0` to disable decision calls |
@@ -116,14 +118,17 @@ where page counts come from - not from the generation loop.
 | `compile.budget.entity_min_sources` | `2` | an entity spanning fewer sources folds into its source summary page | `2` for multi-source corpora, `1` for single-document vaults that still want entity pages |
 | `compile.budget.entity_min_sources_by_type` | `{}` | per-type overrides of the entity source gate | use for standards/bodies you always want paged |
 
-!!! warning "Do not raise `concept_merge_max_reduction` to shrink a wiki"
-    Measured on a 982-concept pool (two large specifications): the budget
-    changes nothing between `0.3` and `0.7`, is non-monotonic and
-    order-dependent at `0.9` (99-710 concepts depending on concept order),
-    and at `1.0` collapses the corpus to **14 concepts**. The budget is a
-    safety guard against a mis-set threshold, not a size dial. If the pool
-    is too large, calibrate `concept_merge_threshold` - and read the merged
-    groups before believing the count.
+!!! warning "Guards bound the result, not the page count"
+    `concept_merge_max_sources` and `concept_merge_max_cluster_size` bound what
+    one merged concept may hold; a cluster over either cap merges pairwise
+    within the caps instead of being refused whole. If the three largest
+    clusters hold more than `concept_merge_collapse_share` of all potential
+    reductions, or the threshold sits on a stability cliff
+    (`concept_merge_stability_delta`), the embedding merge falls back to the
+    deterministic string/alias merge and says so in the log. These are safety
+    guards against a mis-set threshold, not a size dial: if the pool is too
+    large, calibrate `concept_merge_threshold` and read the merged groups
+    before believing the count.
 
 ### How the merge decides
 
@@ -141,6 +146,16 @@ where page counts come from - not from the generation loop.
 - **Complete-linkage clustering.** Every pair of members in a cluster clears
   the threshold; a chain of near pairs cannot absorb the pool. The grouping is
   deterministic in input order.
+- **Local caps.** A merged concept holds at most
+  `concept_merge_max_sources` distinct sources and
+  `concept_merge_max_cluster_size` concepts; a cluster over either cap is
+  merged pairwise, most similar pairs first within
+  `concept_merge_similarity_margin` of the cluster's own best pair.
+- **Collapse and stability fallbacks.** When the three largest clusters hold
+  more than `concept_merge_collapse_share` of all potential reductions, or
+  re-clustering at `threshold * (1 ± concept_merge_stability_delta)` more
+  than halves or doubles the reduction, the embedding merge is skipped for
+  the deterministic string/alias merge.
 - **Dominant-cluster fallback.** When one embedding cluster holds more than
   `concept_merge_dominant_share` of a pool of at least 8 concepts, the
   embedding merge is skipped and the deterministic string/alias merge runs
@@ -473,8 +488,9 @@ many sources, one over-merged concept can span the whole corpus.
 
 ### Long repetitive specifications
 
-This is the merge case above. Keep the reduction guard at `0.5`, raise the
-threshold in steps of `0.03`, and inspect the merged groups each time.
+This is the merge case above. Keep the default local caps and the
+collapse/stability guards, raise the threshold in steps of `0.03`, and
+inspect the merged groups each time.
 Expect page counts to fall by roughly a quarter per `0.05` of threshold —
 with neighbouring topics merging alongside the duplicates.
 
@@ -482,11 +498,11 @@ with neighbouring topics merging alongside the duplicates.
 
 | Symptom in the log | Look at | Not at |
 |---|---|---|
-| passes die on `request_limit` with no page | `generation_research_share`, model tool discipline | `concept_merge_max_reduction` |
+| passes die on `request_limit` with no page | `generation_research_share`, model tool discipline | the concept-merge guards |
 | `0 of N candidates relevant` on most searches | decision-model endpoint health (`kompend doctor`) | the merge threshold |
 | history keeps escalating | discovered window vs served window | `compaction.keep_tokens` |
 | `output_limit` on large passes | `concepts_per_segment` | `max_tokens` (kompend sends none) |
-| pool collapses to a handful of concepts | `concept_merge_threshold`, `concept_merge_max_reduction = 1.0` | extraction |
+| pool collapses to a handful of concepts | `concept_merge_threshold`, `concept_merge_collapse_share` / `concept_merge_stability_delta` fallback | extraction |
 | extraction times out at legal sizes | model speed vs batch size; `chunk_size_max` | `request_ceiling_s` first |
 | pages are short or empty-prose | model, `delta_retry_enabled` | `min_content_length` (it only warns) |
 | a restart regenerates everything | extraction settings moved between runs | `no_cache` |
