@@ -153,7 +153,7 @@ class TestTwoPhaseConceptSalvage:
         chunks = _make_chunks(count=3, heading="Some Heading")
         # Extraction succeeds, generation fails on every pass (all calls fail).
         failing_agent = MagicMock()
-        failing_agent.run.side_effect = LLMOutputError("generation failed")
+        failing_agent.run_with_messages.side_effect = LLMOutputError("generation failed")
         with (
             patch.object(compiler, "extract", return_value=ext_set),
             patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=failing_agent),
@@ -179,7 +179,7 @@ class TestTwoPhaseConceptSalvage:
             )
         )
         failing_agent = MagicMock()
-        failing_agent.run.side_effect = LLMOutputError("Tool 'final_result' exceeded max retries count of 1")
+        failing_agent.run_with_messages.side_effect = LLMOutputError("Tool 'final_result' exceeded max retries count of 1")
         with (
             patch.object(compiler, "extract", return_value=ext_set),
             patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=failing_agent),
