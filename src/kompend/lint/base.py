@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import ClassVar
@@ -124,6 +125,19 @@ class BaseLintRule(ABC):
     #: passes ``fix_destructive=True`` — the post-compile lint and default
     #: ``kompend lint check`` do NOT, so destructive rules only report there.
     destructive: ClassVar[bool] = False
+
+    #: Set by the runner while the rule runs: reports item-level progress
+    #: (``rule_name, current, total``) so a rule with many units can tick the bar.
+    _progress_cb: Callable[[str, int, int], None] | None = None
+
+    def set_progress(self, callback: Callable[[str, int, int], None] | None) -> None:
+        """Receive the runner's item-progress callback (``None`` clears it)."""
+        self._progress_cb = callback
+
+    def report_progress(self, current: int, total: int) -> None:
+        """Report progress through one unit of this rule's work."""
+        if self._progress_cb is not None:
+            self._progress_cb(self.name, current, total)
 
     @abstractmethod
     def check(self, wiki: CompiledWiki, *, sources_dir: str | None = None) -> list[LintResult]: ...

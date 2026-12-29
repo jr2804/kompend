@@ -194,7 +194,9 @@ class FactualConsistencyRule(LlmLintRule):
 
         results: list[LintResult] = []
         failures = self._failures()
-        for node in wiki.nodes:
+        total_pages = len(wiki.nodes)
+        for page_index, node in enumerate(wiki.nodes, start=1):
+            self.report_progress(page_index, total_pages)
             if not node.content or not node.source_chunks:
                 continue
             # Chunk-and-iterate: process content in budget-sized segments.
@@ -257,7 +259,9 @@ class ClarityScoreRule(LlmLintRule):
 
         results: list[LintResult] = []
         failures = self._failures()
-        for node in wiki.nodes:
+        total_pages = len(wiki.nodes)
+        for page_index, node in enumerate(wiki.nodes, start=1):
+            self.report_progress(page_index, total_pages)
             if not node.content:
                 continue
             # Chunk-and-iterate: process content in budget-sized segments,
@@ -349,8 +353,10 @@ class CoverageGapRule(LlmLintRule):
         batch_size = max(1, self.lint_page_budget // max(200, len(wiki.nodes)))
         batch_size = min(batch_size, 30)  # cap to keep prompts manageable
         failures = self._failures()
+        total_batches = max(1, (len(wiki.nodes) + batch_size - 1) // batch_size)
 
-        for batch_start in range(0, len(wiki.nodes), batch_size):
+        for batch_index, batch_start in enumerate(range(0, len(wiki.nodes), batch_size), start=1):
+            self.report_progress(batch_index, total_batches)
             batch = wiki.nodes[batch_start : batch_start + batch_size]
             wiki_summary = "\n".join(f"- {n.title}: {n.content or ''}" for n in batch)
 
@@ -500,8 +506,10 @@ class ContradictionDetectionRule(LlmLintRule):
         # Each batch contains multiple pages so the LLM can compare them.
         batch_size = max(2, self.lint_page_budget // 2000)
         batch_size = min(batch_size, 20)
+        total_batches = max(1, (len(wiki.nodes) + batch_size - 1) // batch_size)
 
-        for batch_start in range(0, len(wiki.nodes), batch_size):
+        for batch_index, batch_start in enumerate(range(0, len(wiki.nodes), batch_size), start=1):
+            self.report_progress(batch_index, total_batches)
             batch = wiki.nodes[batch_start : batch_start + batch_size]
             title_to_node = {n.title.lower(): n for n in batch}
             wiki_summary = "\n\n---\n\n".join(f"Title: {n.title}\n{n.content or ''}" for n in batch)

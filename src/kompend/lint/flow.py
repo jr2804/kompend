@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -103,11 +103,13 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
 
     node_count = len(wiki.nodes)
     lint_agent, lint_model = _make_lint_agent(cfg)
-    steps = _plan(vp, cfg, lint_agent)
+    steps = _plan(vp, cfg, lint_agent, node_count=node_count)
     grand_total = sum(step.weight * step.items for step in steps)
 
     progress = _build_progress() if show_progress else None
     task_id = progress.add_task("lint", total=grand_total) if progress is not None else None
+    if progress is not None:
+        progress.start()
     completed = 0.0
     check_report: LintReport | None = None
     semantic_report: LintReport | None = None
@@ -124,7 +126,61 @@ def run_full_lint_flow(  # noqa: PLR0917, PLR0915 — pipeline orchestration tak
             elif name == LintStep.FORMAT:
                 _format_output_phase(vp, cfg, fix=fix)
             elif name == LintStep.SEMANTIC:
-                semantic_report, _ = _run_pass(wiki, vp, cfg, rules=None, enable_llm=True, lint_agent=lint_agent, fix=False)
+                # A semantic pass over hundreds of pages is one long step: tick
+                # the bar per LLM rule and per page/batch inside it, so a run
+                # that takes tens of minutes still shows it is moving.
+                step_base = completed
+                step_span = float(weight * items)
+                rule_state = {"current": 1, "total": 1}
+
+                def _on_semantic_rule(
+                    rule_name: str,
+                    current: int,
+                    total: int,
+                    _base: float = step_base,
+                    _span: float = step_span,
+                    _state: dict[str, int] = rule_state,
+                ) -> None:
+                    _state["current"] = current
+                    _state["total"] = max(total, 1)
+                    fraction = (current - 1) / _state["total"]
+                    _tick(
+                        progress,
+                        task_id,
+                        completed=_base + _span * fraction,
+                        description=f"lint [semantic: {rule_name}] ({current}/{total})",
+                        tok_s=_lint_tok_s(lint_agent),
+                    )
+
+                def _on_semantic_item(
+                    rule_name: str,
+                    current: int,
+                    total: int,
+                    _base: float = step_base,
+                    _span: float = step_span,
+                    _state: dict[str, int] = rule_state,
+                ) -> None:
+                    item_fraction = current / total if total else 0.0
+                    fraction = (_state["current"] - 1 + item_fraction) / _state["total"]
+                    _tick(
+                        progress,
+                        task_id,
+                        completed=_base + _span * min(fraction, 1.0),
+                        description=f"lint [semantic: {rule_name}] {current}/{total}",
+                        tok_s=_lint_tok_s(lint_agent),
+                    )
+
+                semantic_report, _ = _run_pass(
+                    wiki,
+                    vp,
+                    cfg,
+                    rules=None,
+                    enable_llm=True,
+                    lint_agent=lint_agent,
+                    fix=False,
+                    on_rule=_on_semantic_rule if lint_agent is not None else None,
+                    on_item=_on_semantic_item if lint_agent is not None else None,
+                )
             elif name == LintStep.GAPS:
                 merged_results, _ = _merge_results(check_report, semantic_report)
                 analyze_gaps(LintReport(results=merged_results), load_degree_map(vp.base_dir), cfg.kompend.display)
@@ -202,6 +258,8 @@ def _run_pass(
     lint_agent: LintRuleAgent | None,
     fix: bool,
     fix_destructive: bool = False,
+    on_rule: Callable[[str, int, int], None] | None = None,
+    on_item: Callable[[str, int, int], None] | None = None,
 ) -> tuple[LintReport, float]:
     """Run one LintRunner pass and return (report, elapsed)."""
     runner = LintRunner(
@@ -221,7 +279,7 @@ def _run_pass(
         failure_min=cfg.kompend.compile.llm.batch_failure_threshold_min,
     )
     start = time.monotonic()
-    report = runner.run(wiki)
+    report = runner.run(wiki, on_rule=on_rule, on_item=on_item)
     return report, time.monotonic() - start
 
 
@@ -246,7 +304,10 @@ def run_runner_with_progress(
         def _on_rule(name: str, current: int, total: int) -> None:
             _tick(progress, task_id, total=total, completed=current, description=f"lint [{name}]")
 
-        return runner.run(wiki, on_rule=_on_rule)
+        def _on_item(name: str, current: int, total: int) -> None:
+            _tick(progress, task_id, description=f"lint [{name}] {current}/{total}")
+
+        return runner.run(wiki, on_rule=_on_rule, on_item=_on_item)
 
 
 def _merge_results(
@@ -459,16 +520,17 @@ def _tick(progress: Progress | None, task_id: TaskID | None, **fields: Any) -> N
     progress.refresh()
 
 
-def _plan(vp: VaultPaths, cfg: Any, lint_agent: Any) -> list[LintPlanStep]:
-    node_count = sum(1 for _ in vp.output_dir.rglob("node_*.md")) or 1
+def _plan(vp: VaultPaths, cfg: Any, lint_agent: Any, *, node_count: int = 0) -> list[LintPlanStep]:
+    del cfg
+    pages = max(node_count, 1)
     fmt_files = sum(1 for _ in vp.output_dir.rglob("*.md"))
     steps: list[LintPlanStep] = [
-        LintPlanStep(name=LintStep.CHECK, weight=DETERMINISTIC_STEP_WEIGHT, items=node_count),
+        LintPlanStep(name=LintStep.CHECK, weight=DETERMINISTIC_STEP_WEIGHT, items=pages),
         LintPlanStep(name=LintStep.FORMAT, weight=DETERMINISTIC_STEP_WEIGHT, items=max(fmt_files, 1)),
         LintPlanStep(name=LintStep.GAPS, weight=DETERMINISTIC_STEP_WEIGHT, items=1),
     ]
     if lint_agent is not None:
-        steps.insert(2, LintPlanStep(name=LintStep.SEMANTIC, weight=LLM_STEP_WEIGHT, items=node_count))
+        steps.insert(2, LintPlanStep(name=LintStep.SEMANTIC, weight=LLM_STEP_WEIGHT, items=pages))
         steps.append(LintPlanStep(name=LintStep.REMEDIATE, weight=LLM_STEP_WEIGHT, items=0))
     else:
         get_err_console().print(

@@ -23,13 +23,13 @@ from kompend.core.config._configs import LlmDataFormat
 from kompend.core.models import CompiledWiki, WikiNode
 from kompend.core.models.enums import NodeType
 from kompend.core.paths import VaultPaths
-from kompend.lint.base import LintReport, LintResult, LintRuleOutcome, Severity
+from kompend.lint.base import BaseLintRule, LintReport, LintResult, LintRuleOutcome, Severity
 from kompend.lint.details import LintField
-from kompend.lint.flow import LintPlanStep, LintStep, _merge_results, run_full_lint_flow
+from kompend.lint.flow import LintPlanStep, LintStep, _merge_results, _plan, run_full_lint_flow
 from kompend.lint.gap_analysis import load_degree_map
 from kompend.lint.llm_rules import LLM_RULE_BY_NAME
-from kompend.lint.runner import LintReportPayload
-from kompend.lint.structural import STRUCTURAL_RULES, DuplicateReferencesRule, RumdlRule
+from kompend.lint.runner import LintReportPayload, LintRunner
+from kompend.lint.structural import RULE_BY_NAME, STRUCTURAL_RULES, DuplicateReferencesRule, RumdlRule
 
 _ORPHAN_MSG = "attachment foo.pdf belongs to no live source"
 
@@ -93,7 +93,11 @@ class _FakeProgress:
         self.tasks: dict[int, _FakeTask] = {}
         self.updates: list[dict[str, Any]] = []
         self.refreshes = 0
+        self.starts = 0
         self._next = 0
+
+    def start(self) -> None:
+        self.starts += 1
 
     def add_task(self, description: str, total: float | None = None) -> int:
         self._next += 1
@@ -110,6 +114,16 @@ class _FakeProgress:
 
     def stop(self) -> None:
         pass
+
+
+class _ProgressReportingRule(BaseLintRule):
+    name = "progress-reporting"
+    description = "test rule that reports item progress"
+
+    def check(self, wiki: CompiledWiki, *, sources_dir: str | None = None) -> list[LintResult]:
+        self.report_progress(1, 2)
+        self.report_progress(2, 2)
+        return []
 
 
 def test_load_degree_map_reads_store_snapshot(tmp_path: Path) -> None:
@@ -232,6 +246,58 @@ def test_full_flow_progress_renders_once_per_transition(tmp_path: Path, monkeypa
     descriptions = [update.get("description") for update in fake.updates]
     assert descriptions == ["lint [check]", "lint [check] done", "lint [semantic]", "lint [semantic] done", "lint complete"]
     assert fake.refreshes == len(fake.updates)
+    assert fake.starts == 1, "the progress display must be started or rich renders nothing"
+
+
+def test_full_flow_progress_ticks_per_semantic_rule_and_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long semantic pass ticks per LLM rule and per page, not only per step."""
+    _seed_wiki(tmp_path)
+    monkeypatch.setattr("kompend.lint.flow._make_lint_agent", lambda cfg: (types.SimpleNamespace(usage=None), "test/model"))
+    monkeypatch.setattr(
+        "kompend.lint.flow._plan",
+        lambda *args, **kwargs: [LintPlanStep(name=LintStep.SEMANTIC, weight=100, items=4)],
+    )
+    seen: dict[str, object] = {}
+
+    def _run_pass(wiki: Any, vp: Any, cfg: Any, **kwargs: Any) -> tuple[LintReport, float]:
+        seen.update(kwargs)
+        kwargs["on_rule"]("clarity-score", 1, 2)
+        kwargs["on_item"]("clarity-score", 3, 4)
+        return LintReport(results=[]), 0.0
+
+    monkeypatch.setattr("kompend.lint.flow._run_pass", _run_pass)
+    fake = _FakeProgress()
+    monkeypatch.setattr("kompend.lint.flow._build_progress", lambda: fake)
+    run_full_lint_flow(VaultPaths(tmp_path), _cfg_stub(), fix=False, show_progress=True, json_output=True)
+
+    assert seen["on_rule"] is not None
+    assert seen["on_item"] is not None
+    descriptions = [update.get("description") for update in fake.updates]
+    assert "lint [semantic: clarity-score] (1/2)" in descriptions
+    assert "lint [semantic: clarity-score] 3/4" in descriptions
+    assert fake.refreshes == len(fake.updates)
+    assert fake.starts == 1
+
+
+def test_plan_counts_real_wiki_nodes_not_node_asterisk_files(tmp_path: Path) -> None:
+    """Vault pages are slug-named; the old node_*.md rglob always fell back to 1."""
+    _seed_wiki(tmp_path)
+    plan = _plan(VaultPaths(tmp_path), None, object(), node_count=7)
+    by_name = {step.name: step for step in plan}
+    assert by_name[LintStep.CHECK].items == 7
+    assert by_name[LintStep.SEMANTIC].items == 7
+    fallback = _plan(VaultPaths(tmp_path), None, None)
+    assert {step.name for step in fallback} == {LintStep.CHECK, LintStep.FORMAT, LintStep.GAPS}
+
+
+def test_runner_hands_the_item_callback_to_the_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(RULE_BY_NAME, "progress-reporting", _ProgressReportingRule)
+    seen: list[tuple[str, int, int]] = []
+    LintRunner(rules=["progress-reporting"]).run(
+        CompiledWiki(nodes=[], edges=[], toc=[]),
+        on_item=lambda name, current, total: seen.append((name, current, total)),
+    )
+    assert seen == [("progress-reporting", 1, 2), ("progress-reporting", 2, 2)]
 
 
 def _seed_wiki(base_dir: Path) -> None:

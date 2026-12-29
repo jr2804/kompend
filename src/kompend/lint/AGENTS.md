@@ -86,8 +86,12 @@ Remediation uses ``RemediationAgent`` to auto-fix findings.
   the verdict plus (at most) one line per failing rule and points at
   ``.kompend/lint-log/<stamp>.md``. Never print `report_to_text` from a
   pipeline path: it is for `--verbose-lint` and `kompend lint show`.
-  The progress bar renders on step/rule transitions only (`auto_refresh=False`
-  + `flow._tick`) - never on a timer (knox-6ut8).
+  The progress bar renders on transitions only (`auto_refresh=False` +
+  `flow._tick`) - never on a timer (knox-6ut8). `run_full_lint_flow` starts
+  the bar explicitly (an unstarted rich Progress renders nothing), `_plan`
+  counts the loaded wiki's nodes, and the LLM rules report per-page/per-batch
+  ticks through `LintRunner.run(on_item=...)` / `BaseLintRule.report_progress`
+  so the bar moves during a long semantic pass.
 - **Remediation writes pages, rules write JSON.** The remediation step uses
   `RemediationAgent` (free-text page writer); the lint-rule agent's
   `BaseModel | str` output cannot produce a page and fails validation. A single

@@ -121,6 +121,7 @@ class LintRunner:
         wiki: CompiledWiki,
         *,
         on_rule: Callable[[str, int, int], None] | None = None,
+        on_item: Callable[[str, int, int], None] | None = None,
     ) -> LintReport:
         """Execute all enabled rules and return an aggregated report.
 
@@ -129,6 +130,11 @@ class LintRunner:
         on_rule:
             Optional callback ``(rule_name, current, total)`` called before each
             rule starts. Used by the CLI to drive a progress bar.
+        on_item:
+            Optional callback ``(rule_name, current, total)`` handed to a rule
+            through :meth:`BaseLintRule.set_progress`; a rule with many units
+            (pages, batches) calls it as it walks them, so one long rule still
+            ticks the bar.
         """
         active_rules = self._resolve_rules()
         all_results: list[LintResult] = []
@@ -137,6 +143,7 @@ class LintRunner:
         for idx, rule in enumerate(active_rules):
             if on_rule is not None:
                 on_rule(rule.name, idx + 1, total)
+            rule.set_progress(on_item)
             try:
                 results = rule.check(wiki, sources_dir=self.sources_dir)
             except Exception as exc:
