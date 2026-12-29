@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic_ai.messages import ModelMessage
 
 import kompend.compilation.flows.generation.segments as segments_module
 from kompend.agents.context import ContextCause, ContextSizes, ContextStalled
@@ -581,7 +582,7 @@ class TestShrinkLoop:
                     pages=[GenerationPage(title=str(c["name"]), content=f"Body for {c['name']}.", provenance=["sources/corpus.pdf"]) for c in batch]
                 )
 
-            agent.run = _run
+            agent.run_with_messages = _paired(_run)
             return agent
 
         with patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", side_effect=_factory):
@@ -633,7 +634,7 @@ class TestShrinkLoop:
                     pages=[GenerationPage(title=str(c["name"]), content=f"Body for {c['name']}.", provenance=["sources/corpus.pdf"]) for c in batch]
                 )
 
-            agent.run = _run
+            agent.run_with_messages = _paired(_run)
             return agent
 
         with patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", side_effect=_factory):
@@ -662,7 +663,7 @@ class TestShrinkLoop:
             def _run(deps: object, **run_kwargs: object) -> GenerationOutput:
                 raise LLMContextOverflowError("request exceeds the available context size (131072 tokens)")
 
-            agent.run = _run
+            agent.run_with_messages = _paired(_run)
             return agent
 
         with (
@@ -861,7 +862,7 @@ class TestLoop2Shrink:
                     pages=[GenerationPage(title=str(c["name"]), content=f"Body for {c['name']}.", provenance=["sources/corpus.pdf"]) for c in batch]
                 )
 
-            agent.run = _run
+            agent.run_with_messages = _paired(_run)
             return agent
 
         def _decide(config: object, *, signal: AdaptationSignal, stage: str, max_adaptations: int, **kwargs: object) -> Any:
@@ -890,6 +891,17 @@ class TestLoop2Shrink:
                 return calls, seen_signals, exc
             return calls, seen_signals, result
         raise AssertionError("unreachable")
+
+
+def _paired(
+    fn: Callable[..., GenerationOutput],
+) -> Callable[..., tuple[GenerationOutput, list[ModelMessage]]]:
+    """Adapt a pass side effect to the ``(output, messages)`` pair the flow unpacks."""
+
+    def wrapped(*args: object, **kwargs: object) -> tuple[GenerationOutput, list[ModelMessage]]:
+        return fn(*args, **kwargs), []
+
+    return wrapped
 
 
 def _decision(state: DecisionState, action: ErrorAction | None = None) -> Any:

@@ -10,12 +10,13 @@ import hashlib
 import json
 import math
 import re
+import time
 from collections import deque
 from typing import Any, Final
 
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelQuotaExceededError
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai_harness.step_persistence import SqliteStepStore, StepStore
 
 from kompend.agents.context import ContextCause, ContextOverflow, ContextPlan, ContextSizes, estimate_history_tokens
@@ -98,6 +99,11 @@ from kompend.types import CacheValue
 #: A unit whose batch can still be halved never reaches this bound - it is
 #: replaced by two smaller units instead.
 _MAX_SPENT_BUDGET_PASSES: Final[int] = 2
+
+#: Usage-account stage prefix of the agentic generation stage: each segment
+#: records under ``agenticgeneration:<seg_id>``, so ``per_stage`` yields
+#: per-segment tokens and the pass loop can report its own deltas.
+_GENERATION_STAGE: Final[str] = "agenticgeneration"
 
 
 #: Tokens a concept's name shares with the segment text. Short and stop words
@@ -769,6 +775,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             llm=compiler._config.llm,
             step_store=step_store,
         )
+        agent.stage_override = f"{_GENERATION_STAGE}:{seg_id}"
 
         unit_concepts = broker.remaining_concepts(seg_id)
         evidence_pack = build_evidence_pack(
@@ -895,8 +902,15 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
             # A fresh research allowance per pass: one pass is one agent run, so
             # the share of its request budget starts whole every time.
             deps.research_budget = _research_budget(compiler, agent, deps)
+            # Per-pass attribution snapshots: the INFO line below reports their
+            # deltas, so attribution is one line per pass, never per call.
+            pass_started = time.monotonic()
+            saved_before = len(deps.saved_pages)
+            stage_key = agent.stage
+            stage_before = dict(compiler._usage_tracker.per_stage.get(stage_key, {}))
+            pass_turns: int | None = None
             try:
-                gen_output = agent.run(
+                gen_output, pass_messages = agent.run_with_messages(
                     deps,
                     message_history=resume_history,
                     user_prompt=None if resume_history is None else _loader.render("compilation/generation_resume.md.j2"),
@@ -904,6 +918,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     run_id=pass_run_id(seg_prefix, recovery.attempts + 1, passes) if seg_prefix else None,
                 )
                 resume_history = None  # only the first pass continues the old conversation
+                pass_turns = sum(isinstance(message, ModelResponse) for message in pass_messages)
                 # Merge page-level save_page() submissions with any pages in
                 # the final result; each page was validated at save time and
                 # survives sibling failures/retries.
@@ -1070,6 +1085,29 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                     )
                 except PlaceholderPageError:
                     gen_output = None
+
+            # One INFO per pass: this pass's usage deltas under its segment
+            # stage key, the pages it added, its turns and research share.
+            stage_after = compiler._usage_tracker.per_stage.get(stage_key, {})
+            calls = int(stage_after.get("calls", 0.0) - stage_before.get("calls", 0.0))
+            pages_added = max(0, len(gen_output.pages) - saved_before) if gen_output is not None else 0
+            logger.info(
+                "TwoPhase: agentic pass %s pass=%d/%d calls=%d prompt=%d completion=%d cache_read=%d "
+                "pages_added=%d pages_per_call=%.2f turns=%s research=%s refused=%d wall_s=%.1f",
+                seg_label,
+                passes,
+                cap,
+                calls,
+                int(stage_after.get("prompt", 0.0) - stage_before.get("prompt", 0.0)),
+                int(stage_after.get("completion", 0.0) - stage_before.get("completion", 0.0)),
+                int(stage_after.get("cache_read", 0.0) - stage_before.get("cache_read", 0.0)),
+                pages_added,
+                pages_added / calls if calls else 0.0,
+                pass_turns if pass_turns is not None else "n/a",
+                "unbounded" if deps.research_budget is None else f"{deps.research_budget.spent}/{deps.research_budget.limit}",
+                deps.research_budget.refused_turns if deps.research_budget is not None else 0,
+                time.monotonic() - pass_started,
+            )
 
             if gen_output is None:
                 if last_kind is AgentFailureKind.REQUEST_BUDGET:

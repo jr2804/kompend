@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -60,9 +61,9 @@ class TestAgenticPassLoop:
         """An empty answer is a failed pass, not a failed segment."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = [
+        agent.run_with_messages.side_effect = [
             EmptyAnswerError("the model returned nothing"),
-            _page_output(),
+            (_page_output(), []),
         ]
 
         with (
@@ -71,10 +72,51 @@ class TestAgenticPassLoop:
         ):
             wiki = compiler.compile(_chunks())
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
         assert any(node.title == "Listening Effort" for node in wiki.nodes)
         # One batch outcome per unit, not one per pass.
         assert compiler._batch_tracker.total == 1
+
+    def test_the_pass_line_reports_attribution(self, caplog: pytest.LogCaptureFixture) -> None:
+        """One INFO per pass: usage deltas, pages, turns and the research share."""
+        compiler = _compiler()
+        agent = MagicMock()
+        agent.request_budget_for.return_value = 63
+
+        def _run(*args: object, **kwargs: object) -> tuple[GenerationOutput, list[ModelMessage]]:
+            return _page_output(), [ModelResponse(parts=[TextPart(content="working")])]
+
+        agent.run_with_messages.side_effect = _run
+        with (
+            patch.object(compiler, "extract", return_value=_extraction_set()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+            caplog.at_level(logging.INFO, logger="kompend.compilation.flows.generation.flow"),
+        ):
+            compiler.compile(_chunks())
+
+        text = caplog.text
+        assert "TwoPhase: agentic pass" in text
+        assert "pages_added=1" in text
+        assert "turns=1" in text
+        assert "research=0/44" in text
+        assert agent.stage_override.startswith("agenticgeneration:"), "usage records under the segment-scoped key"
+
+    def test_a_failed_pass_line_marks_turns_unknown(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A pass that raised has no conversation to count: the line says so."""
+        compiler = _compiler()
+        agent = MagicMock()
+        agent.run_with_messages.side_effect = [
+            EmptyAnswerError("the model returned nothing"),
+            (_page_output(), []),
+        ]
+        with (
+            patch.object(compiler, "extract", return_value=_extraction_set()),
+            patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
+            caplog.at_level(logging.INFO, logger="kompend.compilation.flows.generation.flow"),
+        ):
+            compiler.compile(_chunks())
+        assert "turns=n/a" in caplog.text
+        assert "turns=0" in caplog.text
 
     def test_save_page_pages_survive_empty_final_result(self) -> None:
         """Pages submitted via save_page() need no multi-page final payload."""
@@ -92,7 +134,7 @@ class TestAgenticPassLoop:
             )
             return GenerationOutput(pages=[])
 
-        agent.run.side_effect = _run
+        agent.run_with_messages.side_effect = _paired(_run)
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -119,7 +161,7 @@ class TestAgenticPassLoop:
                     raise LLMOutputError("Agent failed for model 'test': request limit") from exc
             return _page_output()
 
-        agent.run.side_effect = _run
+        agent.run_with_messages.side_effect = _paired(_run)
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -127,7 +169,7 @@ class TestAgenticPassLoop:
         ):
             wiki = compiler.compile(_chunks())
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
         assert any(node.title == "Listening Effort" for node in wiki.nodes)
 
     def test_a_spent_budget_halves_the_batch_instead_of_burning_passes(self) -> None:
@@ -138,7 +180,7 @@ class TestAgenticPassLoop:
         """
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = _spent_budget
+        agent.run_with_messages.side_effect = _spent_budget
 
         with (
             patch.object(compiler, "extract", return_value=_three_concepts()),
@@ -149,7 +191,7 @@ class TestAgenticPassLoop:
 
         # Parent 1 pass -> (1, 2). The lone concept gets one retry, then a
         # hole; the two-concept batch halves again and each half does the same.
-        assert agent.run.call_count == 8, "a spent budget splits the batch; it never repeats it at full size"
+        assert agent.run_with_messages.call_count == 8, "a spent budget splits the batch; it never repeats it at full size"
 
     def test_a_batch_that_cannot_shrink_is_a_recorded_hole(self, caplog: pytest.LogCaptureFixture) -> None:
         """One unit pages, its sibling cannot halve and spends: a hole, not a failed run."""
@@ -166,7 +208,7 @@ class TestAgenticPassLoop:
                 return _page_output()
             raise _SpentBudget()
 
-        agent.run.side_effect = _run
+        agent.run_with_messages.side_effect = _paired(_run)
 
         with (
             patch.object(compiler, "extract", return_value=_two_concept_extraction_set()),
@@ -199,7 +241,7 @@ class TestAgenticPassLoop:
             armed.append(deps.research_budget)
             return _page_output()
 
-        agent.run.side_effect = _run
+        agent.run_with_messages.side_effect = _paired(_run)
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -217,9 +259,9 @@ class TestAgenticPassLoop:
         """The failure log names the unit and the classified kind."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = [
+        agent.run_with_messages.side_effect = [
             EmptyAnswerError("the model returned nothing"),
-            _page_output(),
+            (_page_output(), []),
         ]
 
         with (
@@ -236,7 +278,7 @@ class TestAgenticPassLoop:
         """An unexplained failure keeps the old behaviour: one pass, then stop."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = RuntimeError("boom")
+        agent.run_with_messages.side_effect = RuntimeError("boom")
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -245,13 +287,13 @@ class TestAgenticPassLoop:
         ):
             compiler.compile(_chunks())
 
-        assert agent.run.call_count == 1
+        assert agent.run_with_messages.call_count == 1
 
     def test_empty_answers_on_every_pass_still_fail_loudly(self) -> None:
         """The segment runs out of passes - then the compile fails, as before."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = EmptyAnswerError("the model returned nothing")
+        agent.run_with_messages.side_effect = EmptyAnswerError("the model returned nothing")
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -260,7 +302,7 @@ class TestAgenticPassLoop:
         ):
             compiler.compile(_chunks())
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
 
 
 class TestResearchAllowance:
@@ -403,7 +445,7 @@ class TestPageGenerationCache:
                     ]
                 )
 
-            agent.run.side_effect = _run
+            agent.run_with_messages.side_effect = _paired(_run)
             return agent
 
         monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
@@ -458,7 +500,7 @@ class TestPageGenerationCache:
                     pages=[GenerationPage(title=n, content=f"Body about {n}.", provenance=["sources/a.pdf"]) for n in names_to_page],
                 )
 
-            agent.run.side_effect = _run
+            agent.run_with_messages.side_effect = _paired(_run)
             return agent
 
         monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
@@ -496,7 +538,7 @@ class TestPageGenerationCache:
                     pages=[GenerationPage(title=str(c["name"]), content=f"Body about {c['name']}.", provenance=["sources/a.pdf"]) for c in batch],
                 )
 
-            agent.run.side_effect = _run
+            agent.run_with_messages.side_effect = _paired(_run)
             return agent
 
         monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
@@ -655,7 +697,7 @@ class TestPageGenerationCache:
                 calls.append(GenerationOutput(pages=pages))
                 return GenerationOutput(pages=pages)
 
-            agent.run.side_effect = _run
+            agent.run_with_messages.side_effect = _paired(_run)
             return agent
 
         monkeypatch.setattr(gen_flow, "make_agentic_generation_agent", _factory)
@@ -708,7 +750,7 @@ class TestUnitResumeAcrossCorpusGrowth:
                     broker.fetch(fresh_deps.source_id, limit=10)
                 return GenerationOutput(pages=[GenerationPage(title="Memory", content="Memory body text.", provenance=["sources/b.pdf"])])
 
-            agent.run = _run
+            agent.run_with_messages = _paired(_run)
             return agent
 
         with patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", side_effect=_factory):
@@ -760,7 +802,7 @@ class TestUnitResumeAcrossCorpusGrowth:
 
         def _factory(**_kwargs: object) -> object:
             agent = MagicMock()
-            agent.run.side_effect = lambda *a, **k: called.append(a)
+            agent.run_with_messages.side_effect = lambda *a, **k: called.append(a)
             return agent
 
         with patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", side_effect=_factory):
@@ -792,13 +834,16 @@ class TestHistoryResetTail:
             ),
             agent_name="AgenticGenerationAgent",
         )
-        agent.run.side_effect = [
+        agent.run_with_messages.side_effect = [
             overflow,
-            GenerationOutput(
-                pages=[
-                    GenerationPage(title="Listening Effort", content="The effort to understand speech.", provenance=["a.pdf"]),
-                    GenerationPage(title="attention", content="The selection of relevant input.", provenance=["a.pdf"]),
-                ],
+            (
+                GenerationOutput(
+                    pages=[
+                        GenerationPage(title="Listening Effort", content="The effort to understand speech.", provenance=["a.pdf"]),
+                        GenerationPage(title="attention", content="The selection of relevant input.", provenance=["a.pdf"]),
+                    ],
+                ),
+                [],
             ),
         ]
 
@@ -817,7 +862,7 @@ class TestHistoryResetTail:
                 known_titles=[],
             )
 
-        assert agent.run.call_count >= 2
+        assert agent.run_with_messages.call_count >= 2
         assert [node.title for node in nodes] == ["Listening Effort", "attention"]
 
 
@@ -835,9 +880,9 @@ class TestModelSkipVerdict:
         """The skip spends one pass; the segment still has budget left."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = [
+        agent.run_with_messages.side_effect = [
             EmptyAnswerError("the model returned nothing"),
-            _page_output(),
+            (_page_output(), []),
         ]
 
         with (
@@ -857,17 +902,17 @@ class TestModelSkipVerdict:
         ):
             wiki = compiler.compile(_chunks())
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
         assert any(node.title == "Listening Effort" for node in wiki.nodes)
 
     def test_a_skipped_segment_does_not_fail_the_run(self, caplog: pytest.LogCaptureFixture) -> None:
         """A segment the model skipped costs its page, not the compile."""
         compiler = _compiler(budget=BudgetConfig(concepts_per_segment=1))
         agent = MagicMock()
-        agent.run.side_effect = [
+        agent.run_with_messages.side_effect = [
             EmptyAnswerError("the model returned nothing"),
             EmptyAnswerError("the model returned nothing"),
-            _page_output(title="Rainfall Accumulation"),
+            (_page_output(title="Rainfall Accumulation"), []),
         ]
 
         with (
@@ -901,7 +946,7 @@ class TestModelSkipVerdict:
         """A wiki with no page at all is a failure, not a quiet success."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = EmptyAnswerError("the model returned nothing")
+        agent.run_with_messages.side_effect = EmptyAnswerError("the model returned nothing")
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -925,7 +970,7 @@ class TestModelSkipVerdict:
         """A reader greps the message to learn why a segment gave up."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = RuntimeError("boom")
+        agent.run_with_messages.side_effect = RuntimeError("boom")
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -938,7 +983,7 @@ class TestModelSkipVerdict:
         """Without a decision model, an empty answer still ends the run."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = EmptyAnswerError("the model returned nothing")
+        agent.run_with_messages.side_effect = EmptyAnswerError("the model returned nothing")
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -947,7 +992,7 @@ class TestModelSkipVerdict:
         ):
             compiler.compile(_chunks())
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
 
 
 class TestSourceIndexLifecycle:
@@ -972,7 +1017,7 @@ class TestSourceIndexLifecycle:
         compiler = _compiler()
         index, closed = _fake_index()
         agent = MagicMock()
-        agent.run.side_effect = RuntimeError("boom")
+        agent.run_with_messages.side_effect = RuntimeError("boom")
 
         with patch("kompend.compilation.flows.generation.flow.SourceIndex") as factory:
             factory.from_segments.return_value = index
@@ -1062,7 +1107,7 @@ class TestResumedHistoryPricing:
             [[("a.pdf", "Source body text about attention. " * 20), ("b.pdf", "More source text. " * 20)]],
         )
         assert [node.title for node in nodes] == ["Listening Effort"]
-        assert agent.run.call_count >= 2
+        assert agent.run_with_messages.call_count >= 2
 
     def test_over_thread_halves_start_without_the_oversized_transcript(self, tmp_path: Path) -> None:
         """The split halves run fresh: the oversized thread dies with the parent.
@@ -1074,8 +1119,8 @@ class TestResumedHistoryPricing:
             tmp_path,
             [[("a.pdf", "Source body text about attention. " * 20), ("b.pdf", "More source text. " * 20)]],
         )
-        assert agent.run.call_count >= 2
-        for call in agent.run.call_args_list:
+        assert agent.run_with_messages.call_count >= 2
+        for call in agent.run_with_messages.call_args_list:
             assert call.kwargs["message_history"] is None
 
     def test_an_unsplittable_over_thread_segment_keeps_the_loud_failure(self, tmp_path: Path) -> None:
@@ -1100,7 +1145,7 @@ class TestResumedHistoryPricing:
                 budget=budget,
                 step_store=store,
             )
-        assert agent.run.call_count == 0
+        assert agent.run_with_messages.call_count == 0
 
 
 class TestFailureActionDecisionState:
@@ -1153,7 +1198,7 @@ class TestUnjudgedDecisionTier:
     def test_unjudged_budget_becomes_a_hole_not_an_error(self, caplog: pytest.LogCaptureFixture) -> None:
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = TimeoutError("boom")
+        agent.run_with_messages.side_effect = TimeoutError("boom")
         with (
             patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
             patch(
@@ -1180,7 +1225,7 @@ class TestUnjudgedDecisionTier:
         """The model spoke and the budget is spent: no hole, an error."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = TimeoutError("boom")
+        agent.run_with_messages.side_effect = TimeoutError("boom")
         outcome = ErrorActionOutcome(state=DecisionState.ANSWERED, action=ErrorAction.SKIP)
         with (
             patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
@@ -1206,7 +1251,7 @@ class TestUnjudgedDecisionTier:
         """
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = [RuntimeError("tool 'search_conversation_history' exceeded max retries"), _page_output()]
+        agent.run_with_messages.side_effect = [RuntimeError("tool 'search_conversation_history' exceeded max retries"), (_page_output(), [])]
         outcome = ErrorActionOutcome(state=DecisionState.ANSWERED, action=ErrorAction.RETRY)
         with (
             patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
@@ -1221,14 +1266,14 @@ class TestUnjudgedDecisionTier:
                 known_titles=[],
             )
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
         assert [node.title for node in nodes] == ["Listening Effort"]
 
     def test_a_model_skip_on_a_wasted_session_is_a_hole(self, caplog: pytest.LogCaptureFixture) -> None:
         """The tier's deliberate stop costs the segment its page, not the run."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = RuntimeError("tool 'search_conversation_history' exceeded max retries")
+        agent.run_with_messages.side_effect = RuntimeError("tool 'search_conversation_history' exceeded max retries")
         outcome = ErrorActionOutcome(state=DecisionState.ANSWERED, action=ErrorAction.SKIP)
         with (
             patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
@@ -1322,6 +1367,17 @@ def _spent_budget(*args: object, **kwargs: object) -> GenerationOutput:
     raise _SpentBudget()
 
 
+def _paired(
+    fn: Callable[..., GenerationOutput],
+) -> Callable[..., tuple[GenerationOutput, list[ModelMessage]]]:
+    """Adapt a pass side effect to the ``(output, messages)`` pair the flow unpacks."""
+
+    def wrapped(*args: object, **kwargs: object) -> tuple[GenerationOutput, list[ModelMessage]]:
+        return fn(*args, **kwargs), []
+
+    return wrapped
+
+
 def _three_concepts() -> ExtractionSet:
     """Three unrelated concepts, all owned by one unit."""
     ext_set = ExtractionSet()
@@ -1376,7 +1432,7 @@ def _fake_index() -> tuple[MagicMock, list[MagicMock]]:
 
 def _answering_agent() -> MagicMock:
     agent = MagicMock()
-    agent.run.return_value = _page_output()
+    agent.run_with_messages.return_value = (_page_output(), [])
     return agent
 
 
