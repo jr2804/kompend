@@ -1200,6 +1200,281 @@ class TestDecisionAdjudication:
         return DecisionConfig(enabled=True, model="typesafe/jev-latest")
 
 
+class TestConceptClusterReview:
+    """Large clusters are judged by the decision model before they merge (A1)."""
+
+    def test_review_accepts_clusters_and_records_verdicts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_vectors(monkeypatch)
+        calls: list[dict[str, Any]] = []
+
+        def _decide_cluster(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            calls.append(kwargs)
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_cluster", _decide_cluster)
+        report = diagnose_concept_merge(
+            self._cluster_concepts(),
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            review_clusters=True,
+            review_min_size=4,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert len(calls) == 2, "both four-member clusters are judged"
+        assert all(len(call["entries"]) == 4 for call in calls)
+        assert all(call["entries"][0].definition == "d" for call in calls), "the full definition reaches the judge, never cropped"
+        assert report.strategy is MergeStrategy.EMBEDDING
+        assert report.fallback_reason == ""
+        assert len(report.cluster_decisions) == 2
+        assert all(record.accepted and record.state == DecisionState.ANSWERED.value and record.size == 4 for record in report.cluster_decisions)
+        assert report.removed == 6, "eight concepts collapse to two"
+
+    def test_review_reject_keeps_the_cluster_separate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_vectors(monkeypatch)
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.decide_concept_cluster",
+            lambda config, **kwargs: ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=False),
+        )
+        report = diagnose_concept_merge(
+            self._cluster_concepts(),
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            review_clusters=True,
+            review_min_size=4,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert report.removed == 0, "a rejected cluster keeps its members separate"
+        assert all(not record.accepted for record in report.cluster_decisions)
+        refused = [cluster for cluster in report.clusters if cluster.outcome == "refused"]
+        assert len(refused) == 2
+        assert all(cluster.guard == "decision_model" for cluster in refused)
+
+    def test_opt_out_never_calls_the_decision_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_vectors(monkeypatch)
+
+        def _fail(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("review_clusters=False must never judge clusters")
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_cluster", _fail)
+        merged = merge_similar_concepts(
+            self._cluster_concepts(),
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            jaccard_min_token_len=1,
+            review_clusters=False,
+            decision=self._decision_config(),
+        )
+        assert len(merged) == 2
+
+    def test_unresolved_decision_model_skips_the_review(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_vectors(monkeypatch)
+
+        def _fail(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("without a resolved decision model the review must not run")
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_cluster", _fail)
+        for decision in (None, DecisionConfig(enabled=False)):
+            merged = merge_similar_concepts(
+                self._cluster_concepts(),
+                "fake/model",
+                threshold=0.82,
+                string_threshold=0.7,
+                jaccard_min_token_len=1,
+                review_clusters=True,
+                decision=decision,
+            )
+            assert len(merged) == 2
+
+    def test_clusters_below_the_min_size_are_not_judged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_vectors(monkeypatch)
+        calls: list[dict[str, Any]] = []
+
+        def _decide_cluster(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            calls.append(kwargs)
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_cluster", _decide_cluster)
+        report = diagnose_concept_merge(
+            self._cluster_concepts(),
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            review_clusters=True,
+            review_min_size=5,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert calls == []
+        assert report.cluster_decisions == ()
+        assert report.removed == 6
+
+    def test_max_clusters_caps_and_orders_by_size(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        groups = (("alpha", 5), ("beta", 4), ("gamma", 4))
+        self._patch_vectors(monkeypatch, groups)
+        calls: list[dict[str, Any]] = []
+
+        def _decide_cluster(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            calls.append(kwargs)
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_cluster", _decide_cluster)
+        report = diagnose_concept_merge(
+            self._cluster_concepts(groups),
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            review_clusters=True,
+            review_min_size=4,
+            review_max_clusters=2,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert len(calls) == 2, "the cap bounds the judge calls"
+        assert [record.size for record in report.cluster_decisions] == [5, 4], "largest first"
+        assert any("alpha r0" in record.names for record in report.cluster_decisions), "the largest cluster is judged"
+        assert not any("gamma r0" in record.names for record in report.cluster_decisions), "the tie goes to the lower leader key"
+
+    def test_accepted_cluster_still_honours_local_caps(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_vectors(monkeypatch)
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.decide_concept_cluster",
+            lambda config, **kwargs: ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True),
+        )
+        report = diagnose_concept_merge(
+            self._cluster_concepts(),
+            "fake/model",
+            threshold=0.82,
+            string_threshold=0.7,
+            review_clusters=True,
+            review_min_size=4,
+            max_sources=2,
+            decision=self._decision_config(),
+            sweep=[],
+        )
+
+        assert report.strategy is MergeStrategy.EMBEDDING
+        assert all(record.accepted for record in report.cluster_decisions)
+        for cluster in report.clusters:
+            assert cluster.outcome == "partial"
+            assert cluster.guard == "max_sources"
+            assert all(len(group) <= 2 for group in cluster.merged_groups)
+
+    def test_unavailable_fails_closed_with_one_warning(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        self._patch_vectors(monkeypatch)
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.decide_concept_cluster",
+            lambda config, **kwargs: ConceptMergeOutcome(state=DecisionState.UNAVAILABLE),
+        )
+        with caplog.at_level(logging.WARNING, logger="kompend.compilation.flows.assembly"):
+            report = diagnose_concept_merge(
+                self._cluster_concepts(),
+                "fake/model",
+                threshold=0.82,
+                string_threshold=0.7,
+                review_clusters=True,
+                review_min_size=4,
+                decision=self._decision_config(),
+                sweep=[],
+            )
+
+        assert report.removed == 0, "an unavailable verdict keeps the members separate"
+        assert all(record.state == DecisionState.UNAVAILABLE.value and not record.accepted for record in report.cluster_decisions)
+        warnings = [record.message for record in caplog.records if "decision model unavailable" in record.message]
+        assert len(warnings) == 1, f"one aggregated warning per pass: {warnings}"
+        assert "2 cluster(s)" in warnings[0]
+
+    def test_cluster_verdicts_are_cached(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        self._patch_vectors(monkeypatch)
+        calls = 0
+
+        def _decide_cluster(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            nonlocal calls
+            calls += 1
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=False)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_cluster", _decide_cluster)
+        cache = CacheStore(tmp_path)
+        options: dict[str, Any] = {
+            "threshold": 0.82,
+            "string_threshold": 0.7,
+            "review_clusters": True,
+            "review_min_size": 4,
+            "decision": self._decision_config(),
+            "sweep": [],
+        }
+
+        first = diagnose_concept_merge(self._cluster_concepts(), "fake/model", cache=cache, **options)
+        second = diagnose_concept_merge(self._cluster_concepts(), "fake/model", cache=cache, **options)
+
+        assert calls == 2, "only the first run asks the model"
+        assert first.cluster_decisions
+        assert all(not record.cached for record in first.cluster_decisions)
+        assert second.cluster_decisions
+        assert all(record.cached for record in second.cluster_decisions)
+        assert first.removed == second.removed == 0
+
+    def test_budget_path_reviews_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch_vectors(monkeypatch)
+        calls: list[dict[str, Any]] = []
+
+        def _decide_cluster(config: Any, **kwargs: Any) -> ConceptMergeOutcome:
+            calls.append(kwargs)
+            return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=True)
+
+        monkeypatch.setattr("kompend.compilation.flows.assembly.decide_concept_cluster", _decide_cluster)
+        budget = BudgetConfig(concept_merge_threshold=0.82, concept_merge_borderline_band=0.0, concept_merge_collapse_share=1.0)
+        merged = merge_concepts_for_budget(self._cluster_concepts(), "fake/model", budget, decision=self._decision_config())
+        assert len(calls) == 2, "the budget default reviews clusters"
+        assert len(merged) == 2
+
+    def test_budget_and_profile_resolve_the_review_settings(self) -> None:
+        budget = BudgetConfig(
+            concept_merge_review_clusters=False,
+            concept_merge_review_min_size=6,
+            concept_merge_review_max_clusters=3,
+            concept_merge_profiles={"fake/model": ConceptMergeProfile(review_min_size=2, review_max_clusters=8)},
+        )
+        matched = ConceptMergeSettings.from_budget(budget, "fake/model")
+        assert matched.review_clusters is False
+        assert matched.review_min_size == 2, "the profile overrides the budget"
+        assert matched.review_max_clusters == 8
+        fallback = ConceptMergeSettings.from_budget(budget, "other/model")
+        assert fallback.review_min_size == 6
+        assert fallback.review_max_clusters == 3
+
+    @staticmethod
+    def _patch_vectors(monkeypatch: pytest.MonkeyPatch, groups: tuple[tuple[str, int], ...] = (("alpha", 4), ("beta", 4))) -> None:
+        bases = {"alpha": [1.0, 0.0, 0.0], "beta": [0.0, 1.0, 0.0], "gamma": [0.0, 0.0, 1.0]}
+        vectors: dict[str, list[float]] = {}
+        for group, count in groups:
+            for revision in range(count):
+                name = f"{group} r{revision}"
+                vectors[name] = bases[group]
+                vectors[f"{name}. d"] = bases[group]
+        monkeypatch.setattr(
+            "kompend.compilation.flows.assembly.make_provider",
+            lambda _model: _FakeProvider(vectors),
+        )
+
+    @staticmethod
+    def _cluster_concepts(groups: tuple[tuple[str, int], ...] = (("alpha", 4), ("beta", 4))) -> list[dict[str, Any]]:
+        return [_concept(f"{group} r{revision}", f"s-{group}{revision}", definition="d") for group, count in groups for revision in range(count)]
+
+    @staticmethod
+    def _decision_config() -> Any:
+
+        return DecisionConfig(enabled=True, model="typesafe/jev-latest")
+
+
 class TestDiagnosticsReport:
     """Dry-run report carries the full calibration picture and is deterministic."""
 
