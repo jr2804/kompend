@@ -399,7 +399,8 @@ class TestJudgeTier:
 
     def test_the_judge_line_names_positions_and_verdict_provenance(self, caplog: pytest.LogCaptureFixture) -> None:
         """The line answers "would a smaller candidate set have kept them?":
-        the relevant candidate's BM25 rank, and where each verdict came from."""
+        the relevant candidate's BM25 rank, and where each verdict came from.
+        """
         judge = _JudgePolicy(relevant={"source-0.md"})
         with judge.installed(), caplog.at_level(logging.INFO, logger="kompend.compilation.source_search"):
             _judged_index().search("transcoder", k=len(_JUDGE_SOURCES))
@@ -408,7 +409,8 @@ class TestJudgeTier:
 
     def test_a_repeated_query_serves_cached_verdicts(self, caplog: pytest.LogCaptureFixture) -> None:
         """The second identical search costs no judge requests: every verdict
-        comes from the cache, and the line says so."""
+        comes from the cache, and the line says so.
+        """
         judge = _JudgePolicy(relevant={"source-0.md"})
         index = SourceIndex(_JUDGE_SOURCES, decision=_DECISION)
         with judge.installed(), caplog.at_level(logging.INFO, logger="kompend.compilation.source_search"):
@@ -418,7 +420,8 @@ class TestJudgeTier:
 
     def test_the_judge_agent_receives_the_usage_tracker_and_stage(self) -> None:
         """Judge calls ride the run's usage account under the spec's stage name,
-        so a judge-heavy run stops reading as "0 LLM call(s)"."""
+        so a judge-heavy run stops reading as "0 LLM call(s)".
+        """
         tracker = UsageTracker()
         judge = _JudgePolicy(relevant={"source-0.md"})
         index = SourceIndex(_JUDGE_SOURCES, decision=_DECISION, usage_tracker=tracker)
