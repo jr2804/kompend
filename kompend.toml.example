@@ -429,6 +429,13 @@ generation_research_share = 0.7
 # message, so a model batching several windows creates a message compaction
 # cannot shrink below the window. 1 keeps a turn at one window.
 generation_research_calls_per_turn = 1
+# Periodic partial-wiki progress snapshot cadence during generation: write a
+# 'progress' snapshot after N completed units or N minutes since the last
+# write (checked when a unit completes). 0 disables that trigger; both 0
+# disables progress snapshots. The snapshot is inspection/crash recovery only
+# (resume stays on the step store) and costs O(pages) JSON per write.
+progress_snapshot_units = 5
+progress_snapshot_minutes = 5
 
 # Capture / write-page synthesis: characters served per source window.
 # A longer source is read in several windows — it is never shortened.

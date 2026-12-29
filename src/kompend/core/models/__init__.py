@@ -50,6 +50,9 @@ from kompend.core.models.structured import (
 )
 from kompend.core.models.trees import CHUNK_TREE_CACHE_VERSION, ChunkNode, ChunkTree
 from kompend.core.models.wiki import (
+    WIKI_SNAPSHOT_COMPILED,
+    WIKI_SNAPSHOT_LAST,
+    WIKI_SNAPSHOT_PROGRESS,
     CompiledWiki,
     CrossReferenceIssue,
     CrossReferenceResult,
@@ -59,6 +62,8 @@ from kompend.core.models.wiki import (
     WikiNode,
     load_cached_wiki,
     load_wiki_from_files,
+    load_wiki_snapshot,
+    write_wiki_snapshot_payload,
 )
 
 __all__ = [
@@ -70,6 +75,9 @@ __all__ = [
     "LIFECYCLE_STALE",
     "LIFECYCLE_VERIFIED",
     "VALID_LIFECYCLE_STATES",
+    "WIKI_SNAPSHOT_COMPILED",
+    "WIKI_SNAPSHOT_LAST",
+    "WIKI_SNAPSHOT_PROGRESS",
     "Attachment",
     "AttachmentManifest",
     "Author",
@@ -113,6 +121,8 @@ __all__ = [
     "images_for_provenance",
     "load_cached_wiki",
     "load_wiki_from_files",
+    "load_wiki_snapshot",
     "merge_duplicate_citations",
     "node_type_from_okf_type",
+    "write_wiki_snapshot_payload",
 ]

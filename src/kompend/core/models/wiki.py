@@ -32,13 +32,16 @@ from kompend.types import JSONDict, JSONValue, MetadataValue
 
 #: Discriminator values for the ``wiki_snapshot`` table. ``last`` is the
 #: post-run snapshot (lint/capture/MCP); ``compiled`` is the tier-handoff
-#: snapshot (Tier 3 -> Tier 4).
+#: snapshot (Tier 3 -> Tier 4); ``progress`` is a periodic partial graph
+#: written during generation for inspection/crash recovery only.
 WIKI_SNAPSHOT_LAST: Final[str] = "last"
 WIKI_SNAPSHOT_COMPILED: Final[str] = "compiled"
+WIKI_SNAPSHOT_PROGRESS: Final[str] = "progress"
 
 __all__ = [
     "WIKI_SNAPSHOT_COMPILED",
     "WIKI_SNAPSHOT_LAST",
+    "WIKI_SNAPSHOT_PROGRESS",
     "CompiledWiki",
     "CrossReferenceIssue",
     "CrossReferenceResult",

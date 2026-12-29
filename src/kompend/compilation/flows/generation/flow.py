@@ -48,6 +48,7 @@ from kompend.compilation.flows.generation.segments import (
     _shrink_and_requeue,
     prepare_source_segments,
 )
+from kompend.compilation.flows.generation.snapshots import ProgressSnapshotter
 from kompend.compilation.flows.generation.writer import (
     _SOURCE_WIKILINK_RE,
     PlaceholderPageError,
@@ -656,6 +657,16 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         )
         for i, (segment, pool, fixed_prefix) in enumerate(planned_units)
     )
+    snapshotter = ProgressSnapshotter(
+        compiler._config.paths.base_dir,
+        every_units=compiler._config.budget.progress_snapshot_units,
+        every_minutes=compiler._config.budget.progress_snapshot_minutes,
+    )
+    snapshotter.log_cadence()
+
+    def _snapshot_progress() -> None:
+        snapshotter.record_unit(nodes, len(pending))
+
     # Segments the decision model skipped: they contribute no page, and the
     # run says so once, at the end, instead of leaving a silent hole.
     skipped_segments: list[str] = []
@@ -721,6 +732,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                         rate=rate_suffix(compiler._usage_tracker),
                     ),
                 )
+                _snapshot_progress()
                 continue
             if rejected_recovery:
                 logger.info(
@@ -856,6 +868,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
                 prepass=True,
             )
             if outcome in (ShrinkOutcome.SPLIT, ShrinkOutcome.RESET):
+                _snapshot_progress()
                 continue
             raise overflow
         # The debug hint of the pass that ended the segment. A reset or split
@@ -1145,6 +1158,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         if last_verdict in ("reset", "split"):
             if seg_titles:
                 caller_progress[seg_id] = sorted(set(caller_progress.get(seg_id, [])) | seg_titles)
+            _snapshot_progress()
             continue
 
         # Credit the segment with the pages actually produced, not the
@@ -1158,6 +1172,7 @@ def _generate_pages_agentic(  # noqa: PLR0915 — per-segment loop + recovery; l
         produced_names = sorted(seg_titles)
         seg_consumed_names.extend(produced_names)
         caller_progress[seg_id] = list(dict.fromkeys(seg_consumed_names))  # dedupe, preserve order
+        _snapshot_progress()
 
         uncovered = broker.remaining(seg_id)
         # One batch outcome per unit, not per pass: a failed attempt whose

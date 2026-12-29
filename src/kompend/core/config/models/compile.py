@@ -111,6 +111,14 @@ class BudgetConfig(_KompendBaseModel):
     #: ``1`` keeps one turn at one window; a model that wants more spends more
     #: turns, which the research share already bounds.
     generation_research_calls_per_turn: int = Field(default=1, ge=1, validation_alias=EnvVar.BUDGET_GENERATION_RESEARCH_CALLS_PER_TURN)
+    #: Write a partial ``progress`` wiki snapshot every N completed generation
+    #: units so a crash leaves a loadable graph for inspection. ``0`` disables
+    #: the unit trigger.
+    progress_snapshot_units: int = Field(default=5, ge=0, validation_alias=EnvVar.BUDGET_PROGRESS_SNAPSHOT_UNITS)
+    #: Write a partial ``progress`` wiki snapshot once N minutes have passed
+    #: since the previous write, checked when a unit completes. ``0`` disables
+    #: the time trigger; both triggers ``0`` disable periodic snapshots.
+    progress_snapshot_minutes: int = Field(default=5, ge=0, validation_alias=EnvVar.BUDGET_PROGRESS_SNAPSHOT_MINUTES)
 
     #: Characters served per ``read_source()`` call in the write-page
     #: synthesis. A longer source is read in several windows (the agent
