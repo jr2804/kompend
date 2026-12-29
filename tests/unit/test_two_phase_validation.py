@@ -16,7 +16,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -212,9 +214,10 @@ class TestAgenticIngestionGate:
         """Placeholder output on every pass runs out of passes, then fails."""
         compiler = _compiler()
         agent = MagicMock()
-        # A list side_effect: a bare GenerationOutput is iterable (pydantic
-        # BaseModel), so MagicMock would yield its field tuples instead.
-        agent.run.side_effect = [_placeholder_output(), _placeholder_output()]
+        # A list side_effect: each element is the (output, messages) pair the
+        # flow unpacks. A bare GenerationOutput is iterable (pydantic BaseModel),
+        # so MagicMock would yield its field tuples instead.
+        agent.run_with_messages.side_effect = [(_placeholder_output(), []), (_placeholder_output(), [])]
 
         with (
             patch.object(compiler, "extract", return_value=_extraction_set()),
@@ -224,7 +227,7 @@ class TestAgenticIngestionGate:
         ):
             compiler.compile(_chunks())
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
         assert "agentic-generation" in caplog.text
         assert "empty_answer" in caplog.text
 
@@ -232,9 +235,9 @@ class TestAgenticIngestionGate:
         """Pass 1 submits a placeholder, pass 2 a real page: only the real one lands."""
         compiler = _compiler()
         agent = MagicMock()
-        agent.run.side_effect = [
-            _placeholder_output(),
-            _page_output(),
+        agent.run_with_messages.side_effect = [
+            (_placeholder_output(), []),
+            (_page_output(), []),
         ]
 
         with (
@@ -243,7 +246,7 @@ class TestAgenticIngestionGate:
         ):
             wiki = compiler.compile(_chunks())
 
-        assert agent.run.call_count == 2
+        assert agent.run_with_messages.call_count == 2
         titles = [node.title for node in wiki.nodes]
         assert "Listening Effort" in titles
         assert "X" not in titles
@@ -277,7 +280,7 @@ class TestRecoveryIngestionGate:
             calls.append(_page_output())
             return calls[-1]
 
-        agent.run = _run
+        agent.run_with_messages = _paired(_run)
 
         with (
             patch("kompend.compilation.flows.generation.flow.make_agentic_generation_agent", return_value=agent),
@@ -300,6 +303,15 @@ class TestRecoveryIngestionGate:
         titles = [node.title for node in nodes]
         assert "Listening Effort" in titles
         assert "X" not in titles
+
+
+def _paired(fn: Callable[..., Any]) -> Callable[..., tuple[Any, list[Any]]]:
+    """Adapt a pass side effect to the ``(output, messages)`` pair the flow unpacks."""
+
+    def wrapped(*args: Any, **kwargs: Any) -> tuple[Any, list[Any]]:
+        return fn(*args, **kwargs), []
+
+    return wrapped
 
 
 def _compiler() -> TwoPhaseCompiler:

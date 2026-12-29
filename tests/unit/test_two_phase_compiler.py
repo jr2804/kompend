@@ -258,7 +258,7 @@ def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monk
             ]
             return GenerationOutput(pages=pages)
 
-        agent.run.side_effect = _run
+        agent.run_with_messages.side_effect = _paired(_run)
         agent.request_budget_for.return_value = None
         return agent
 
@@ -298,6 +298,15 @@ def test_incremental_compile_reuses_cache_and_replays_units(tmp_path: Path, monk
     assert len(third.nodes) == 2
     assert len(calls["extract"]) == 1
     assert len(calls["generate"]) == 1
+
+
+def _paired(fn: Callable[..., Any]) -> Callable[..., tuple[Any, list[Any]]]:
+    """Adapt a pass side effect to the ``(output, messages)`` pair the flow unpacks."""
+
+    def wrapped(*args: Any, **kwargs: Any) -> tuple[Any, list[Any]]:
+        return fn(*args, **kwargs), []
+
+    return wrapped
 
 
 def test_parallel_extraction_runs_sources_through_the_limiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

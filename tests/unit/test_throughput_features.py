@@ -1427,7 +1427,7 @@ class TestTwoPhaseCompiler:
                     broker.fetch(getattr(_deps, "source_id", ""), limit=10)
                 return gen_side_effect(agent, _deps)
 
-            agent.run = _run
+            agent.run_with_messages = _paired(_run)
             return agent
 
         with (
@@ -1542,7 +1542,7 @@ class TestStepStoreRecovery:
                 calls.append(dict(run_kwargs))
                 raise ModelQuotaExceededError("model", "Model 'test/model' is circuit-broken for this run (empty answer)")
 
-            agent.run = _run
+            agent.run_with_messages = _run
             return agent
 
         with pytest.raises(ModelQuotaExceededError, match="circuit-broken"):
@@ -1632,7 +1632,7 @@ class TestStepStoreRecovery:
                     ]
                 )
 
-            agent.run = _run
+            agent.run_with_messages = _paired(_run)
             return agent
 
         return _factory
@@ -1914,6 +1914,15 @@ class _TitleCtx:
 
     def __init__(self, deps: ToolGenerationDeps) -> None:
         self.deps = deps
+
+
+def _paired(fn: Callable) -> Callable:
+    """Adapt a pass side effect to the ``(output, messages)`` pair the flow unpacks."""
+
+    def wrapped(*args: object, **kwargs: object) -> tuple[object, list[object]]:
+        return fn(*args, **kwargs), []
+
+    return wrapped
 
 
 def _title_reply(titles: list[str], page_chars: int, offset: int = 0) -> str:
