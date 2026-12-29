@@ -192,12 +192,24 @@ See [Targeted Refinement](refinement.md) for a detailed walkthrough.
 Tier 4 assembles the `CompiledWiki` in memory, but the work is durable before
 the wiki is written:
 
-- **Per unit, every turn** — the step store (`.kompend/steps.db`) persists
+- **Per unit, every turn** - the step store (`.kompend/steps.db`) persists
   each pass's conversation, including the validated `final_result` that
   carries the pages. A finished unit replays from that transcript **without an
   LLM call**; an interrupted one resumes its own conversation. This is the
   resume contract (unit key = segment text + concept names).
-- **After compile** — the assembled graph is written as the `compiled`
+- **Periodically during generation** - a partial `progress` snapshot
+  (`WIKI_SNAPSHOT_PROGRESS` in `.kompend/kompend.db`, written synchronously
+  by `ProgressSnapshotter` in `flows/generation/snapshots.py`) is written from
+  the generation loop every `compile.budget.progress_snapshot_units` completed
+  units or `compile.budget.progress_snapshot_minutes` since the last write
+  (checked at unit completion; `0` disables that trigger, both `0` disables
+  periodic snapshots). Its metadata marks the graph partial and records units
+  completed/total, pages done and the write time, so a crash or kill leaves a
+  loadable partial wiki for inspection. The cadence and the O(pages) JSON
+  serialization cost are logged once at INFO per run; a write failure warns
+  once and disables further progress snapshots without failing generation. It
+  is never a resume source and never overwrites `compiled` or `last`.
+- **After compile** - the assembled graph is written as the `compiled`
   snapshot in `.kompend/kompend.db` (`save_compiled_wiki`), then the output
   tier loads it and writes files. Post-compile lint may rewrite pages.
 - **Why pages are not written as they are produced** — a wikilink resolves
@@ -207,10 +219,12 @@ the wiki is written:
   written at minute 30 would carry dangling links and be rewritten at the end
   anyway; one atomic output pass is what keeps the catalog consistent.
 
-The consequence is deliberate: a crash during generation loses the assembled
-graph, not the work. A restart replays finished units from the step store
-(seconds to minutes of I/O, no model calls) and continues with the
-unfinished ones.
+The consequence is deliberate: a crash during generation never loses finished
+units and never promotes a partial graph to the finished artifact. The
+`progress` snapshot gives crash inspection a loadable partial wiki, but it is
+not a restart input; a restart replays finished units from the step store
+(seconds to minutes of I/O, no model calls) and continues with the unfinished
+ones, producing the same final wiki as an uninterrupted run.
 
 ## Tier 5: Output
 

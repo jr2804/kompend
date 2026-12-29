@@ -227,7 +227,9 @@ decision, not a merge setting.
 |---|---|---|---|
 | `compile.budget.concepts_per_segment` | `12` | concepts one segment owns; sizes the pass request budget | `12` for strong tool models; `6` when passes keep dying on their request budget — each pass then costs half the research |
 | `compile.budget.segment_shrink_attempts` | `2` | how often an overflowing unit halves (text or batch) before failing | `2`; `0` restores the old loud failure |
-| `compile.budget.generation_research_share` | `0.7` | share of a pass's request budget that corpus-wide research may spend (0.0–1.0; `0` unbounded) | leave `0.7`; lower to `0.3`–`0.5` when passes die on their request budget, raise only for a strong tool model — see [Research share](#research-share) |
+| `compile.budget.progress_snapshot_units` | `5` | completed generation units between partial `progress` wiki snapshots; `0` disables the unit trigger | lower for closer crash visibility; raise (or use both `0`) to cut the O(pages) serialization cost |
+| `compile.budget.progress_snapshot_minutes` | `5` | minutes since the last progress snapshot before the next completed unit writes one; `0` disables the time trigger | lower for long units; both `0` disables periodic snapshots |
+| `compile.budget.generation_research_share` | `0.7` | share of a pass's request budget that corpus-wide research may spend (0.0-1.0; `0` unbounded) | leave `0.7`; lower to `0.3`-`0.5` when passes die on their request budget, raise only for a strong tool model - see [Research share](#research-share) |
 | `compile.llm.context_manager` | `default` | compaction preset: `default`, `aggressive`, `sliding`, `false` | `default` everywhere; `sliding` only for models whose summarizer calls fail repeatedly |
 | `compile.llm.compaction.keep_tokens` | `8000` | recent tail the summary/sliding trim keeps unchanged | raise for agents that thread long histories |
 | `compile.llm.compaction.min_growth_tokens` | `2048` | growth that re-arms a compaction pass | leave |
