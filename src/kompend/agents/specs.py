@@ -30,6 +30,7 @@ class AgentName(StrEnum):
     ADAPTATION = "adaptation"
     REFINEMENT_GATE = "refinement_gate"
     CONCEPT_MERGE = "concept_merge"
+    CONCEPT_CLUSTER = "concept_cluster"
     QUERY_INTENT = "query_intent"
     FIGURE_RELEVANCE = "figure_relevance"
     REFERENCE_NAVIGATION_LIST = "reference_navigation_list"
@@ -67,6 +68,7 @@ _MODULES: dict[AgentName, str] = {
     AgentName.ADAPTATION: "kompend.agents.decision",
     AgentName.REFINEMENT_GATE: "kompend.agents.decision",
     AgentName.CONCEPT_MERGE: "kompend.agents.decision",
+    AgentName.CONCEPT_CLUSTER: "kompend.agents.decision",
     AgentName.QUERY_INTENT: "kompend.agents.decision",
     AgentName.FIGURE_RELEVANCE: "kompend.agents.decision",
     AgentName.REFERENCE_NAVIGATION_LIST: "kompend.agents.decision",

@@ -500,6 +500,54 @@ class ConceptMergeAgent(KompendAgentBase[ConceptMergeDecision, ConceptMergeDeps]
 type ConceptMergeAgentFactory = Callable[[str], KompendAgentBase[ConceptMergeDecision, ConceptMergeDeps]]
 
 
+@dataclass(frozen=True)
+class ConceptClusterEntry:
+    """One concept a cluster review judges: name, type label, full definition."""
+
+    name: str
+    type_label: str = "concept"
+    definition: str = ""
+
+
+@dataclass
+class ConceptClusterDeps:
+    """Deps for one cluster review.
+
+    Attributes:
+        entries: The cluster's members - every name, type and FULL definition,
+            never cropped.
+        timeout: Per-call timeout in seconds.
+        source_id: Log/provenance label.
+    """
+
+    entries: tuple[ConceptClusterEntry, ...]
+    timeout: float = 10.0
+    source_id: str = "concept-cluster"
+
+
+SPEC_CONCEPT_CLUSTER: Final[AgentSpec] = AgentSpec(
+    name="concept_cluster",
+    result_type=ConceptMergeDecision,
+    deps_type=ConceptClusterDeps,
+    template_name="concept_cluster.md.j2",
+    system_template_name="concept_cluster_system.md.j2",
+    template_prefix="decision/",
+    temperature=0.0,
+)
+
+
+class ConceptClusterAgent(KompendAgentBase[ConceptMergeDecision, ConceptClusterDeps]):
+    """Decision model that says whether a cluster's entries name one concept."""
+
+    spec: ClassVar[AgentSpec | None] = SPEC_CONCEPT_CLUSTER
+    temperature: float | None = 0.0
+
+
+#: Builds (or reuses) the cluster-review agent for one model string, mirroring
+#: :data:`ConceptMergeAgentFactory` for cluster verdicts.
+type ConceptClusterAgentFactory = Callable[[str], KompendAgentBase[ConceptMergeDecision, ConceptClusterDeps]]
+
+
 @dataclass
 class RefinementGateDeps:
     """Deps for one borderline refinement-candidate adjudication.
@@ -575,6 +623,52 @@ def decide_concept_merge(
             logger.info("Decision model failed over to '%s'", candidate)
         return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=bool(decision.same_concept))
     logger.warning("Decision model unavailable (%s) - keeping the borderline pair separate", last_exc)
+    return ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
+
+
+def decide_concept_cluster(
+    config: DecisionConfig | None,
+    *,
+    entries: tuple[ConceptClusterEntry, ...],
+    fallback_models: Sequence[str] | None = None,
+    agent_factory: ConceptClusterAgentFactory | None = None,
+) -> ConceptMergeOutcome:
+    """Ask the decision model whether a cluster's entries name one concept.
+
+    The cluster analogue of :func:`decide_concept_merge`: the entries already
+    cleared the corpus's embedding similarity threshold, and this verdict
+    decides whether they collapse onto one page. Returns a
+    :class:`ConceptMergeOutcome` with the same three states - ``ANSWERED``
+    carries the verdict, ``NOT_CONFIGURED`` means the sidecar is off,
+    ``UNAVAILABLE`` means a configured model did not answer (the caller keeps
+    the members separate - fail closed). A quota-dead primary fails over to
+    the configured fallback chain before the call is declared unavailable.
+    """
+    model_string = decision_model_string(config)
+    if model_string is None or config is None:
+        return ConceptMergeOutcome(state=DecisionState.NOT_CONFIGURED)
+    models = [model_string, *_failover_candidates(model_string, fallback_models)]
+    last_exc: Exception | None = None
+    for position, candidate in enumerate(models):
+        agent = agent_factory(candidate) if agent_factory is not None else ConceptClusterAgent(model_string=candidate, timeout=config.timeout, retries=0)
+        try:
+            decision = agent.run(ConceptClusterDeps(entries=entries, timeout=config.timeout))
+        except Exception as exc:  # ponytail: a sidecar failure must never break the pipeline
+            last_exc = exc
+            if _is_dead_model_error(exc) and position + 1 < len(models):
+                logger.warning(
+                    "Decision model '%s' is dead (%s) - failing over to '%s'",
+                    candidate,
+                    exc,
+                    models[position + 1],
+                )
+                continue
+            logger.warning("Decision model unavailable (%s) - keeping the cluster's members separate", exc)
+            return ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
+        if position > 0:
+            logger.info("Decision model failed over to '%s'", candidate)
+        return ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=bool(decision.same_concept))
+    logger.warning("Decision model unavailable (%s) - keeping the cluster's members separate", last_exc)
     return ConceptMergeOutcome(state=DecisionState.UNAVAILABLE)
 
 

@@ -17,7 +17,13 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any, Final
 
-from kompend.agents.decision import ConceptMergeAgent, decide_concept_merge
+from kompend.agents.decision import (
+    ConceptClusterAgent,
+    ConceptClusterEntry,
+    ConceptMergeAgent,
+    decide_concept_cluster,
+    decide_concept_merge,
+)
 from kompend.compilation.asset_registry import AssetIdMap
 from kompend.compilation.asset_summarizer import summarize_asset
 from kompend.compilation.concept_keys import normalize_concept_key, parenthetical_acronyms
@@ -92,6 +98,9 @@ def merge_concepts_for_budget(
         stability_delta=settings.stability_delta,
         borderline_band=settings.borderline_band,
         decision_max_pairs=settings.decision_max_pairs,
+        review_clusters=settings.review_clusters,
+        review_min_size=settings.review_min_size,
+        review_max_clusters=settings.review_max_clusters,
         decision=decision,
         fallback_models=fallback_models,
         cache=cache,
@@ -117,6 +126,9 @@ def merge_similar_concepts(
     stability_delta: float = 0.0,
     borderline_band: float = 0.03,
     decision_max_pairs: int = 32,
+    review_clusters: bool = False,
+    review_min_size: int = 4,
+    review_max_clusters: int = 64,
     decision: DecisionConfig | None = None,
     fallback_models: Sequence[str] | None = None,
     cache: CacheStore | None = None,
@@ -125,7 +137,7 @@ def merge_similar_concepts(
 ) -> list[dict[str, Any]]:
     """Merge concept pages whose names are close and whose definitions agree.
 
-    The merge is deterministic and bounded on five axes:
+    The merge is deterministic and bounded on six axes:
 
     * **Name gate and weighted signal.** The merge score is
       ``name_weight * name_similarity + (1 - name_weight) * full_similarity``,
@@ -156,6 +168,11 @@ def merge_similar_concepts(
       is re-clustered at ``threshold * (1 - delta)`` and
       ``threshold * (1 + delta)``; a reduction that changes by more than a
       factor of two either way falls back to the string/alias merge.
+    * **Cluster review.** When *review_clusters* is set and a decision model is
+      configured, clusters of at least *review_min_size* concepts - largest
+      first, up to *review_max_clusters* - are judged on whether their entries
+      name one concept; a rejected or unjudged cluster keeps its members
+      separate (fail closed).
 
     When embeddings are unavailable (``embedding_model == "hash"`` or provider
     creation/embedding fails), the deterministic string/alias merge runs at
@@ -179,6 +196,9 @@ def merge_similar_concepts(
         stability_delta=stability_delta,
         borderline_band=borderline_band,
         decision_max_pairs=decision_max_pairs,
+        review_clusters=review_clusters,
+        review_min_size=review_min_size,
+        review_max_clusters=review_max_clusters,
     )
     execution = _execute_concept_merge(
         concepts,
@@ -222,6 +242,9 @@ def diagnose_concepts_for_budget(
         stability_delta=settings.stability_delta,
         borderline_band=settings.borderline_band,
         decision_max_pairs=settings.decision_max_pairs,
+        review_clusters=settings.review_clusters,
+        review_min_size=settings.review_min_size,
+        review_max_clusters=settings.review_max_clusters,
         max_sources=settings.max_sources,
         max_cluster_size=settings.max_cluster_size,
         similarity_margin=settings.similarity_margin,
@@ -248,6 +271,9 @@ def diagnose_concept_merge(
     stability_delta: float = 0.0,
     borderline_band: float = 0.03,
     decision_max_pairs: int = 32,
+    review_clusters: bool = False,
+    review_min_size: int = 4,
+    review_max_clusters: int = 64,
     max_sources: int = 0,
     max_cluster_size: int = 0,
     similarity_margin: float = 1.0,
@@ -280,6 +306,9 @@ def diagnose_concept_merge(
         stability_delta=stability_delta,
         borderline_band=borderline_band,
         decision_max_pairs=decision_max_pairs,
+        review_clusters=review_clusters,
+        review_min_size=review_min_size,
+        review_max_clusters=review_max_clusters,
     )
     execution = _execute_concept_merge(
         concepts,
@@ -310,6 +339,12 @@ _DECISION_CACHE_LAYER: Final[str] = "decision"
 _CONCEPT_MERGE_TEMPLATES: Final[tuple[str, ...]] = (
     "decision/concept_merge.md.j2",
     "decision/concept_merge_system.md.j2",
+)
+
+#: Templates of the cluster-review verdict (part of its cache identity).
+_CONCEPT_CLUSTER_TEMPLATES: Final[tuple[str, ...]] = (
+    "decision/concept_cluster.md.j2",
+    "decision/concept_cluster_system.md.j2",
 )
 
 #: Decision calls in flight at once, mirroring source search and reference navigation.
@@ -348,6 +383,9 @@ class ConceptMergeSettings:
     stability_delta: float = 0.0
     borderline_band: float = 0.03
     decision_max_pairs: int = 32
+    review_clusters: bool = False
+    review_min_size: int = 4
+    review_max_clusters: int = 64
 
     @classmethod
     def from_budget(cls, budget: BudgetConfig, embedding_model: str) -> ConceptMergeSettings:
@@ -366,6 +404,9 @@ class ConceptMergeSettings:
             stability_delta=_first_set(profile.stability_delta, budget.concept_merge_stability_delta),
             borderline_band=_first_set(profile.borderline_band, budget.concept_merge_borderline_band),
             decision_max_pairs=_first_set(profile.decision_max_pairs, budget.concept_merge_decision_max_pairs),
+            review_clusters=_first_set(profile.review_clusters, budget.concept_merge_review_clusters),
+            review_min_size=_first_set(profile.review_min_size, budget.concept_merge_review_min_size),
+            review_max_clusters=_first_set(profile.review_max_clusters, budget.concept_merge_review_max_clusters),
         )
 
 
@@ -427,6 +468,17 @@ class ConceptDecisionRecord:
 
 
 @dataclass(frozen=True)
+class ConceptClusterDecisionRecord:
+    """One cluster's decision-model review outcome."""
+
+    names: tuple[str, ...]
+    size: int
+    accepted: bool
+    state: str
+    cached: bool
+
+
+@dataclass(frozen=True)
 class ConceptClusterOutcome:
     """What the guards and top-k merge would do with one multi-member cluster."""
 
@@ -468,6 +520,7 @@ class ConceptMergeDiagnostics:
     candidate_pairs: tuple[ConceptPairScore, ...]
     decisions: tuple[ConceptDecisionRecord, ...] = ()
     review_queue: tuple[ConceptDecisionRecord, ...] = ()
+    cluster_decisions: tuple[ConceptClusterDecisionRecord, ...] = ()
     clusters: tuple[ConceptClusterOutcome, ...] = ()
     fallback_reason: str = ""
     dominant: bool = False
@@ -520,6 +573,7 @@ class _MergePlan:
     decisions: list[ConceptDecisionRecord]
     review_queue: list[ConceptDecisionRecord]
     fallback_reason: str = ""
+    cluster_decisions: tuple[ConceptClusterDecisionRecord, ...] = ()
 
 
 class _ThreadLocalConceptMergeAgents:
@@ -537,6 +591,25 @@ class _ThreadLocalConceptMergeAgents:
         agent = agents.get(model_string)
         if agent is None:
             agent = ConceptMergeAgent(model_string=model_string, timeout=self._config.timeout, retries=0)
+            agents[model_string] = agent
+        return agent
+
+
+class _ThreadLocalConceptClusterAgents:
+    """One cluster-review agent per model per worker thread, reused across clusters."""
+
+    def __init__(self, config: DecisionConfig) -> None:
+        self._config = config
+        self._local = threading.local()
+
+    def __call__(self, model_string: str) -> ConceptClusterAgent:
+        agents: dict[str, ConceptClusterAgent] | None = getattr(self._local, "agents", None)
+        if agents is None:
+            agents = {}
+            self._local.agents = agents
+        agent = agents.get(model_string)
+        if agent is None:
+            agent = ConceptClusterAgent(model_string=model_string, timeout=self._config.timeout, retries=0)
             agents[model_string] = agent
         return agent
 
@@ -682,6 +755,7 @@ def _execute_concept_merge(
         candidate_pairs=tuple(candidates),
         decisions=tuple(plan.decisions),
         review_queue=tuple(plan.review_queue),
+        cluster_decisions=tuple(plan.cluster_decisions),
         clusters=tuple(plan.outcomes),
         fallback_reason=plan.fallback_reason,
         dominant=dominant and embedding_available,
@@ -1188,6 +1262,20 @@ def _run_merge_plan(
                 fallback_reason,
             )
         return _MergePlan(MergeStrategy.GUARD_FALLBACK, result, outcomes, [], [], fallback_reason)
+    vetoed: set[int] = set()
+    cluster_decisions: tuple[ConceptClusterDecisionRecord, ...] = ()
+    if strategy is MergeStrategy.EMBEDDING:
+        vetoed, cluster_decisions = _review_clusters(
+            features,
+            definitions,
+            clusters,
+            settings=settings,
+            decision=decision,
+            fallback_models=fallback_models,
+            cache=cache,
+            cache_identity=cache_identity,
+            ignore_model=ignore_model,
+        )
     result, outcomes = _plan_merge_groups(
         ordered,
         clusters,
@@ -1195,6 +1283,7 @@ def _run_merge_plan(
         max_cluster_size=settings.max_cluster_size,
         similarity_margin=settings.similarity_margin,
         pair_similarity=_matrix_group_similarity(adjusted),
+        vetoed=vetoed,
     )
     if len(result) < pool_size:
         label = "Embedding merge" if strategy is MergeStrategy.EMBEDDING else "String merge"
@@ -1210,7 +1299,7 @@ def _run_merge_plan(
             sum(1 for record in decisions if record.state == DecisionState.ANSWERED.value and not record.accepted),
             sum(1 for record in decisions if record.state == DecisionState.UNAVAILABLE.value),
         )
-    return _MergePlan(strategy, result, outcomes, decisions, review_queue)
+    return _MergePlan(strategy, result, outcomes, decisions, review_queue, "", cluster_decisions)
 
 
 def _adjudicate_borderline(
@@ -1362,12 +1451,6 @@ def _decision_deps(
     }
 
 
-def _entry_digest(feature: _ConceptFeatures, definition: str) -> str:
-    """Short stable identity of one concept entry as the decision model sees it."""
-    payload = json.dumps([feature.name, feature.type_label, definition], ensure_ascii=False)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
-
-
 def _run_decision_pool(
     pending: list[tuple[int, int]],
     features: list[_ConceptFeatures],
@@ -1463,6 +1546,243 @@ def _decision_record(
         state=outcome.state.value,
         same_concept=verdict,
         accepted=verdict,
+        cached=False,
+    )
+
+
+def _review_clusters(
+    features: list[_ConceptFeatures],
+    definitions: list[str],
+    clusters: dict[int, list[int]],
+    *,
+    settings: ConceptMergeSettings,
+    decision: DecisionConfig | None,
+    fallback_models: Sequence[str] | None,
+    cache: CacheStore | None,
+    cache_identity: Mapping[str, str] | None,
+    ignore_model: bool,
+) -> tuple[set[int], tuple[ConceptClusterDecisionRecord, ...]]:
+    """Ask the decision model whether each large cluster names one concept.
+
+    The A1 judge layer of the merge: clusters with at least
+    ``settings.review_min_size`` members, largest first (up to
+    ``settings.review_max_clusters``), are judged before the plan. An accepted
+    cluster is planned as usual - the local caps may still split it; a
+    rejected or unavailable cluster keeps its members separate (fail closed).
+    Verdicts are cached in the decision layer, accepted and rejected alike.
+    """
+    if decision is None or not settings.review_clusters or settings.review_max_clusters <= 0 or decision.resolved_model() is None:
+        return set(), ()
+    selected = _review_candidates(clusters, settings.review_min_size, settings.review_max_clusters)
+    if not selected:
+        return set(), ()
+    identity = _cluster_decision_identity(decision, cache_identity, ignore_model)
+    records: dict[int, ConceptClusterDecisionRecord] = {}
+    pending: list[tuple[int, list[int]]] = []
+    deps_by_key: dict[int, dict[str, str]] = {}
+    for key, members in selected:
+        deps = _cluster_decision_deps(features, definitions, members, identity)
+        deps_by_key[key] = deps
+        cached = cache.get_dict(_DECISION_CACHE_LAYER, deps) if cache is not None else None
+        if isinstance(cached, dict) and isinstance(cached.get("same_concept"), bool):
+            hit = ConceptMergeOutcome(state=DecisionState.ANSWERED, same_concept=bool(cached["same_concept"]))
+            records[key] = _cluster_record(features, members, hit, cached=True)
+        else:
+            pending.append((key, members))
+    outcomes = _run_cluster_decision_pool(pending, features, definitions, decision, fallback_models)
+    accepted = 0
+    rejected = 0
+    unavailable = 0
+    cached_hits = 0
+    vetoed: set[int] = set()
+    for key, members in selected:
+        record = records.get(key)
+        if record is None:
+            outcome = outcomes.get(key)
+            record = _cluster_record(features, members, outcome)
+            records[key] = record
+            if cache is not None and record.state == DecisionState.ANSWERED.value:
+                cache.set(_DECISION_CACHE_LAYER, deps_by_key[key], {"same_concept": record.accepted})
+        if record.cached:
+            cached_hits += 1
+        if record.accepted:
+            accepted += 1
+        elif record.state == DecisionState.ANSWERED.value:
+            rejected += 1
+            vetoed.add(key)
+        else:
+            unavailable += 1
+            vetoed.add(key)
+    ordered_records = tuple(records[key] for key, _members in selected)
+    if ordered_records:
+        logger.info(
+            "Concept merge cluster review: %d cluster(s) judged - %d accepted, %d rejected, %d unavailable (cached hits: %d)",
+            len(ordered_records),
+            accepted,
+            rejected,
+            unavailable,
+            cached_hits,
+        )
+        for record in ordered_records:
+            logger.debug("Concept merge cluster detail: %s - %s (%d concepts)", ", ".join(record.names), record.state, record.size)
+    if unavailable:
+        logger.warning(
+            "Concept merge: decision model unavailable for %d cluster(s) - keeping their members separate",
+            unavailable,
+        )
+    return vetoed, ordered_records
+
+
+def _review_candidates(clusters: dict[int, list[int]], min_size: int, max_clusters: int) -> list[tuple[int, list[int]]]:
+    """Clusters worth a judge call: at least *min_size* members, largest first.
+
+    The order is deterministic: size descending, then the cluster's leader key
+    ascending.
+    """
+    candidates = [(key, members) for key, members in clusters.items() if len(members) >= min_size]
+    candidates.sort(key=lambda item: (-len(item[1]), item[0]))
+    return candidates[:max_clusters]
+
+
+def _cluster_decision_deps(
+    features: list[_ConceptFeatures],
+    definitions: list[str],
+    members: list[int],
+    identity: Mapping[str, str],
+) -> dict[str, str]:
+    """Cache deps of one cluster verdict."""
+    return {
+        "question": "concept_cluster",
+        "members": json.dumps([_entry_digest(features[m], definitions[m]) for m in sorted(members)], ensure_ascii=False),
+        **identity,
+    }
+
+
+def _entry_digest(feature: _ConceptFeatures, definition: str) -> str:
+    """Short stable identity of one concept entry as the decision model sees it."""
+    payload = json.dumps([feature.name, feature.type_label, definition], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _cluster_decision_identity(
+    decision: DecisionConfig,
+    cache_identity: Mapping[str, str] | None,
+    ignore_model: bool,
+) -> dict[str, str]:
+    """The non-text cache identity of a cluster-review verdict."""
+    identity = dict(cache_identity) if cache_identity is not None else concept_cluster_cache_identity(decision, ignore_model=ignore_model)
+    if "prompt" not in identity:
+        identity["prompt"] = concept_cluster_prompt_identity()
+    model = decision.resolved_model()
+    if model and not ignore_model and MetadataField.MODEL.value not in identity:
+        identity[MetadataField.MODEL.value] = model
+    return identity
+
+
+def concept_cluster_cache_identity(decision: DecisionConfig | None, *, ignore_model: bool) -> dict[str, str]:
+    """The non-text half of a cluster-review verdict's cache key."""
+    identity = {"prompt": concept_cluster_prompt_identity()}
+    model = decision.resolved_model() if decision is not None else None
+    if model and not ignore_model:
+        identity[MetadataField.MODEL.value] = model
+    return identity
+
+
+def concept_cluster_prompt_identity() -> str:
+    """A hash of the cluster-review templates (part of the cache key)."""
+    loader = get_template_loader()
+    parts: list[str] = []
+    for template in _CONCEPT_CLUSTER_TEMPLATES:
+        try:
+            parts.append(loader.get_text(template))
+        except FileNotFoundError:
+            parts.append(template)
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _run_cluster_decision_pool(
+    pending: list[tuple[int, list[int]]],
+    features: list[_ConceptFeatures],
+    definitions: list[str],
+    decision: DecisionConfig,
+    fallback_models: Sequence[str] | None,
+) -> dict[int, ConceptMergeOutcome]:
+    """Ask the decision model about pending clusters with bounded concurrency.
+
+    The first unavailable answer stops new submissions; calls already in
+    flight finish and their answered verdicts are kept.
+    """
+    outcomes: dict[int, ConceptMergeOutcome] = {}
+    if not pending:
+        return outcomes
+    factory = _ThreadLocalConceptClusterAgents(decision)
+    workers = min(_CONCEPT_MERGE_DECISION_CONCURRENCY, len(pending))
+    failed = False
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="concept-cluster-decision") as pool:
+        in_flight: dict[Future[ConceptMergeOutcome], int] = {}
+        next_index = 0
+
+        def submit_next() -> None:
+            nonlocal next_index
+            key, members = pending[next_index]
+            future = pool.submit(
+                decide_concept_cluster,
+                decision,
+                entries=tuple(ConceptClusterEntry(name=features[m].name, type_label=features[m].type_label, definition=definitions[m]) for m in members),
+                fallback_models=fallback_models,
+                agent_factory=factory,
+            )
+            in_flight[future] = key
+            next_index += 1
+
+        for _ in range(workers):
+            submit_next()
+        while in_flight and not failed:
+            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done:
+                cluster_key = in_flight.pop(future)
+                outcome = future.result()
+                outcomes[cluster_key] = outcome
+                if outcome.state is DecisionState.UNAVAILABLE:
+                    failed = True
+                    break
+            while not failed and len(in_flight) < workers and next_index < len(pending):
+                submit_next()
+    return outcomes
+
+
+def _cluster_record(
+    features: list[_ConceptFeatures],
+    members: list[int],
+    outcome: ConceptMergeOutcome | None,
+    *,
+    cached: bool = False,
+) -> ConceptClusterDecisionRecord:
+    """One record from a cluster verdict, cache hit or unjudged outcome."""
+    names = tuple(features[m].name for m in members)
+    if cached or (outcome is not None and outcome.state is DecisionState.ANSWERED and outcome.same_concept is not None):
+        verdict = None if outcome is None or outcome.same_concept is None else bool(outcome.same_concept)
+        return ConceptClusterDecisionRecord(
+            names=names,
+            size=len(members),
+            accepted=verdict is True,
+            state=DecisionState.ANSWERED.value,
+            cached=cached,
+        )
+    if outcome is None or outcome.state is DecisionState.UNAVAILABLE or outcome.same_concept is None:
+        return ConceptClusterDecisionRecord(
+            names=names,
+            size=len(members),
+            accepted=False,
+            state=DecisionState.UNAVAILABLE.value,
+            cached=False,
+        )
+    verdict = bool(outcome.same_concept)
+    return ConceptClusterDecisionRecord(
+        names=names,
+        size=len(members),
+        accepted=verdict,
+        state=DecisionState.ANSWERED.value,
         cached=False,
     )
 

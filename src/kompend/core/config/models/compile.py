@@ -35,6 +35,9 @@ class ConceptMergeProfile(_KompendBaseModel):
     stability_delta: float | None = Field(default=None, ge=0.0, le=0.2)
     borderline_band: float | None = Field(default=None, ge=0.0, le=0.5)
     decision_max_pairs: int | None = Field(default=None, ge=0)
+    review_clusters: bool | None = None
+    review_min_size: int | None = Field(default=None, ge=2)
+    review_max_clusters: int | None = Field(default=None, ge=0)
 
 
 class BudgetConfig(_KompendBaseModel):
@@ -156,6 +159,18 @@ class BudgetConfig(_KompendBaseModel):
     #: Most borderline pairs one run may send to the decision model. Pairs are
     #: taken closest to the threshold first. ``0`` disables adjudication.
     concept_merge_decision_max_pairs: int = Field(default=32, ge=0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_DECISION_MAX_PAIRS)
+    #: Whether the decision model reviews large clusters before they merge: a
+    #: cluster with at least ``concept_merge_review_min_size`` concepts is
+    #: judged on whether its entries name one concept. An accepted cluster
+    #: merges (the local caps may still split it); a rejected or unavailable
+    #: cluster keeps its members separate (fail closed). ``false`` never
+    #: judges clusters.
+    concept_merge_review_clusters: bool = Field(default=True, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_REVIEW_CLUSTERS)
+    #: Smallest cluster the decision model judges.
+    concept_merge_review_min_size: int = Field(default=4, ge=2, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_REVIEW_MIN_SIZE)
+    #: Most clusters one merge may send to the decision model, largest first.
+    #: ``0`` disables cluster review.
+    concept_merge_review_max_clusters: int = Field(default=64, ge=0, validation_alias=EnvVar.BUDGET_CONCEPT_MERGE_REVIEW_MAX_CLUSTERS)
     #: Per-embedding-model calibration profiles, keyed by embedding model
     #: string (or its slug). Each field overrides the scalar value above.
     concept_merge_profiles: dict[str, ConceptMergeProfile] = Field(default_factory=dict)

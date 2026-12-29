@@ -470,6 +470,15 @@ concept_merge_dominant_share = 0.5
 # band width in similarity units and the most pairs sent per merge. 0 disables.
 concept_merge_borderline_band = 0.03
 concept_merge_decision_max_pairs = 32
+# Decision-model cluster review: clusters with at least
+# concept_merge_review_min_size concepts are judged before they merge -
+# accepted clusters merge (the local caps may still split them), rejected or
+# unavailable clusters keep their members separate. false never judges.
+concept_merge_review_clusters = true
+# Smallest cluster the decision model judges.
+concept_merge_review_min_size = 4
+# Most clusters one merge may judge, largest first. 0 disables review.
+concept_merge_review_max_clusters = 64
 # Per-embedding-model calibration profiles, keyed by embedding model string or
 # slug (e.g. "embeddinggemma-2:440m"). Unset fields fall back to the keys above.
 concept_merge_profiles = {}

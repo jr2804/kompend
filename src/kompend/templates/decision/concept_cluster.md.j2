@@ -1,0 +1,19 @@
+---
+variables:
+  - name: entries
+    required: true
+role: decision.concept-cluster
+response_format: text
+temperature: 0.0
+---
+Entries the similarity threshold grouped into one cluster:
+
+{% for entry in entries %}
+Entry {{ loop.index }}
+- name: {{ entry.name }}
+{% if entry.type_label %}- type: {{ entry.type_label }}
+{% endif %}{% if entry.definition %}- definition: {{ entry.definition }}
+{% else %}- definition: (none)
+{% endif %}
+{% endfor %}
+Answer one typed question: do all of these entries name exactly the same concept and belong on one page? Say yes for the same notion under different surface forms (acronym/expansion, synonym, rename) and no for distinct concepts, neighbouring tools or methods, sibling parameters, or entries of different types without an explicit alias. When uncertain, answer no.
