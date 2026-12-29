@@ -183,9 +183,17 @@ merging and targeted refinement behind an improvement gate (`kompend refine`).
   `[decision]` is configured, pairs in the band
   `[threshold - concept_merge_borderline_band, threshold)` (at most
   `concept_merge_decision_max_pairs`, strongest first) are adjudicated by
-  `decide_concept_merge` — one pair per request, bounded concurrency, cached
+  `decide_concept_merge` - one pair per request, bounded concurrency, cached
   in the `decision` layer; accepted merges, rejected or unavailable stays
   separate (fail closed), and pairs outside the band never call the model.
+  Clusters of at least `concept_merge_review_min_size` concepts (largest
+  first, up to `concept_merge_review_max_clusters`) are reviewed the same way
+  by `decide_concept_cluster` - whether their entries, each with name, type
+  and FULL definition, name one concept; an accepted cluster merges under the
+  local caps, a rejected or unavailable one keeps its members separate (guard
+  `decision_model`), and `concept_merge_review_clusters = false` never
+  judges. The review runs only on the embedding path, after the pair
+  adjudication and after the collapse/stability checks.
 - **Every request is sized by the shared planner**
   (`kompend.llm.request_budget.RequestBudget`, through
   `kompend.agents.context.ContextGovernor` when the stage declares a

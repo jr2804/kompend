@@ -112,6 +112,9 @@ where page counts come from - not from the generation loop.
 | `compile.budget.concept_merge_dominant_share` | `0.5` | largest pool share one embedding cluster may hold before the embedding merge is skipped | lower only if a smaller majority should also fall back; `1.0` disables it |
 | `compile.budget.concept_merge_borderline_band` | `0.03` | band below the threshold where the optional decision model may adjudicate | set `0` to disable decision calls |
 | `compile.budget.concept_merge_decision_max_pairs` | `32` | most borderline pairs the decision model is asked about per merge | lower to cap cost; `0` disables adjudication |
+| `compile.budget.concept_merge_review_clusters` | `true` | the decision model reviews large clusters before they merge | `false` never judges clusters |
+| `compile.budget.concept_merge_review_min_size` | `4` | smallest cluster the decision model judges | raise to judge only very large clusters |
+| `compile.budget.concept_merge_review_max_clusters` | `64` | most clusters one merge judges, largest first | lower to cap cost; `0` disables review |
 | `compile.budget.concept_merge_profiles` | `{}` | per-embedding-model overrides keyed by model string or slug | calibrate each embedding model once and store it here |
 | `compile.budget.jaccard_min_token_len` | `1` | shortest token the string merge considers | raise if acronyms merge spuriously |
 | `compile.embedding.model` | unset | embedding model for the merge (and semantic search tier) | unset = string/alias merge only; set for cross-document corpora |
@@ -169,7 +172,12 @@ where page counts come from - not from the generation loop.
   and cached in the `decision` cache layer. An accepted pair merges; a
   rejected or unavailable one stays separate (fail closed). Pairs outside the
   band never cost a model call. Rejected and unjudged pairs are the report's
-  `review_queue`.
+  `review_queue`. Clusters of at least `concept_merge_review_min_size`
+  concepts are judged the same way - whether their entries, each with its
+  full definition, name one concept. An accepted cluster merges (the local
+  caps may still split it); a rejected or unavailable cluster keeps its
+  members separate (fail closed). `concept_merge_review_clusters = false`
+  never judges clusters.
 
 ### Calibrating the merge threshold
 
