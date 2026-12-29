@@ -15,6 +15,8 @@ from kompend.core.models.wiki import load_cached_wiki
 from kompend.core.paths import VaultPaths
 from kompend.core.pipeline.attachment_migrate import migrate_attachment_slug
 from kompend.lint.structural import orphan_attachment_dirs
+from kompend.mcp.tools._helpers import ToolStatus
+from kompend.mcp.tools.attachments import attachments_migrate
 from tests.helpers.cli import CliRunner
 
 _cli_runner = CliRunner()
@@ -58,6 +60,20 @@ def test_cli_migrate_refuses_live_target_without_force(tmp_path: Path, monkeypat
     assert forced.exit_code == 0, forced.output
     assert not (base / "attachments" / "legacy").exists()
     assert (base / "attachments" / "report" / "fig.png").is_file()
+
+
+def test_mcp_migrate_refuses_without_force_then_succeeds(tmp_path: Path) -> None:
+
+    base = _vault(tmp_path)
+    refused = attachments_migrate(str(base), "legacy", "report")
+    assert refused["status"] == ToolStatus.ERROR
+    assert (base / "attachments" / "legacy" / "fig.png").is_file()
+
+    ok = attachments_migrate(str(base), "legacy", "report", force=True)
+    assert ok["status"] == ToolStatus.OK
+    assert ok["live_slug"] == "report"
+    assert (base / "attachments" / "report" / "fig.png").is_file()
+    assert not (base / "attachments" / "legacy").exists()
 
 
 def _vault(tmp_path: Path) -> Path:

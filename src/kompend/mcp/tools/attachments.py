@@ -15,6 +15,7 @@ from kompend.core.models.attachments import (
     compute_content_digest,
 )
 from kompend.core.paths import attachment_slug, vault_paths
+from kompend.core.pipeline.attachment_migrate import migrate_attachment_slug
 from kompend.lint.structural import orphan_attachment_dirs
 from kompend.logging import get_logger
 from kompend.mcp.tools._helpers import ToolStatus
@@ -224,3 +225,32 @@ def attachments_adopt(wiki_dir: str | None = None) -> dict[str, Any]:
     cfg = resolve_config(base_dir=vp.base_dir)
     adopted = adopt_orphan_attachments(vp.base_dir, ingest_adopted=bool(cfg.kompend.attachments.ingest_adopted))
     return {"status": ToolStatus.OK, "adopted": [a.path for a in adopted], "count": len(adopted)}
+
+
+def attachments_migrate(
+    wiki_dir: str | None = None,
+    legacy_slug: str = "",
+    live_slug: str = "",
+    force: bool = False,
+) -> dict[str, Any]:
+    """Merge or rename a legacy attachment slug directory and rewrite its links.
+
+    Rewrites bundle references, cached node metadata and manifest rows. Refuses
+    a live or existing target slug unless *force* is true.
+    """
+    vp = vault_paths(wiki_dir)
+    try:
+        result = migrate_attachment_slug(vp.base_dir, legacy_slug, live_slug, force=force)
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        return {"status": ToolStatus.ERROR, "message": str(exc)}
+    return {
+        "status": ToolStatus.OK,
+        "legacy_slug": result.legacy_slug,
+        "live_slug": result.live_slug,
+        "moved_files": list(result.moved_files),
+        "duplicate_files": result.duplicate_files,
+        "bytes_moved": result.bytes_moved,
+        "rewritten_bundle_files": result.rewritten_bundle_files,
+        "rewritten_nodes": result.rewritten_nodes,
+        "rewritten_manifest_rows": result.rewritten_manifest_rows,
+    }

@@ -200,6 +200,7 @@ Five MCP tools provide attachment access to agents:
 | `wiki_attachment_info(source, attachment_name)` | Return manifest entry + file metadata. |
 | `attachments_verify(wiki_dir?)` | Read-only check: orphan dirs + manifest rows with no file on disk. |
 | `attachments_adopt(wiki_dir?)` | Register orphaned files on disk (compile-hook adoption). |
+| `attachments_migrate(legacy_slug, live_slug, force=false, wiki_dir?)` | Merge/rename a legacy slug directory and rewrite links; refuses a live target without `force`. |
 
 ## Captured and distilled sources
 

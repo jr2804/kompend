@@ -35,7 +35,7 @@ runs.
 | --- | --- |
 | Wiki | `wiki_parse`, `wiki_compile`, `wiki_capture`, `wiki_learn`, `wiki_write`, `wiki_ingest`, `wiki_index`, `wiki_organize`, `wiki_init`, `wiki_query`, `wiki_status`, `wiki_distill`, `wiki_consolidate`, `wiki_list_attachments`, `wiki_read_attachment`, `wiki_attachment_info` |
 | Memory | `memory_add`, `memory_search`, `memory_synthesize` |
-| Attachments | `attachments_add`, `attachments_ingest`, `attachments_no_ingest`, `attachments_remove`, `attachments_verify`, `attachments_adopt` |
+| Attachments | `attachments_add`, `attachments_ingest`, `attachments_no_ingest`, `attachments_remove`, `attachments_verify`, `attachments_adopt`, `attachments_migrate` |
 | Config | `config_get`, `config_set`, `config_list`, `config_path`, `config_check` |
 | Sources | `sources_list`, `sources_tag`, `sources_untag`, `sources_attr`, `sources_attr_rm`, `sources_export` |
 | References | `references_list`, `references_export`, `references_fetch` |
