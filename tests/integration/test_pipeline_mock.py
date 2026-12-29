@@ -31,8 +31,10 @@ from kompend.core.config import EmbeddingConfig, Flavor, LLMConfig
 from kompend.core.config.rumdl import resolve_rumdl_config
 from kompend.core.models import Chunk, ChunkTree, CompiledWiki, MetadataField, ResolvedChunk, WikiNode
 from kompend.core.models.enums import NodeType
+from kompend.core.models.references import Reference
 from kompend.core.paths import KOMP_DIR, STATE_FILE
 from kompend.core.pipeline.config import PipelineConfig
+from kompend.core.pipeline.references import ReferenceStore
 from kompend.core.pipeline.state import SourceState, TierState, TierStateStore
 from kompend.lint.base import LintRuleOutcome
 from kompend.lint.details import LintField
@@ -199,6 +201,52 @@ def test_write_time_gate_leaves_the_bundle_clean(tmp_path: Path) -> None:
     # No MD009/MD012/MD022/MD047 findings in the written bundle.
     (tmp_path / "sources").mkdir()
     rumdl = RumdlRule().check(wiki, sources_dir=str(tmp_path / "sources"))
+    offenders = [r for r in rumdl if r.details.get(LintField.RUMDL_RULE) in {"MD009", "MD012", "MD022", "MD047"}]
+    assert offenders == []
+
+
+def test_write_time_gate_normalizes_generated_surfaces(tmp_path: Path) -> None:
+    """knox-qfg2 follow-up: references.md, index.md, log.md and summaries are
+    normalized at write time like node pages are.
+
+    The bibliography writer emits multi-line entries; before the surface
+    write went through the normalizer every entry regenerated MD012 and the
+    lint FORMAT step had to re-fix the whole file on each run.
+    """
+    base = tmp_path / "vault"
+    (base / "sources").mkdir(parents=True)
+    (base / "sources" / "report.pdf").write_bytes(b"%PDF-1.4 fake")
+    ref_file = base / ".kompend" / "references.json"
+    store = ReferenceStore(ref_file, base)
+    store.add_source(
+        "sources/report.pdf",
+        [
+            Reference(id="itu-t-p863-2018-03", type="report", title="Perceptual objective listening quality prediction", issued="2018"),
+            Reference(id="beerends-2013", type="article-journal", title="Perceptual objective listening quality assessment", issued="2013"),
+        ],
+    )
+    store.save()
+    wiki = CompiledWiki(
+        nodes=[WikiNode(id="page-a", title="Page A", content="Body.", node_type=NodeType.CONCEPT)],
+        edges=[],
+        toc=[],
+    )
+    rumdl_config = resolve_rumdl_config(base, None)
+    writer = MarkdownWriter(
+        flavor=Flavor.GFM,
+        vault_mode=True,
+        base_dir=base,
+        references_file=ref_file,
+        rumdl_config=rumdl_config,
+    )
+    out_dir = base / "wiki"
+    writer.write(wiki, out_dir)
+
+    references = (out_dir / "references.md").read_text(encoding="utf-8")
+    assert references.count('<a id="') == 2
+    assert "\n\n\n" not in references
+
+    rumdl = RumdlRule(rumdl_config=rumdl_config).check(wiki, sources_dir=str(base / "sources"))
     offenders = [r for r in rumdl if r.details.get(LintField.RUMDL_RULE) in {"MD009", "MD012", "MD022", "MD047"}]
     assert offenders == []
 

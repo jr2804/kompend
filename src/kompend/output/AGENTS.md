@@ -62,7 +62,10 @@ deterministic checks - lint is the verification net, not the first fixer
    recorded (``WikilinkResolution``) and logged once per pass.
 2. **Markdown is canonical.** Node pages run the lint FORMAT step's rumdl
    normalization (``MarkdownWriter._normalize_at_write_time``) before the
-   write, with the vault's resolved config.
+   write, with the vault's resolved config. Generated surfaces (``references.md``,
+   ``index.md``, ``log.md``, ``summaries/*.md``, ``quality.md``) go through the
+   same normalizer via ``VaultWriter._write_surface`` - a surface write must
+   never bypass it with a bare ``write_text``.
 3. **Reference integrity is checked, never silent.**
    ``check_reference_integrity`` (footnote uses vs definitions, same-page
    fragment anchors, fenced code skipped) runs before ``write_text``; issues

@@ -10,7 +10,7 @@ Two concerns live here:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -315,23 +315,34 @@ def _fmt_tokens(n: int) -> str:
 # ── OKF §9 append-only journal ───────────────────────────────────────────
 
 
-def append_log_entry(log_file: Path, *, action: str, detail: str) -> None:
+def append_log_entry(
+    log_file: Path,
+    *,
+    action: str,
+    detail: str,
+    normalize: Callable[[str], str] | None = None,
+) -> None:
     """Record one OKF §9 log entry, newest first.
 
     Entries are date-grouped under ``## YYYY-MM-DD`` headings (per §9), each
     entry a list item with a ``[HH:mm:ss]`` timestamp prefix and a bold
     action. Newest date section first; newest entry first within a day.
     The file is created with a ``# Bundle Update Log`` header when missing
-    and is never deleted by recompiles.
+    and is never deleted by recompiles. *normalize* (the vault writer's
+    write-time markdown normalizer) runs on the full text before it hits
+    disk, so ``log.md`` follows the same contract as the other surfaces.
     """
     header = "# Bundle Update Log"
     now = datetime.now(UTC)
     date_heading = f"## {now.strftime('%Y-%m-%d')}"
     entry = f"- [{now.strftime('%H:%M:%S')}] **{action}**: {detail}\n"
 
+    def _write(text: str) -> None:
+        log_file.write_text(normalize(text) if normalize else text, encoding="utf-8")
+
     existing = log_file.read_text(encoding="utf-8").strip() if log_file.exists() else ""
     if not existing:
-        log_file.write_text(f"{header}\n\n{date_heading}\n\n{entry}", encoding="utf-8")
+        _write(f"{header}\n\n{date_heading}\n\n{entry}")
         return
     if not existing.startswith(header):
         existing = f"{header}\n\n{existing}"
@@ -343,4 +354,4 @@ def append_log_entry(log_file: Path, *, action: str, detail: str) -> None:
     else:
         rest = existing[len(header) :].lstrip("\n")
         body = f"{header}\n\n{date_heading}\n\n{entry}\n{rest}"
-    log_file.write_text(body, encoding="utf-8")
+    _write(body)

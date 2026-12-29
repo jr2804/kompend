@@ -260,14 +260,18 @@ class MarkdownWriter(VaultWriter):
 
         return self._normalize_at_write_time(rendered)
 
+    @override
     def _normalize_at_write_time(self, rendered: str) -> str:
-        """Run the lint FORMAT step's normalization before the page hits disk.
+        """Run the lint FORMAT step's normalization before text hits disk.
 
         Same rumdl config and flavor the FORMAT step resolves, so
         MD009/MD012/MD022/MD047-class findings never regenerate per compile
-        (knox-qfg2). A missing rumdl binary or a failed call leaves the text
-        untouched (:func:`~kompend.core.text.rumdl.format_markdown_text`
-        returns ``None``).
+        (knox-qfg2). Node pages call it from ``_render_document``; generated
+        surfaces (references.md, index.md, log.md, summaries, quality.md) call
+        it through :meth:`VaultWriter._write_surface`. A missing rumdl binary
+        or a failed call leaves the text untouched
+        (:func:`~kompend.core.text.rumdl.format_markdown_text` returns
+        ``None``).
         """
         formatted = format_markdown_text(rendered, flavor=self.renderer.flavor, rumdl_config=self._rumdl_config)
         return rendered if formatted is None else formatted
@@ -344,7 +348,7 @@ class MarkdownWriter(VaultWriter):
             b.heading(2, "References & surfaces")
             b.bullet_list([Paragraph(children=[link(name, name), Text(value=f" — {desc}")]) for name, desc in surfaces])
 
-        (output_dir / INDEX_FILE).write_text(fm + "\n\n" + b.render() + "\n", encoding="utf-8")
+        self._write_surface(output_dir / INDEX_FILE, fm + "\n\n" + b.render() + "\n")
 
     @override
     def _write_log(self, output_dir: Path, wiki: CompiledWiki) -> None:
@@ -358,6 +362,7 @@ class MarkdownWriter(VaultWriter):
             output_dir / LOG_FILE,
             action="Creation",
             detail=f"Compiled {article_count} page(s) from {source_count} source(s).",
+            normalize=self._normalize_at_write_time,
         )
 
 

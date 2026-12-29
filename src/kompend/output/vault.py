@@ -451,6 +451,19 @@ class VaultWriter(OkfPageMixin, PageLayoutMixin, GeneratedSurfaceMixin, BaseOutp
     def _write_log(self, output_dir: Path, wiki: CompiledWiki) -> None:
         """Write the bundle log page (no-op for the wikilink variant)."""
 
+    def _normalize_at_write_time(self, rendered: str) -> str:  # noqa: PLR6301 — hook overridden by markdown writers
+        """Write-time markdown normalization hook (identity unless a format formats).
+
+        Markdown writers override this with the same rumdl normalization the
+        lint FORMAT step runs. Generated surfaces call :meth:`_write_surface`,
+        so concept pages and surfaces share one write-time contract.
+        """
+        return rendered
+
+    def _write_surface(self, path: Path, text: str) -> None:
+        """Write generated surface text through the write-time normalizer."""
+        path.write_text(self._normalize_at_write_time(text), encoding="utf-8")
+
     def _kompend_relative(self, raw: str) -> Path | None:
         """Return *raw* as a base_dir-relative path if it lives under ``.kompend/``."""
         if not raw or raw.startswith("data:") or self._base_dir is None:

@@ -63,6 +63,15 @@ class GeneratedSurfaceMixin:
     _references_file: Path | None
     _assets_file: Path | None
 
+    def _write_surface(self, path: Path, text: str) -> None:  # noqa: PLR6301 — host method, stub for the mixin
+        """Write a surface through the write-time normalizer.
+
+        :class:`~kompend.output.vault.VaultWriter` provides the implementation
+        (it is the class this mixin is mixed into); this declaration only
+        lets the mixin type-check on its own.
+        """
+        raise NotImplementedError("GeneratedSurfaceMixin requires a VaultWriter host")
+
     def _write_source_summaries(self, wiki: CompiledWiki, output_dir: Path) -> None:
         """Write ``summaries/<slug>.md`` — one page per ingested source.
 
@@ -191,7 +200,7 @@ class GeneratedSurfaceMixin:
                 lines.append("")
 
             existing.discard(slug)
-            (summaries_dir / f"{slug}.md").write_text("\n".join(lines), encoding="utf-8")
+            self._write_surface(summaries_dir / f"{slug}.md", "\n".join(lines))
 
         # Prune stale summaries (sources removed / reorganized).
         for stale_slug in existing:
@@ -269,7 +278,8 @@ class GeneratedSurfaceMixin:
             ],
             aligns=[None, "right", "right", "right"],
         )
-        (output_dir / QUALITY_FILE).write_text(
+        self._write_surface(
+            output_dir / QUALITY_FILE,
             okf_frontmatter_yaml(
                 {
                     OkfField.TYPE: NodeType.QUALITY.okf_type,
@@ -282,7 +292,6 @@ class GeneratedSurfaceMixin:
             ).rstrip()
             + "\n\n"
             + b.render(),
-            encoding="utf-8",
         )
 
     def _write_references_page(
@@ -346,11 +355,13 @@ class GeneratedSurfaceMixin:
         # an extra spacer part would double it (MD012).
         parts = [fm, b.render()]
         if all_refs:
-            parts.extend(format_bibliography_entry(ref) for ref in all_refs)
+            # Entry text ends in a newline; strip it so the join leaves one
+            # blank line between entries instead of two (MD012).
+            parts.extend(format_bibliography_entry(ref).rstrip("\n") for ref in all_refs)
         else:
             parts.append("_(none extracted yet)_")
 
-        (output_dir / REFERENCES_MD).write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        self._write_surface(output_dir / REFERENCES_MD, "\n\n".join(parts) + "\n")
         wiki.metadata[MetadataField.REFERENCES_ANCHORS] = sorted({reference_anchor(ref) for ref in all_refs})
 
 
