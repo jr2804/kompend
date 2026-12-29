@@ -398,6 +398,7 @@ def generate_all_pages_agentic(
         source_segments,
         embedding_model=compiler._config.embedding.model,
         decision=compiler._config.decision,
+        usage_tracker=compiler._usage_tracker,
     )
     try:
         return _generate_pages_agentic(

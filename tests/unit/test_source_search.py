@@ -35,6 +35,7 @@ from kompend.compilation.source_search import (
     SourceSearchJudgeDeps,
 )
 from kompend.core.config.models.decision import DecisionConfig
+from kompend.llm.usage import UsageTracker
 
 _ALPHA = "The transcoder maps timestamps onto the output clock. Latency is bounded per frame."
 _BETA = "Listening quality is scored by the POLQA algorithm. The transcoder feeds it with speech frames."
@@ -396,6 +397,37 @@ class TestJudgeTier:
         assert judged[1:] == lexical[:-1]
         assert sorted(judged) == sorted(lexical)
 
+    def test_the_judge_line_names_positions_and_verdict_provenance(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The line answers "would a smaller candidate set have kept them?":
+        the relevant candidate's BM25 rank, and where each verdict came from."""
+        judge = _JudgePolicy(relevant={"source-0.md"})
+        with judge.installed(), caplog.at_level(logging.INFO, logger="kompend.compilation.source_search"):
+            _judged_index().search("transcoder", k=len(_JUDGE_SOURCES))
+        assert "BM25 positions: 6" in caplog.text
+        assert "fresh=6, cached=0" in caplog.text
+
+    def test_a_repeated_query_serves_cached_verdicts(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The second identical search costs no judge requests: every verdict
+        comes from the cache, and the line says so."""
+        judge = _JudgePolicy(relevant={"source-0.md"})
+        index = SourceIndex(_JUDGE_SOURCES, decision=_DECISION)
+        with judge.installed(), caplog.at_level(logging.INFO, logger="kompend.compilation.source_search"):
+            index.search("transcoder", k=len(_JUDGE_SOURCES))
+            index.search("transcoder", k=len(_JUDGE_SOURCES))
+        assert "fresh=0, cached=6" in caplog.text
+
+    def test_the_judge_agent_receives_the_usage_tracker_and_stage(self) -> None:
+        """Judge calls ride the run's usage account under the spec's stage name,
+        so a judge-heavy run stops reading as "0 LLM call(s)"."""
+        tracker = UsageTracker()
+        judge = _JudgePolicy(relevant={"source-0.md"})
+        index = SourceIndex(_JUDGE_SOURCES, decision=_DECISION, usage_tracker=tracker)
+        with judge.installed():
+            index.search("transcoder", k=len(_JUDGE_SOURCES))
+        assert judge.build_kwargs, "the judge agent must have been built"
+        assert judge.build_kwargs[0].get("usage_tracker") is tracker
+        assert judge.build_kwargs[0].get("stage_override") == "source_search_judge"
+
     def test_one_failing_candidate_is_unjudged_and_keeps_its_lexical_rank(self, caplog: pytest.LogCaptureFixture) -> None:
         """A single dead request is an unjudged candidate, not a dead tier."""
         lexical = _lexical_baseline()
@@ -645,6 +677,7 @@ class _JudgePolicy:
         self._fail_for = fail_for or set()
         self.calls: list[SourceSearchJudgeDeps] = []
         self.builds: list[Any] = []
+        self.build_kwargs: list[dict[str, Any]] = []
         self.threads: set[int] = set()
         self._lock = threading.Lock()
 
@@ -666,6 +699,7 @@ class _JudgePolicy:
         agent = _FakeJudge(self)
         with self._lock:
             self.builds.append(agent)
+            self.build_kwargs.append(kwargs)
         return agent
 
 

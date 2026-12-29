@@ -64,6 +64,7 @@ from kompend.agents.base import AgentSpec, build_agent
 from kompend.core.config._configs import DecisionConfig
 from kompend.core.text.matching import cosine
 from kompend.llm.decision import CandidateVerdict, decision_model_string
+from kompend.llm.usage import UsageTracker
 from kompend.logging import get_logger
 from kompend.rag.embedding_base import EmbeddingProvider
 from kompend.rag.embedding_pydantic import make_provider
@@ -189,6 +190,7 @@ class SourceIndex:
         *,
         embedding_model: str = "",
         decision: DecisionConfig | None = None,
+        usage_tracker: UsageTracker | None = None,
     ) -> None:
         texts: dict[str, str] = {}
         for stem, text in sources:
@@ -205,6 +207,10 @@ class SourceIndex:
         self._provider = self._provider_for(embedding_model)
         self._vectors: dict[str, list[float]] = {}
         self._decision = decision
+        #: The run's usage account: judge calls record under it (stage
+        #: ``source_search_judge``), so a judge-heavy run stops reading as
+        #: "0 LLM call(s)". ``None`` keeps the tier untracked.
+        self._usage_tracker = usage_tracker
         #: Verdict cache, ``(normalised query, snippet digest)`` → verdict.
         #: Guarded by a lock: the generation tool runs ``search()`` on a worker
         #: thread, so two searches can race. It lives per index, never global.
@@ -306,12 +312,14 @@ class SourceIndex:
         *,
         embedding_model: str = "",
         decision: DecisionConfig | None = None,
+        usage_tracker: UsageTracker | None = None,
     ) -> SourceIndex:
         """Build the index from generation segments (``[(label, text), ...]`` each)."""
         return cls(
             (pair for segment in segments for pair in segment),
             embedding_model=embedding_model,
             decision=decision,
+            usage_tracker=usage_tracker,
         )
 
     def _judge_rerank(self, query: str, terms: set[str], pool: Sequence[tuple[float, str]]) -> list[tuple[float, str]] | None:
@@ -337,6 +345,7 @@ class SourceIndex:
         query_key = " ".join(query.lower().split())
         verdicts: dict[str, bool] = {}
         pending: list[tuple[str, str]] = []
+        cached_hits = 0
         with self._verdict_lock:
             for _, stem in pool:
                 cached = self._verdict_cache.get((query_key, _digest(snippets[stem])))
@@ -344,6 +353,8 @@ class SourceIndex:
                     pending.append((stem, snippets[stem]))
                 else:
                     verdicts[stem] = cached
+                    cached_hits += 1
+        fresh: dict[str, bool] = {}
         unjudged = len(pending)
         if pending:
             fresh, failures = self._ask_judge(model_string, config, query, pending)
@@ -371,13 +382,17 @@ class SourceIndex:
                 )
         relevant = [entry for entry in pool if verdicts.get(entry[1])]
         rest = [entry for entry in pool if not verdicts.get(entry[1])]
+        positions = [rank for rank, (_, stem) in enumerate(pool, start=1) if verdicts.get(stem)]
         order = ", ".join(f"{stem}={'yes' if verdicts.get(stem) else 'no' if stem in verdicts else 'unjudged'}" for _, stem in relevant + rest)
         logger.info(
-            "Source search judge on %r: %d of %d candidates relevant (%s).",
+            "Source search judge on %r: %d of %d candidates relevant (%s) [BM25 positions: %s; fresh=%d, cached=%d].",
             query,
             len(relevant),
             len(pool),
             order,
+            ", ".join(str(position) for position in positions) or "none",
+            len(fresh),
+            cached_hits,
         )
         if not relevant:
             # Every preview was rejected. The previews are windows, and a
@@ -453,6 +468,8 @@ class SourceIndex:
                 model_string=model_string,
                 timeout=config.timeout,
                 retries=0,
+                usage_tracker=self._usage_tracker,
+                stage_override=_JUDGE_SPEC.name,
             )
             self._judge_agents.agent = agent
         return agent
